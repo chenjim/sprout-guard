@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">平板专注守护</string>
+    <string name="device_admin_desc">用于在小米平板上锁定受控白名单桌面，并在单次使用超时后自动挂起进入冷却休息。</string>
+    <string name="accessibility_service_label">平板专注守护（免电脑防退保底）</string>
+    <string name="accessibility_service_desc">当尚未激活 Device Owner 时，用于在受控模式下防止未经密码验证进入系统设置更改默认桌面或强行停止守护服务。</string>
+</resources>

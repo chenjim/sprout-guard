@@ -1,93 +1,34 @@
-# pad-time-guard
+# 平板专注守护 (PadTimeGuard) — 小米平板 5 横屏专属密码管控与四维控时工程
 
-小米平板 5 横屏专属密码管控桌面与四维单次使用时长/强制冷却守护工程 (PadTimeGuard)
+专为**小米平板 5（澎湃 OS 1 / Android 13，`2560×1600` `16:10` 横屏）**设计，同时兼容 **Android 9 至 Android 16（含小米平板 7 Pro 澎湃 OS 3）**。
 
-## Getting started
+## 核心特性
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+1. **统一家长密码管控 + 亮屏直达防退出**
+   - 激活 `Device Owner` 后通过 `DevicePolicyManager.addPersistentPreferredActivity()` 锁定为系统唯一默认桌面，并启用 `LockTaskMode` 屏蔽顶部下拉通知栏、控制中心、最近任务切换、分屏悬浮窗、修改系统时间及重启安全模式绕过。
+   - 右上角点击「家长管理」验证 4–8 位加盐哈希 PIN 码即可进入规则配置台，或一键**「临时切回小米原桌面」**；开启「原桌面息屏自动重锁」后，家长用完按电源键锁屏即自动恢复受控白名单桌面。
+   - 家长管理台内置**「解除管控允许卸载」**安全退出开关（调用 `clearDeviceOwnerApp`），调试或还原平板时点一下即可秒退管控。
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+2. **四维精准时间控制（解决原生未成年人模式痛点）**
+   - **单次上限 + 强制冷却绑定**：为每个应用独立设置「单次最长分钟数 + 强制冷却休息分钟数」（内置纯学习不限、护眼 `40分/休10分`、娱乐 `15分/休45分` 三套一键预设）。单次耗尽瞬间通过 `setPackagesSuspended` 将目标包置灰挂起并踢回专注桌面。
+   - **防“切桌面刷零”合并窗口**：默认 5 分钟合并窗口——中途退回桌面未满 5 分钟重新点开，继续扣减同一次会话剩余秒数，彻底封堵切后台重置单次计时的漏洞。
+   - **工作日 / 周末独立单日总额度硬封顶**：支持周一至周五与周末两套独立日配额，跨零点自动重置今日累计用时（同时保留跨午夜未走完的强制冷却）。
+   - **应用级开放时间窗**：支持形如 `18:30-20:30` 的多时段白名单配置，非开放时段自动置灰挂起。
+   - **提前 60 秒温和保存提醒 + 离线动态临时加时码**：归零前 60 秒发出顶部提醒；内置纯离线 HMAC-SHA1 三档动态口令（`+10 / +20 / +30 分钟`），用手机浏览器打开 `tools/parent_totp_keygen.html` 填入 16 位共享密钥，人在外地也能发 6 位口令给孩子一次性延时，且支持防重放拦截。
 
-## Add your files
+## 编译与小米平板 5 激活步骤
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
-
+### 1. 自动构建或本地编译 APK
+推送 `main` 分支后 GitLab Runner (`[home]`) 会自动运行单元测试并产出 `pad-time-guard-debug.apk` 构建产物；也可在本地执行：
+```bash
+gradle assembleDebug
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/tjz-cqw-group/pad-time-guard.git
-git branch -M main
-git push -uf origin main
+
+### 2. 小米平板 5 一键激活 Device Owner
+1. 若平板 5 是闲置旧机，直接执行「恢复出厂设置」（开机向导先跳过登录小米账号）；若保留现有数据，只需在「设置 - 更多设置 - 账号与同步」临时退出所有账号并确保未开启应用双开。
+2. 打开平板「开发者选项 - USB 调试」，连接 Mac 执行一键脚本：
+```bash
+chmod +x scripts/activate_pad5.sh
+./scripts/activate_pad5.sh pad-time-guard-debug.apk
 ```
-
-## Integrate with your tools
-
-* [Set up project integrations](https://gitlab.com/tjz-cqw-group/pad-time-guard/-/settings/integrations)
-
-## Collaborate with your team
-
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
-
-## Test and Deploy
-
-Use the built-in continuous integration in GitLab.
-
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+3. 终端显示 `Success: Device owner set` 后，即可重新登录小米账号下载所需学习软件，打开「平板专注守护」设好家长密码、勾选开启「使用情况统计权限」并配置各应用单次时长，最后关闭 USB 调试即可移交使用。

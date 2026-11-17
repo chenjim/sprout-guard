@@ -1,0 +1,2 @@
+-keep class com.tjz.padguard.admin.GuardDeviceAdminReceiver { *; }
+-keep class com.tjz.padguard.receiver.BootAndScreenReceiver { *; }

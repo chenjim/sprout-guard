@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>平板专注守护 · 家长离线加时口令生成器</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#f3f6fa, #111827);
+      --card: light-dark(#ffffff, #1f2937);
+      --ink: light-dark(#1a2230, #f3f4f6);
+      --muted: light-dark(#5a6679, #9ca3af);
+      --primary: #2563eb;
+      --border: light-dark(#e2e8f0, #374151);
+    }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+    body { margin: 0; padding: 20px; background: var(--bg); color: var(--ink); display: flex; justify-content: center; }
+    .wrap { width: 100%; max-width: 440px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 18px; padding: 22px; margin-bottom: 16px; }
+    h1 { font-size: 19px; margin: 0 0 6px; }
+    p { font-size: 13px; color: var(--muted); margin: 0 0 14px; line-height: 1.5; }
+    input { width: 100%; padding: 12px 14px; font-size: 16px; letter-spacing: 1px; text-transform: uppercase; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--ink); }
+    .tier-row { display: flex; justify-content: space-between; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--border); }
+    .tier-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .tier-label { font-size: 15px; font-weight: 600; }
+    .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 26px; font-weight: 700; color: var(--primary); letter-spacing: 3px; cursor: pointer; }
+    .countdown { font-size: 12px; color: var(--muted); margin-top: 12px; text-align: right; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>平板专注守护 · 远程加时码</h1>
+      <p>无需联网，在下方粘贴一次小米平板「家长管控中心 - 远程加时密钥」显示的 16 位密钥（自动保存在手机本地）：</p>
+      <input id="secretInput" type="text" placeholder="输入 16 位密钥，如 JBSWY3DPEHPK3PXP" autocomplete="off" />
+    </div>
+
+    <div class="card">
+      <div class="tier-row">
+        <span class="tier-label">临时增加 10 分钟</span>
+        <span class="code" id="code10">------</span>
+      </div>
+      <div class="tier-row">
+        <span class="tier-label">临时增加 20 分钟</span>
+        <span class="code" id="code20">------</span>
+      </div>
+      <div class="tier-row">
+        <span class="tier-label">临时增加 30 分钟</span>
+        <span class="code" id="code30">------</span>
+      </div>
+      <div class="countdown" id="countdownText">口令每 5 分钟刷新一次（支持前后 5 分钟时钟误差）</div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = 'pad_time_guard_totp_secret';
+    const secretEl = document.getElementById('secretInput');
+    secretEl.value = localStorage.getItem(STORAGE_KEY) || '';
+    secretEl.addEventListener('input', () => {
+      const val = secretEl.value.trim().toUpperCase();
+      localStorage.setItem(STORAGE_KEY, val);
+      refreshAll();
+    });
+
+    async function computeTotp(secret, tierMinutes, step) {
+      const enc = new TextEncoder();
+      const key = await crypto.subtle.importKey(
+        'raw',
+        enc.encode(secret),
+        { name: 'HMAC', hash: 'SHA-1' },
+        false,
+        ['sign']
+      );
+      const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${step}:${tierMinutes}`)));
+      const offset = sig[sig.length - 1] & 0x0f;
+      const bin = ((sig[offset] & 0x7f) << 24) |
+                  ((sig[offset + 1] & 0xff) << 16) |
+                  ((sig[offset + 2] & 0xff) << 8) |
+                  (sig[offset + 3] & 0xff);
+      return String(bin % 1000000).padStart(6, '0');
+    }
+
+    async function refreshAll() {
+      const secret = secretEl.value.trim().toUpperCase();
+      if (!secret) {
+        ['10', '20', '30'].forEach(t => document.getElementById('code' + t).textContent = '------');
+        return;
+      }
+      const nowSec = Math.floor(Date.now() / 1000);
+      const step = Math.floor(nowSec / 300);
+      const rem = 300 - (nowSec % 300);
+      document.getElementById('code10').textContent = await computeTotp(secret, 10, step);
+      document.getElementById('code20').textContent = await computeTotp(secret, 20, step);
+      document.getElementById('code30').textContent = await computeTotp(secret, 30, step);
+      document.getElementById('countdownText').textContent = `当前窗口剩余 ${Math.floor(rem / 60)}分${String(rem % 60).padStart(2, '0')}秒（点击数字可复制）`;
+    }
+
+    ['10', '20', '30'].forEach(t => {
+      const el = document.getElementById('code' + t);
+      el.addEventListener('click', () => {
+        if (el.textContent !== '------' && navigator.clipboard) {
+          navigator.clipboard.writeText(el.textContent);
+        }
+      });
+    });
+
+    setInterval(refreshAll, 1000);
+    refreshAll();
+  </script>
+</body>
+</html>

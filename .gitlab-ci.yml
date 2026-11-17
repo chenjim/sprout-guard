@@ -1,0 +1,22 @@
+# 平板专注守护 CI 自动单测与 APK 构建流水线（复用 /srv/sites/android-toolchain）
+stages:
+  - build
+
+build-apk:
+  stage: build
+  tags: [home]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  script:
+    - export JAVA_HOME=/srv/sites/android-toolchain/jdk17
+    - export ANDROID_HOME=/srv/sites/android-toolchain/sdk
+    - export GRADLE_USER_HOME="$HOME/.gradle"
+    - export PATH="$JAVA_HOME/bin:$PATH"
+    - cd "$CI_PROJECT_DIR"
+    - /srv/sites/android-toolchain/gradle/bin/gradle --no-daemon testDebugUnitTest assembleDebug
+    - cp app/build/outputs/apk/debug/app-debug.apk pad-time-guard-debug.apk
+  artifacts:
+    name: "pad-time-guard-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - pad-time-guard-debug.apk
+    expire_in: 30 days
