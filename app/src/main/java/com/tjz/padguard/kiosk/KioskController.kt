@@ -143,7 +143,7 @@ object KioskController {
 
         val allowedPackagesForLockTask = mutableSetOf<String>()
         allowedPackagesForLockTask.add(context.packageName)
-        allowedPackagesForLockTask.addAll(ESSENTIAL_SYSTEM_ALLOWLIST)
+        allowedPackagesForLockTask.addAll(OemCompatibility.getEssentialSystemPackages(context))
 
         val toSuspend = mutableListOf<String>()
         val toUnsuspend = mutableListOf<String>()
@@ -405,21 +405,11 @@ object KioskController {
      * 仅在内置边缘手势服务已连接且启用时隐藏底部导航键，确保手势完全接管。
      */
     private fun hideNavigationBarForEdgeGesture(context: Context) {
-        val appCtx = context.applicationContext
-        val applyNow = Runnable {
-            if (PolicyStore.get(appCtx).guardMode == GuardMode.LOCKED &&
-                GuardAccessibilityService.isEdgeGestureReady(appCtx)
-            ) {
-                runCatching {
-                    val cur = Settings.Global.getInt(appCtx.contentResolver, "force_fsg_nav_bar", 0)
-                    if (cur != 1) {
-                        Settings.Global.putInt(appCtx.contentResolver, "force_fsg_nav_bar", 1)
-                    }
-                }
-            }
+        if (PolicyStore.get(context).guardMode == GuardMode.LOCKED &&
+            GuardAccessibilityService.isEdgeGestureReady(context)
+        ) {
+            OemCompatibility.applyXiaomiNavigationBarIfApplicable(context, hideButtons = true)
         }
-        applyNow.run()
-        mainHandler.postDelayed(applyNow, 350L)
     }
 
     /**
@@ -428,17 +418,7 @@ object KioskController {
      * 启用三键后，LockTaskMode 会自动只保留「返回」与「主页（回受控桌面）」两枚安全按键，隐藏多任务键。
      */
     fun ensureNavigationButtonsForThirdPartyLauncher(context: Context) {
-        val appCtx = context.applicationContext
-        val applyNow = Runnable {
-            runCatching {
-                val cur = Settings.Global.getInt(appCtx.contentResolver, "force_fsg_nav_bar", 0)
-                if (cur != 0) {
-                    Settings.Global.putInt(appCtx.contentResolver, "force_fsg_nav_bar", 0)
-                }
-            }
-        }
-        applyNow.run()
-        mainHandler.postDelayed(applyNow, 350L)
+        OemCompatibility.applyXiaomiNavigationBarIfApplicable(context, hideButtons = false)
     }
 
     /**
@@ -447,47 +427,19 @@ object KioskController {
     fun restoreFullScreenGestureIfNeeded(context: Context) {
         val appCtx = context.applicationContext
         if (!PolicyStore.get(appCtx).preserveFullScreenGesture) return
-        val applyNow = Runnable {
-            runCatching {
-                val cur = Settings.Global.getInt(appCtx.contentResolver, "force_fsg_nav_bar", 1)
-                if (cur != 1) {
-                    Settings.Global.putInt(appCtx.contentResolver, "force_fsg_nav_bar", 1)
-                }
-            }
-        }
-        applyNow.run()
-        mainHandler.postDelayed(applyNow, 350L)
-        mainHandler.postDelayed(applyNow, 1000L)
+        OemCompatibility.applyXiaomiNavigationBarIfApplicable(appCtx, hideButtons = true)
     }
 
     fun getSystemHomePackageName(context: Context): String? =
-        resolveSystemHomeComponent(context)?.packageName
+        OemCompatibility.getSystemHomePackageName(context)
 
     private fun homeIntentFilter(): IntentFilter = IntentFilter(Intent.ACTION_MAIN).apply {
         addCategory(Intent.CATEGORY_HOME)
         addCategory(Intent.CATEGORY_DEFAULT)
     }
 
-    private fun resolveSystemHomeComponent(context: Context): ComponentName? {
-        val pm = context.packageManager
-        val miuiIntent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_HOME)
-            setPackage("com.miui.home")
-        }
-        pm.queryIntentActivities(miuiIntent, PackageManager.MATCH_DEFAULT_ONLY)
-            .firstOrNull()?.activityInfo?.let {
-                return ComponentName(it.packageName, it.name)
-            }
-
-        val anyHomeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        return pm.queryIntentActivities(anyHomeIntent, PackageManager.MATCH_DEFAULT_ONLY)
-            .map { it.activityInfo }
-            .firstOrNull {
-                it.packageName != context.packageName &&
-                    it.packageName != "com.android.settings"
-            }
-            ?.let { ComponentName(it.packageName, it.name) }
-    }
+    private fun resolveSystemHomeComponent(context: Context): ComponentName? =
+        OemCompatibility.resolveSystemHomeComponent(context)
 
     private fun restoreSystemHomeRole(context: Context, dpm: DevicePolicyManager, admin: ComponentName) {
         dpm.clearPackagePersistentPreferredActivities(admin, context.packageName)

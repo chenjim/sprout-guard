@@ -25,6 +25,7 @@ import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
@@ -246,7 +247,7 @@ class UsageMonitorService : Service() {
 
         val systemHomePkg = KioskController.getSystemHomePackageName(this)
         val allowSystemHomeNow = store.guardMode == GuardMode.TEMP_DESKTOP_KEEP_GUARD &&
-            (fgPkg == "com.miui.home" || (systemHomePkg != null && fgPkg == systemHomePkg))
+            (OemCompatibility.isSystemHomePackage(this, fgPkg) || (systemHomePkg != null && fgPkg == systemHomePkg))
 
         val isSingleFocusTarget = singleFocus.active && fgPkg == singleFocus.packageName
         if (fgPkg != null &&
@@ -401,7 +402,7 @@ class UsageMonitorService : Service() {
     ) {
         val isTrackableApp = fgPkg != null &&
             fgPkg != packageName &&
-            fgPkg != "com.miui.home" &&
+            !OemCompatibility.isSystemHomePackage(this, fgPkg) &&
             !isSystemEssentialPackage(fgPkg)
 
         if (!isTrackableApp) {
@@ -465,6 +466,7 @@ class UsageMonitorService : Service() {
     }
 
     private fun isSystemEssentialPackage(pkg: String): Boolean {
+        if (OemCompatibility.isEssentialSystemPackage(this, pkg)) return true
         return pkg == "android" ||
             pkg == "com.android.systemui" ||
             pkg == "com.android.permissioncontroller" ||

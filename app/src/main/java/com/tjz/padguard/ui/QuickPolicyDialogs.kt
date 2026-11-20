@@ -15,6 +15,7 @@ import androidx.appcompat.app.AlertDialog
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.CategoryConfig
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.ScheduleRule
@@ -288,7 +289,7 @@ object QuickPolicyDialogs {
         val apps = pm.queryIntentActivities(launcherQuery, PackageManager.MATCH_ALL)
             .map { it.activityInfo.packageName }
             .distinct()
-            .filter { it != activity.packageName && it != "com.miui.home" }
+            .filter { it != activity.packageName && !OemCompatibility.isSystemHomePackage(activity, it) }
             .mapNotNull { pkg ->
                 val ai = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
                 pkg to ai.loadLabel(pm).toString()

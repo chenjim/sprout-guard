@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
@@ -83,6 +84,7 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var selectedCategoryId: String? = null
+    private lateinit var gridLayoutManager: GridLayoutManager
     private lateinit var adapter: KidAppGridAdapter
 
     private var pendingAuthPurpose: String = ""
@@ -160,14 +162,14 @@ class KidsLauncherActivity : AppCompatActivity() {
             uiHandler.postDelayed({ refreshNowPlayingBar() }, 250L)
         }
 
-        val gridLm = GridLayoutManager(this, 4).apply {
+        gridLayoutManager = GridLayoutManager(this, computeGridSpanCount()).apply {
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
                 override fun getSpanSize(position: Int): Int {
-                    return if (adapter.isHeaderPosition(position)) 4 else 1
+                    return if (adapter.isHeaderPosition(position)) spanCount else 1
                 }
             }
         }
-        rvKidApps.layoutManager = gridLm
+        rvKidApps.layoutManager = gridLayoutManager
         adapter = KidAppGridAdapter { item -> onAppCardClicked(item) }
         rvKidApps.adapter = adapter
 
@@ -241,6 +243,26 @@ class KidsLauncherActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(periodicRefresh)
         runCatching { unregisterReceiver(tickReceiver) }
         super.onPause()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::gridLayoutManager.isInitialized) {
+            gridLayoutManager.spanCount = computeGridSpanCount()
+            adapter.notifyDataSetChanged()
+        }
+    }
+
+    private fun computeGridSpanCount(): Int {
+        val cfg = resources.configuration
+        val isTablet = cfg.smallestScreenWidthDp >= 600
+        val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE
+        return when {
+            isTablet && isLandscape -> 4
+            isTablet -> 3
+            isLandscape -> 3
+            else -> 2
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -420,10 +442,11 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         dialog.show()
+        val maxMenuWidth = minOf(dp(380), (resources.displayMetrics.widthPixels * 0.90f).toInt())
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setDimAmount(0.28f)
-            setLayout(dp(380), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setLayout(maxMenuWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 

@@ -1,34 +1,85 @@
-# 平板专注守护 (PadTimeGuard) — 小米平板 5 横屏专属密码管控与四维控时工程
+# 专注守护 (PadTimeGuard) — 开源 Android 手机 & 平板家长控时桌面
 
-专为**小米平板 5（澎湃 OS 1 / Android 13，`2560×1600` `16:10` 横屏）**设计，同时兼容 **Android 9 至 Android 16（含小米平板 7 Pro 澎湃 OS 3）**。
+> **免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 全品牌 Android 通用**
+
+[![Android](https://img.shields.io/badge/Android-9%20~%2016-34C759)](#全品牌兼容性)
+[![Kotlin](https://img.shields.io/badge/Kotlin-1.9.24-007AFF)](#本地构建)
+
+## 为什么做这个项目？
+
+原生手机/平板的“未成年人模式”通常只有粗糙的“每日总时长”，无法做到**“看 15 分钟必须休息 25 分钟”**、**“防止切回桌面立刻清零重新刷”**、**“听歌后台不断线但前台不准狂刷评论”**。
+
+**专注守护**通过 Android 官方企业级 **Device Owner + LockTaskMode**（无需 Root、不改系统），把任意一台闲置或专用的 Android 手机 / 平板变成体验媲美 Apple iPadOS 的孩子专属专注设备。
+
+---
 
 ## 核心特性
 
-1. **统一家长密码管控 + 亮屏直达防退出**
-   - 激活 `Device Owner` 后通过 `DevicePolicyManager.addPersistentPreferredActivity()` 锁定为系统唯一默认桌面，并启用 `LockTaskMode` 屏蔽顶部下拉通知栏、控制中心、最近任务切换、分屏悬浮窗、修改系统时间及重启安全模式绕过。
-   - 右上角点击「家长管理」验证 4–8 位加盐哈希 PIN 码即可进入规则配置台，或一键**「临时切回小米原桌面」**；开启「原桌面息屏自动重锁」后，家长用完按电源键锁屏即自动恢复受控白名单桌面。
-   - 家长管理台内置**「解除管控允许卸载」**安全退出开关（调用 `clearDeviceOwnerApp`），调试或还原平板时点一下即可秒退管控。
+1. **手机 & 平板双端自适应（Apple 极简美学）**
+   - **平板大屏（`sw600dp+`）**：iPadOS 风格单行顶栏（左侧自然集成时钟、日期星期、情景、Wi-Fi 与电池电量，隐藏原生状态栏）、居中分段分类胶囊、4 列分组白卡、右侧分栏家长设置台。
+   - **手机竖屏（`< sw600dp`）**：iOS 风格紧凑双行顶栏、2 列自适应分组白卡、顶部横向胶囊导航家长设置页，横竖屏旋转自动适配。
+2. **四维精准控时引擎**
+   - **单次上限 + 强制冷却绑定**：如娱乐单次 15 分钟后强制冷却 25 分钟；支持按分类共享计时（防换个娱乐 App 继续刷）或单应用独立计时。
+   - **防“切桌面刷零”合并窗口**：默认 5 分钟内重新点开继续累扣同一会话剩余时间。
+   - **多情景切换 + 全设备睡眠保护 + 单应用专注**：工作日/周末自动切换，一键临时切「节假日居家 / 出行旅游」不破坏原计划；支持网课期间锁定仅允许使用 1 个软件。
+3. **贴近真实家庭场景的细节能力**
+   - **音乐听书软拦截 + 桌面实时歌名播控**：新增「音乐听书」独立分类，勾选「允许后台播放」后，QQ 音乐等前台刷满 10 分钟会踢回桌面但**绝不掐断后台播歌**；儿童桌面自动浮现迷你播控胶囊，实时显示歌名与歌手，免进前台即可上一曲/暂停/下一曲。
+   - **后台/分享白名单（桌面隐藏）**：针对佳能打印等工具类软件，支持允许其他学习 App 分享调用，但不在儿童桌面显示图标。
+   - **多家长离线人脸解锁 + 离线 6 位 TOTP 口令**：支持录入爸爸、妈妈等多位家长离线特征向量（带眨眼活体防照片，不传云端）；人在外地可用 `tools/parent_totp_keygen.html` 生成 6 位离线口令临时放行或切换情景。
+   - **LockTask 内置边缘手势（小米/HyperOS 专项救星）**：针对澎湃 OS 第三方桌面禁用全面屏手势的痛点，内置无障碍边缘手势引擎（左右侧滑返回 + 底部小白条上滑回儿童桌面），无障碍掉线自动回退底部安全两键防卡死。
+   - **一键静默 OTA 升级（带实时下载进度条）** & **随时一键解除管控允许卸载**。
 
-2. **四维精准时间控制（解决原生未成年人模式痛点）**
-   - **单次上限 + 强制冷却绑定**：为每个应用独立设置「单次最长分钟数 + 强制冷却休息分钟数」（内置纯学习不限、护眼 `40分/休10分`、娱乐 `15分/休45分` 三套一键预设）。单次耗尽瞬间通过 `setPackagesSuspended` 将目标包置灰挂起并踢回专注桌面。
-   - **防“切桌面刷零”合并窗口**：默认 5 分钟合并窗口——中途退回桌面未满 5 分钟重新点开，继续扣减同一次会话剩余秒数，彻底封堵切后台重置单次计时的漏洞。
-   - **工作日 / 周末独立单日总额度硬封顶**：支持周一至周五与周末两套独立日配额，跨零点自动重置今日累计用时（同时保留跨午夜未走完的强制冷却）。
-   - **应用级开放时间窗**：支持形如 `18:30-20:30` 的多时段白名单配置，非开放时段自动置灰挂起。
-   - **提前 60 秒温和保存提醒 + 离线动态临时加时码**：归零前 60 秒发出顶部提醒；内置纯离线 HMAC-SHA1 三档动态口令（`+10 / +20 / +30 分钟`），用手机浏览器打开 `tools/parent_totp_keygen.html` 填入 16 位共享密钥，人在外地也能发 6 位口令给孩子一次性延时，且支持防重放拦截。
+---
 
-## 编译与小米平板 5 激活步骤
+## 全品牌兼容性
 
-### 1. 自动构建或本地编译 APK
-推送到 `main` 分支（或打 tag、在 GitLab 页面手动触发）后，组 Runner `home-runner-jarvis-group` 会自动运行单元测试并产出构建产物 `pad-time-guard-debug-<sha>.apk`（可直接安装）与 `pad-time-guard-release-unsigned-<sha>.apk`（未签名 Release 包），30 天内可在流水线页面下载；也可在本地执行：
+底层已通过 `OemCompatibility` 适配层动态识别各品牌系统桌面、权限弹窗与输入法，无小米硬编码依赖：
+
+| 品牌 / 系统 | 兼容度 | 激活注意事项 |
+| :--- | :--- | :--- |
+| **小米 / 红米（HyperOS 1/2/3 & MIUI）** | 深度适配 | 开发者选项需打开「USB 调试（安全设置）」；激活前临时退出小米账号并关闭应用双开 |
+| **联想小新 Pad / Y700（ZUI）** | 高兼容 | 临时退出联想/Google 账号后标准 ADB 一键激活 |
+| **三星 Galaxy Tab / 手机（One UI）** | 高兼容 | 临时退出三星/Google 账号，避开 Knox 安全文件夹 |
+| **原生 Android / Pixel / 类原生** | 高兼容 | 临时退出 Google 账号即可一键激活 |
+| **OPPO / 一加（ColorOS）& vivo（OriginOS）** | 可用 | 需开启「禁止权限监控 / USB 安全调试」并彻底退出品牌账号、关闭应用分身 |
+
+---
+
+## 快速安装与授权（2 种方式）
+
+### 方式一：AI Agent 低门槛一键代办（最推荐，适合非技术家长）
+
+如果你电脑上装了 **WorkBuddy、Cursor、Claude Code、Antigravity** 等桌面 AI Agent 工具：
+1. 用数据线把手机/平板连上电脑；
+2. 打开 [`docs/AGENT_SETUP_PROMPT.md`](docs/AGENT_SETUP_PROMPT.md)，复制里面的现成 Prompt 发给 Agent；
+3. Agent 会自动帮你安装 `adb`、识别设备品牌、手把手引导你打开对应开关并完成安装与 Device Owner 授权。
+
+### 方式二：命令行一键脚本
+
 ```bash
-gradle assembleDebug
+chmod +x scripts/activate_device_owner.sh
+./scripts/activate_device_owner.sh path/to/pad-time-guard.apk
 ```
 
-### 2. 小米平板 5 一键激活 Device Owner
-1. 若平板 5 是闲置旧机，直接执行「恢复出厂设置」（开机向导先跳过登录小米账号）；若保留现有数据，只需在「设置 - 更多设置 - 账号与同步」临时退出所有账号并确保未开启应用双开。
-2. 打开平板「开发者选项 - USB 调试」，连接 Mac 执行一键脚本：
+终端提示 `✅ 激活成功！` 后，打开设备上的「专注守护」设好家长密码、按需录入家长人脸，关闭「USB 调试」即可移交使用。
+
+---
+
+## 本地构建
+
+环境要求：JDK 17、Android SDK 34、Gradle 8.7+（项目锁定 `Kotlin 1.9.24` + `AGP 8.5.2`）。
+
 ```bash
-chmod +x scripts/activate_pad5.sh
-./scripts/activate_pad5.sh pad-time-guard-debug.apk
+gradle --no-daemon testDebugUnitTest assembleDebug
 ```
-3. 终端显示 `Success: Device owner set` 后，即可重新登录小米账号下载所需学习软件，打开「平板专注守护」设好家长密码、勾选开启「使用情况统计权限」并配置各应用单次时长，最后关闭 USB 调试即可移交使用。
+
+如需构建自签名 Release 包，通过环境变量注入本地 keystore（切勿将 keystore 提交到 Git）：
+```bash
+export PADGUARD_KEYSTORE_FILE=/path/to/your.keystore
+export PADGUARD_STORE_PASSWORD=your_store_pass
+export PADGUARD_KEY_ALIAS=your_alias
+export PADGUARD_KEY_PASSWORD=your_key_pass
+gradle --no-daemon assembleRelease
+```
+
+详细演进计划与开发规范见 [`docs/ROADMAP.md`](docs/ROADMAP.md) 与 [`AGENTS.md`](AGENTS.md)。
