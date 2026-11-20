@@ -9,12 +9,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import com.tjz.padguard.admin.GuardDeviceAdminReceiver
 import com.tjz.padguard.engine.SessionStateMachine
+import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.ui.KidsLauncherActivity
 import java.time.LocalDate
@@ -68,31 +71,47 @@ object KioskController {
         val admin = GuardDeviceAdminReceiver.getComponentName(context)
         val rules = store.getAllRules()
         val states = store.getAllStates()
+        val mode = store.guardMode
 
-        if (!store.isGuardActive) {
+        if (mode == GuardMode.TEMP_DESKTOP_UNLOCKED || mode == GuardMode.PERMANENT_UNLOCKED) {
             val allManaged = rules.keys.toTypedArray()
             if (allManaged.isNotEmpty()) {
                 runCatching { dpm.setPackagesSuspended(admin, allManaged, false) }
             }
             runCatching {
-                restoreSystemHomeRole(context, dpm, admin)
+                if (isDefaultHomeApp(context)) {
+                    restoreSystemHomeRole(context, dpm, admin)
+                }
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
             }
+            restoreFullScreenGestureIfNeeded(context)
             return
         }
 
+        // LOCKED 或 TEMP_DESKTOP_KEEP_GUARD：管控规则均保持生效
         val launcherComp = ComponentName(context, KidsLauncherActivity::class.java)
         runCatching {
-            resolveSystemHomeComponent(context)?.let {
-                dpm.clearPackagePersistentPreferredActivities(admin, it.packageName)
+            if (mode == GuardMode.LOCKED) {
+                if (!isDefaultHomeApp(context)) {
+                    resolveSystemHomeComponent(context)?.let {
+                        dpm.clearPackagePersistentPreferredActivities(admin, it.packageName)
+                    }
+                    dpm.addPersistentPreferredActivity(admin, homeIntentFilter(), launcherComp)
+                }
+            } else {
+                // TEMP_DESKTOP_KEEP_GUARD：把默认桌面交给小米桌面，但保持管控与防篡改限制
+                if (isDefaultHomeApp(context)) {
+                    restoreSystemHomeRole(context, dpm, admin)
+                }
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
             }
-            dpm.addPersistentPreferredActivity(admin, homeIntentFilter(), launcherComp)
             dpm.setUninstallBlocked(admin, context.packageName, true)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
         }
+        restoreFullScreenGestureIfNeeded(context)
 
         val nowEpoch = System.currentTimeMillis() / 1000L
         val today = LocalDate.now()
@@ -147,7 +166,7 @@ object KioskController {
 
     fun ensureActivityLockedIfGuardActive(activity: Activity) {
         val store = PolicyStore.get(activity)
-        if (!store.isGuardActive) return
+        if (!store.isKioskLockedMode) return
         val dpm = activity.getSystemService(DevicePolicyManager::class.java) ?: return
         if (dpm.isDeviceOwnerApp(activity.packageName) && dpm.isLockTaskPermitted(activity.packageName)) {
             if (!isInLockTaskMode(activity)) {
@@ -156,38 +175,52 @@ object KioskController {
         }
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     @Volatile
     private var lastExitToDesktopMs: Long = 0L
 
     fun shouldAutoRelockOnLauncherResume(context: Context): Boolean {
-        val store = PolicyStore.get(context)
-        if (store.isGuardActive || store.permanentFreeDesktopEnabled) return false
+        val mode = PolicyStore.get(context).guardMode
+        if (mode != GuardMode.TEMP_DESKTOP_KEEP_GUARD && mode != GuardMode.TEMP_DESKTOP_UNLOCKED) {
+            return false
+        }
         return (SystemClock.elapsedRealtime() - lastExitToDesktopMs) > 800L
     }
 
     /**
-     * 方式 1：一次性临时返回小米原桌面。
-     * 只要重新打开本软件或按电源键息屏，就会立刻自动恢复硬件级受控锁定。
+     * 方式 1：临时回桌面（不会取消管控）。
+     * 切回小米原桌面并退出 LockTask，但所有控时、挂起与非白名单应用拦截均保持生效；
+     * 下次重新进入本软件自动恢复受控桌面锁定。
      */
-    fun switchToParentFreeDesktopOneTime(activity: Activity) {
+    fun switchToDesktopKeepGuard(activity: Activity) {
         val store = PolicyStore.get(activity)
         lastExitToDesktopMs = SystemClock.elapsedRealtime()
-        store.permanentFreeDesktopEnabled = false
-        store.isGuardActive = false
+        store.guardMode = GuardMode.TEMP_DESKTOP_KEEP_GUARD
         releaseLockAndOpenSystemHome(activity)
     }
 
     /**
-     * 方式 2：永久自由返回原桌面开关（可随时重复开启或关闭）。
-     * - enabled = true：暂停管控并切回小米原桌面，息屏或返回本软件均不自动重锁
+     * 方式 2：临时回桌面（会解锁，下次进入 App 自动重新打开管控）。
+     * 临时解除锁定与挂起、暂停拦截；只要下次点开本软件立刻自动恢复受控锁定。
+     */
+    fun switchToDesktopUnlockOnce(activity: Activity) {
+        val store = PolicyStore.get(activity)
+        lastExitToDesktopMs = SystemClock.elapsedRealtime()
+        store.guardMode = GuardMode.TEMP_DESKTOP_UNLOCKED
+        releaseLockAndOpenSystemHome(activity)
+    }
+
+    /**
+     * 方式 3：永久解开（带可反复切换的开关）。
+     * - enabled = true：永久暂停管控，息屏或下次进入 App 均保持解开
      * - enabled = false：立即恢复硬件级受控锁定并回到受控桌面
      */
-    fun setPermanentFreeDesktop(activity: Activity, enabled: Boolean, launchHomeIfEnabled: Boolean = true) {
+    fun setPermanentUnlocked(activity: Activity, enabled: Boolean, launchHomeIfEnabled: Boolean = true) {
         val store = PolicyStore.get(activity)
         if (enabled) {
             lastExitToDesktopMs = SystemClock.elapsedRealtime()
-            store.permanentFreeDesktopEnabled = true
-            store.isGuardActive = false
+            store.guardMode = GuardMode.PERMANENT_UNLOCKED
             if (launchHomeIfEnabled) {
                 releaseLockAndOpenSystemHome(activity)
             } else {
@@ -210,6 +243,7 @@ object KioskController {
                 activity.stopLockTask()
             }
         }
+        restoreFullScreenGestureIfNeeded(activity)
         val systemHome = resolveSystemHomeComponent(activity)
         val targetHome = if (systemHome != null) {
             Intent(Intent.ACTION_MAIN).apply {
@@ -229,8 +263,7 @@ object KioskController {
 
     fun activateChildGuardNow(context: Context) {
         val store = PolicyStore.get(context)
-        store.permanentFreeDesktopEnabled = false
-        store.isGuardActive = true
+        store.guardMode = GuardMode.LOCKED
         syncEnforcementPolicies(context)
         val homeIntent = Intent(context, KidsLauncherActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -240,8 +273,7 @@ object KioskController {
 
     fun releaseDeviceOwnerForUninstall(activity: Activity): Boolean {
         val store = PolicyStore.get(activity)
-        store.permanentFreeDesktopEnabled = false
-        store.isGuardActive = false
+        store.guardMode = GuardMode.PERMANENT_UNLOCKED
         val dpm = activity.getSystemService(DevicePolicyManager::class.java) ?: return false
         if (!dpm.isDeviceOwnerApp(activity.packageName)) return false
 
@@ -262,11 +294,35 @@ object KioskController {
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
+            restoreFullScreenGestureIfNeeded(activity)
             @Suppress("DEPRECATION")
             dpm.clearDeviceOwnerApp(activity.packageName)
             true
         }.getOrDefault(false)
     }
+
+    /**
+     * 澎湃 OS 在默认桌面变更瞬间会自动把 force_fsg_nav_bar 重置为 0（退回三键导航）。
+     * 若本机已授予 WRITE_SECURE_SETTINGS 且启用了手势保留，则立即及延迟补回全面屏手势。
+     */
+    fun restoreFullScreenGestureIfNeeded(context: Context) {
+        val appCtx = context.applicationContext
+        if (!PolicyStore.get(appCtx).preserveFullScreenGesture) return
+        val applyNow = Runnable {
+            runCatching {
+                val cur = Settings.Global.getInt(appCtx.contentResolver, "force_fsg_nav_bar", 1)
+                if (cur != 1) {
+                    Settings.Global.putInt(appCtx.contentResolver, "force_fsg_nav_bar", 1)
+                }
+            }
+        }
+        applyNow.run()
+        mainHandler.postDelayed(applyNow, 350L)
+        mainHandler.postDelayed(applyNow, 1000L)
+    }
+
+    fun getSystemHomePackageName(context: Context): String? =
+        resolveSystemHomeComponent(context)?.packageName
 
     private fun homeIntentFilter(): IntentFilter = IntentFilter(Intent.ACTION_MAIN).apply {
         addCategory(Intent.CATEGORY_HOME)

@@ -7,6 +7,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
 
+enum class GuardMode {
+    /** 正常受控锁定：KidsLauncher 为默认桌面 + LockTaskMode + 全部控时规则生效 */
+    LOCKED,
+    /** 1. 临时回桌面（不会取消管控）：允许停留在小米原桌面，但所有控时/挂起/白名单规则继续生效 */
+    TEMP_DESKTOP_KEEP_GUARD,
+    /** 2. 临时回桌面（会解锁，下次进入 App 自动重新打开管控） */
+    TEMP_DESKTOP_UNLOCKED,
+    /** 3. 永久解开（带可反复切换开关，息屏或再次进入 App 均保持解开） */
+    PERMANENT_UNLOCKED;
+
+    companion object {
+        fun fromName(raw: String?): GuardMode? = entries.firstOrNull { it.name == raw }
+    }
+}
+
 class PolicyStore private constructor(appContext: Context) {
 
     private val storageContext: Context =
@@ -76,17 +91,41 @@ class PolicyStore private constructor(appContext: Context) {
         minutes
     }
 
-    var isGuardActive: Boolean
-        get() = synchronized(lock) { prefs.getBoolean(KEY_GUARD_ACTIVE, true) }
+    var guardMode: GuardMode
+        get() = synchronized(lock) {
+            val saved = GuardMode.fromName(prefs.getString(KEY_GUARD_MODE, null))
+            if (saved != null) return saved
+            when {
+                prefs.getBoolean(KEY_PERMANENT_FREE_DESKTOP, false) -> GuardMode.PERMANENT_UNLOCKED
+                !prefs.getBoolean(KEY_GUARD_ACTIVE, true) -> GuardMode.TEMP_DESKTOP_UNLOCKED
+                else -> GuardMode.LOCKED
+            }
+        }
         set(value) = synchronized(lock) {
-            prefs.edit().putBoolean(KEY_GUARD_ACTIVE, value).apply()
+            prefs.edit()
+                .putString(KEY_GUARD_MODE, value.name)
+                .putBoolean(KEY_GUARD_ACTIVE, value == GuardMode.LOCKED || value == GuardMode.TEMP_DESKTOP_KEEP_GUARD)
+                .putBoolean(KEY_PERMANENT_FREE_DESKTOP, value == GuardMode.PERMANENT_UNLOCKED)
+                .apply()
         }
 
-    /** 永久自由回原桌面开关：开启时暂停管控，息屏或返回本软件不会自动重锁，可随时重复开关 */
-    var permanentFreeDesktopEnabled: Boolean
-        get() = synchronized(lock) { prefs.getBoolean(KEY_PERMANENT_FREE_DESKTOP, false) }
+    /** 是否处于管控生效状态（LOCKED 与“临时回桌面不取消管控”均为 true） */
+    val isGuardActive: Boolean
+        get() = guardMode == GuardMode.LOCKED || guardMode == GuardMode.TEMP_DESKTOP_KEEP_GUARD
+
+    /** 是否处于桌面硬件级锁定状态（仅 LOCKED 为 true） */
+    val isKioskLockedMode: Boolean
+        get() = guardMode == GuardMode.LOCKED
+
+    /** 是否处于永久解开状态 */
+    val isPermanentUnlocked: Boolean
+        get() = guardMode == GuardMode.PERMANENT_UNLOCKED
+
+    /** 澎湃 OS 切换默认桌面时自动保留/恢复全面屏手势 */
+    var preserveFullScreenGesture: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_PRESERVE_FSG, true) }
         set(value) = synchronized(lock) {
-            prefs.edit().putBoolean(KEY_PERMANENT_FREE_DESKTOP, value).apply()
+            prefs.edit().putBoolean(KEY_PRESERVE_FSG, value).apply()
         }
 
     var warningLeadSec: Int
@@ -257,8 +296,10 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_PIN_HASH = "pin_hash"
         private const val KEY_TOTP_SECRET = "totp_secret"
         private const val KEY_CONSUMED_TOTP = "consumed_totp_tokens"
+        private const val KEY_GUARD_MODE = "guard_mode"
         private const val KEY_GUARD_ACTIVE = "guard_active"
         private const val KEY_PERMANENT_FREE_DESKTOP = "permanent_free_desktop"
+        private const val KEY_PRESERVE_FSG = "preserve_full_screen_gesture"
         private const val KEY_WARNING_LEAD_SEC = "warning_lead_sec"
         private const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
         private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update_enabled"

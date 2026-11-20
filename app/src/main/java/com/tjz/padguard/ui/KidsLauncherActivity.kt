@@ -36,6 +36,7 @@ import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.AppRuntimeState
 import com.tjz.padguard.policy.CategoryConfig
+import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.service.UsageMonitorService
 import com.tjz.padguard.util.TimeFormatters
@@ -97,8 +98,8 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         btnQuickReturnDesktop.setOnClickListener {
-            if (store.permanentFreeDesktopEnabled || !store.isGuardActive) {
-                KioskController.setPermanentFreeDesktop(this, enabled = false)
+            if (store.isPermanentUnlocked) {
+                KioskController.setPermanentUnlocked(this, enabled = false)
                 KioskController.ensureActivityLockedIfGuardActive(this)
                 refreshCards()
                 Toast.makeText(this, "已重新开启受控锁定模式", Toast.LENGTH_SHORT).show()
@@ -119,8 +120,11 @@ class KidsLauncherActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (KioskController.shouldAutoRelockOnLauncherResume(this)) {
-            store.isGuardActive = true
-            Toast.makeText(this, "已自动恢复受控锁定模式", Toast.LENGTH_SHORT).show()
+            val prevMode = store.guardMode
+            store.guardMode = GuardMode.LOCKED
+            if (prevMode == GuardMode.TEMP_DESKTOP_UNLOCKED) {
+                Toast.makeText(this, "已自动重新开启管控锁定", Toast.LENGTH_SHORT).show()
+            }
         }
         KioskController.syncEnforcementPolicies(this)
         KioskController.ensureActivityLockedIfGuardActive(this)
@@ -185,20 +189,25 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     private fun showReturnDesktopDialog() {
         val options = arrayOf(
-            "临时回原桌面（一次性：返回本软件或息屏自动重锁）",
-            "永久回原桌面（暂停管控，可随时在开关中重新开启）"
+            "1. 临时回桌面（不会取消管控）",
+            "2. 临时回桌面（会解锁，下次进入 App 自动重开管控）",
+            "3. 永久解开（可随时通过开关重新开启）"
         )
         AlertDialog.Builder(this)
             .setTitle("返回小米原桌面")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
-                        KioskController.switchToParentFreeDesktopOneTime(this)
-                        Toast.makeText(this, "已临时切回原桌面（回到本软件或息屏即自动重锁）", Toast.LENGTH_LONG).show()
+                        KioskController.switchToDesktopKeepGuard(this)
+                        Toast.makeText(this, "已切回原桌面（控时与拦截管控继续生效）", Toast.LENGTH_LONG).show()
+                    }
+                    1 -> {
+                        KioskController.switchToDesktopUnlockOnce(this)
+                        Toast.makeText(this, "已临时解锁回桌面（下次进入本软件自动重新开启管控）", Toast.LENGTH_LONG).show()
                     }
                     else -> {
-                        KioskController.setPermanentFreeDesktop(this, enabled = true, launchHomeIfEnabled = true)
-                        Toast.makeText(this, "已开启永久自由桌面（管控已暂停，可随时重新开启）", Toast.LENGTH_LONG).show()
+                        KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = true)
+                        Toast.makeText(this, "已永久解开管控（可随时在开关中重新开启）", Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -211,15 +220,15 @@ class KidsLauncherActivity : AppCompatActivity() {
         tvPermissionBanner.visibility = if (hasUsagePerm) View.GONE else View.VISIBLE
 
         val modeLabel = when {
-            store.permanentFreeDesktopEnabled || !store.isGuardActive ->
-                "管控已暂停（永久自由桌面模式，点右上角可重新开启）"
+            store.isPermanentUnlocked ->
+                "管控已永久解开（点右上角可随时重新开启）"
             KioskController.isDeviceOwner(this) ->
                 "硬件级锁定已激活 (Device Owner)"
             else ->
                 "标准守护模式（连电脑执行一行 ADB 可升至硬件级防退）"
         }
         tvHeaderSubtitle.text = modeLabel
-        btnQuickReturnDesktop.text = if (store.permanentFreeDesktopEnabled || !store.isGuardActive) {
+        btnQuickReturnDesktop.text = if (store.isPermanentUnlocked) {
             "开启管控锁定"
         } else {
             "回原桌面"

@@ -34,6 +34,8 @@ fi
 
 echo "[4/4] 正在授予最高级 Device Owner 设备所有者权限..."
 adb shell dpm set-device-owner "$ADMIN_COMPONENT"
+adb shell appops set com.tjz.padguard GET_USAGE_STATS allow || true
+adb shell pm grant com.tjz.padguard android.permission.WRITE_SECURE_SETTINGS || true
 
 echo ""
 echo "✅ 激活成功！现在你可以："

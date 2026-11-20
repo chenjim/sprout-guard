@@ -30,6 +30,7 @@ import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.CategoryConfig
 import com.tjz.padguard.policy.CategoryPalette
+import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.security.TotpExtensionVerifier
 import com.tjz.padguard.updater.SilentApkUpdater
@@ -75,20 +76,19 @@ class ParentDashboardActivity : AppCompatActivity() {
         cbPermanentFreeDesktop.setOnCheckedChangeListener { _, checked ->
             if (isUpdatingSwitch) return@setOnCheckedChangeListener
             if (checked) {
-                KioskController.setPermanentFreeDesktop(this, enabled = true, launchHomeIfEnabled = false)
+                KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = false)
                 refreshDiagnosticBar()
-                Toast.makeText(this, "已开启永久自由桌面（管控已暂停，可随时取消勾选恢复锁定）", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "已永久解开管控（可随时取消勾选重新开启）", Toast.LENGTH_LONG).show()
             } else {
-                store.permanentFreeDesktopEnabled = false
-                store.isGuardActive = true
+                store.guardMode = GuardMode.LOCKED
                 KioskController.syncEnforcementPolicies(this)
                 refreshDiagnosticBar()
-                Toast.makeText(this, "已恢复受控锁定模式", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已重新开启受控锁定模式", Toast.LENGTH_SHORT).show()
             }
         }
 
         findViewById<Button>(R.id.btnBackToKidsHome).setOnClickListener {
-            if (!store.permanentFreeDesktopEnabled) {
+            if (!store.isPermanentUnlocked) {
                 KioskController.activateChildGuardNow(this)
             }
             finish()
@@ -135,16 +135,23 @@ class ParentDashboardActivity : AppCompatActivity() {
         val isHome = KioskController.isDefaultHomeApp(this)
         val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
 
+        val guardStatusLabel = when (store.guardMode) {
+            GuardMode.LOCKED -> "已锁定"
+            GuardMode.TEMP_DESKTOP_KEEP_GUARD -> "原桌面管控中"
+            GuardMode.TEMP_DESKTOP_UNLOCKED -> "临时解锁"
+            GuardMode.PERMANENT_UNLOCKED -> "永久解开"
+        }
+
         tvSystemStatusSummary.text = buildString {
             append("版本: v").append(verName).append(" (").append(verCode).append(")")
-            append("   |   管控: ").append(if (store.permanentFreeDesktopEnabled) "已暂停" else "已锁定")
+            append("   |   管控: ").append(guardStatusLabel)
             append("   |   Device Owner: ").append(if (isDo) "已激活" else "未激活")
             append("   |   使用统计: ").append(if (hasUsage) "已开启" else "未开启")
             append("   |   默认桌面: ").append(if (isHome) "已接管" else "未接管")
         }
 
         isUpdatingSwitch = true
-        cbPermanentFreeDesktop.isChecked = store.permanentFreeDesktopEnabled
+        cbPermanentFreeDesktop.isChecked = store.isPermanentUnlocked
         isUpdatingSwitch = false
 
         btnGrantUsagePerm.visibility = if (hasUsage) View.GONE else View.VISIBLE
@@ -153,21 +160,27 @@ class ParentDashboardActivity : AppCompatActivity() {
 
     private fun showReturnDesktopDialog() {
         val options = arrayOf(
-            "临时回原桌面（一次性：返回本软件或息屏自动重锁）",
-            "永久回原桌面（暂停管控，可随时在开关中重新开启）"
+            "1. 临时回桌面（不会取消管控）",
+            "2. 临时回桌面（会解锁，下次进入 App 自动重开管控）",
+            "3. 永久解开（可随时通过开关重新开启）"
         )
         AlertDialog.Builder(this)
             .setTitle("返回小米原桌面")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
-                        KioskController.switchToParentFreeDesktopOneTime(this)
-                        Toast.makeText(this, "已临时切回原桌面（回到本软件或息屏即自动重锁）", Toast.LENGTH_LONG).show()
+                        KioskController.switchToDesktopKeepGuard(this)
+                        Toast.makeText(this, "已切回原桌面（控时与拦截管控继续生效）", Toast.LENGTH_LONG).show()
+                        finish()
+                    }
+                    1 -> {
+                        KioskController.switchToDesktopUnlockOnce(this)
+                        Toast.makeText(this, "已临时解锁回桌面（下次进入本软件自动重新开启管控）", Toast.LENGTH_LONG).show()
                         finish()
                     }
                     else -> {
-                        KioskController.setPermanentFreeDesktop(this, enabled = true, launchHomeIfEnabled = true)
-                        Toast.makeText(this, "已开启永久自由桌面（管控已暂停，可随时重新开启）", Toast.LENGTH_LONG).show()
+                        KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = true)
+                        Toast.makeText(this, "已永久解开管控（可随时在开关中重新开启）", Toast.LENGTH_LONG).show()
                         finish()
                     }
                 }

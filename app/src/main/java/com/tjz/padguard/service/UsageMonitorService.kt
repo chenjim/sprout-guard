@@ -23,6 +23,7 @@ import com.tjz.padguard.R
 import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.ui.BlockOverlayActivity
 import com.tjz.padguard.ui.KidsLauncherActivity
@@ -45,10 +46,6 @@ class UsageMonitorService : Service() {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     activeForegroundPkg = null
-                    val store = PolicyStore.get(context)
-                    if (!store.isGuardActive && !store.permanentFreeDesktopEnabled) {
-                        KioskController.activateChildGuardNow(context)
-                    }
                     stopTickLoop()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
@@ -192,8 +189,13 @@ class UsageMonitorService : Service() {
             }
         }
 
+        val systemHomePkg = KioskController.getSystemHomePackageName(this)
+        val allowSystemHomeNow = store.guardMode == GuardMode.TEMP_DESKTOP_KEEP_GUARD &&
+            (fgPkg == "com.miui.home" || (systemHomePkg != null && fgPkg == systemHomePkg))
+
         if (fgPkg != null &&
             fgPkg != packageName &&
+            !allowSystemHomeNow &&
             !isSystemEssentialPackage(fgPkg) &&
             rules[fgPkg]?.allowedInLauncher != true
         ) {

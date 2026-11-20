@@ -19,7 +19,7 @@ class BootAndScreenReceiver : BroadcastReceiver() {
                 // 静默自更新完成后自动恢复常驻服务并拉起新版受控桌面
                 KioskController.syncEnforcementPolicies(context)
                 UsageMonitorService.start(context)
-                if (PolicyStore.get(context).isGuardActive) {
+                if (PolicyStore.get(context).isKioskLockedMode) {
                     KioskController.activateChildGuardNow(context)
                 }
             }
