@@ -61,7 +61,8 @@ class ParentFaceStore private constructor(appContext: Context) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id", "").ifBlank { continue }
+                    val id = obj.optString("id", "").trim()
+                    if (id.isEmpty()) continue
                     val name = obj.optString("name", "家长").ifBlank { "家长" }
                     val ts = obj.optLong("enrolledAtEpochSec", 0L)
                     val tplArr = obj.optJSONArray("templates") ?: JSONArray()
