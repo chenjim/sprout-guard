@@ -207,7 +207,6 @@ object KioskController {
             dpm.setLockTaskFeatures(
                 admin,
                 DevicePolicyManager.LOCK_TASK_FEATURE_HOME or
-                    DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO or
                     DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD
             )
             if (toSuspend.isNotEmpty()) {

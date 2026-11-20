@@ -95,7 +95,8 @@ class SilentApkUpdater(private val ctx: Context) {
 
     fun downloadAndCommitInstall(
         info: UpdateInfo,
-        onStatus: (String) -> Unit
+        onStatus: (String) -> Unit,
+        onProgress: (downloadedBytes: Long, totalBytes: Long, percent: Int) -> Unit = { _, _, _ -> }
     ): Result<Unit> {
         val dir = File(ctx.filesDir, "padguard_update").apply { mkdirs() }
         val tmpFile = File(dir, "downloading.apk")
@@ -103,18 +104,29 @@ class SilentApkUpdater(private val ctx: Context) {
 
         return try {
             onStatus("正在下载新版本 v${info.versionName}...")
+            onProgress(0L, info.sizeBytes.coerceAtLeast(0L), 0)
             val (ins, headerLen) = openGet(info.downloadUrl, 12_000, 90_000)
             val total = if (info.sizeBytes > 0) info.sizeBytes else headerLen
             ins.use { input ->
                 FileOutputStream(tmpFile).use { fos ->
                     val buf = ByteArray(1 shl 16)
                     var read = 0L
+                    var lastEmitMs = 0L
+                    var lastPct = -1
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
                         fos.write(buf, 0, n)
                         read += n
+                        val now = System.currentTimeMillis()
+                        val pct = if (total > 0L) ((read * 100L) / total).toInt().coerceIn(0, 100) else -1
+                        if (now - lastEmitMs >= 120L || (pct >= 0 && pct != lastPct)) {
+                            lastEmitMs = now
+                            lastPct = pct
+                            onProgress(read, total.coerceAtLeast(0L), pct)
+                        }
                     }
+                    onProgress(read, total.coerceAtLeast(read), 100)
                     if (total > 0 && read != total) {
                         throw IOException("文件大小不完整 ($read / $total)")
                     }
