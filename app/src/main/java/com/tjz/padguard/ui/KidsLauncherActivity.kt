@@ -25,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -42,17 +43,13 @@ import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.ScheduleRule
 import com.tjz.padguard.policy.TotpVerifyOutcome
+import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.service.UsageMonitorService
 import com.tjz.padguard.util.TimeFormatters
 import java.time.LocalDate
 import java.time.LocalTime
 
-/**
- * 孩子端极简 Apple iPadOS 风格受控桌面：
- * - 顶部单行：左时钟状态 / 中分段胶囊分类 / 右「输入口令」+ 单点「家长」锁入口
- * - 隐藏全部杂乱管理按钮；家长点一次锁图标验密后，即可弹出简洁控制中心或进入完整分栏设置页
- */
 class KidsLauncherActivity : AppCompatActivity() {
 
     private lateinit var store: PolicyStore
@@ -68,6 +65,27 @@ class KidsLauncherActivity : AppCompatActivity() {
     private val uiHandler = Handler(Looper.getMainLooper())
     private var selectedCategoryId: String? = null
     private lateinit var adapter: KidAppGridAdapter
+
+    private var pendingAuthPurpose: String = ""
+    private var pendingAuthCallback: (() -> Unit)? = null
+
+    private val faceVerifyLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = pendingAuthCallback
+        val purpose = pendingAuthPurpose
+        pendingAuthCallback = null
+        pendingAuthPurpose = ""
+
+        when (result.resultCode) {
+            RESULT_OK -> callback?.invoke()
+            FaceAuthActivity.RESULT_FALLBACK_PIN -> {
+                if (callback != null) {
+                    showPinInputDialog(purpose, callback)
+                }
+            }
+        }
+    }
 
     private val tickReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -101,7 +119,6 @@ class KidsLauncherActivity : AppCompatActivity() {
         llCategoryFilterContainer = findViewById(R.id.llCategoryFilterContainer)
         tvParentHubLabel = findViewById(R.id.tvParentHubLabel)
 
-        // 11英寸横屏 4 列宽裕大卡布局，比 5 列更有呼吸感
         rvKidApps.layoutManager = GridLayoutManager(this, 4)
         adapter = KidAppGridAdapter { item -> onAppCardClicked(item) }
         rvKidApps.adapter = adapter
@@ -110,7 +127,6 @@ class KidsLauncherActivity : AppCompatActivity() {
             showTotpUnlockDialog(targetRule = null)
         }
 
-        // 单点「家长」锁入口：验密一次即弹出极简控制菜单
         findViewById<View>(R.id.btnParentHub).setOnClickListener {
             verifyPinThen("打开家长控制") {
                 showParentQuickHubDialog()
@@ -173,9 +189,6 @@ class KidsLauncherActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    /**
-     * 家长单一入口快捷面板：所有管理动作统一收拢于此，保持孩子桌面绝对纯净
-     */
     private fun showParentQuickHubDialog() {
         val today = LocalDate.now()
         val singleFocus = store.getSingleAppFocus()
@@ -544,7 +557,7 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("欢迎使用 · 设置家长密码")
-            .setMessage("请设置一个 4-8 位数字密码，用于管理应用时长与切回原桌面。")
+            .setMessage("请设置一个 4-8 位数字密码，用于管理应用时长与切回原桌面（进入设置后还可录入家长专属刷脸）。")
             .setView(container)
             .setCancelable(false)
             .setPositiveButton("保存并开始配置", null)
@@ -566,11 +579,28 @@ class KidsLauncherActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    /**
+     * 若家长已录入离线人脸并开启刷脸，则优先唤起刷脸认证页（随时可点「改用密码验证」兜底）
+     */
     private fun verifyPinThen(purpose: String, onVerified: () -> Unit) {
         if (!store.isPinConfigured()) {
             promptInitialPinSetup()
             return
         }
+        if (ParentFaceStore.get(this).isReadyForFaceUnlock()) {
+            pendingAuthPurpose = purpose
+            pendingAuthCallback = onVerified
+            val intent = Intent(this, FaceAuthActivity::class.java).apply {
+                putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_VERIFY)
+                putExtra(FaceAuthActivity.EXTRA_PURPOSE, purpose)
+            }
+            faceVerifyLauncher.launch(intent)
+            return
+        }
+        showPinInputDialog(purpose, onVerified)
+    }
+
+    private fun showPinInputDialog(purpose: String, onVerified: () -> Unit) {
         val input = EditText(this).apply {
             hint = "输入家长数字密码"
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
@@ -657,7 +687,6 @@ class KidsLauncherActivity : AppCompatActivity() {
                 else -> "休息中"
             }
 
-            // 视觉进度条：单次或日限额的剩余比例，无限时应用隐藏进度条保持极简
             val totalCapSec = when {
                 item.effectiveSchedule.singleSessionLimitSec > 0 -> item.effectiveSchedule.singleSessionLimitSec
                 item.effectiveSchedule.dailyQuotaSec > 0 -> item.effectiveSchedule.dailyQuotaSec
@@ -694,7 +723,6 @@ class KidsLauncherActivity : AppCompatActivity() {
                 holder.flProgressTrack.visibility = View.INVISIBLE
             }
 
-            // 单行精炼状态文案
             holder.tvPrimaryStatus.text = if (effectivelyOpen) {
                 val dailyQuota = item.effectiveSchedule.dailyQuotaSec
                 when {

@@ -47,6 +47,7 @@ import com.tjz.padguard.policy.SleepScheduleConfig
 import com.tjz.padguard.policy.SpecialScenario
 import com.tjz.padguard.policy.TimePreset
 import com.tjz.padguard.policy.TimeWindow
+import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.security.TotpExtensionVerifier
 import com.tjz.padguard.updater.SilentApkUpdater
@@ -697,6 +698,76 @@ class ParentDashboardActivity : AppCompatActivity() {
         val isDo = KioskController.isDeviceOwner(this)
         val hasUsage = KioskController.hasUsageStatsPermission(this)
         val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
+        val faceStore = ParentFaceStore.get(this)
+        val enrolledCount = faceStore.enrolledSampleCount()
+
+        addSectionHeader("家长专属刷脸解锁（离线本地识别，支持密码兜底）")
+        val faceCard = createGroupedCard()
+        addCardActionRow(
+            faceCard,
+            title = if (enrolledCount > 0) "重新录入家长人脸" else "录入家长人脸（免输密码）",
+            subtitle = "仅存离线特征向量、不传云端；验证时只认家长本人，不怕孩子偷看密码",
+            trailingText = if (enrolledCount > 0) "已录 $enrolledCount 组" else "未录入"
+        ) {
+            val intent = Intent(this, FaceAuthActivity::class.java).apply {
+                putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_ENROLL)
+            }
+            startActivity(intent)
+        }
+        if (enrolledCount > 0) {
+            addCardSwitchRow(
+                faceCard,
+                title = "优先使用家长刷脸验证",
+                subtitle = "点主桌面「家长」图标时直接刷脸进入，暗光可一键切换密码",
+                checked = faceStore.faceUnlockEnabled,
+                addTopDivider = true
+            ) { checked ->
+                faceStore.faceUnlockEnabled = checked
+                Toast.makeText(this, if (checked) "已开启家长刷脸验证" else "已暂停刷脸，仅使用密码", Toast.LENGTH_SHORT).show()
+            }
+            addCardSwitchRow(
+                faceCard,
+                title = "眨眼活体检测（防照片糊弄）",
+                subtitle = "刷脸时需轻眨一下眼才通过，防止用手机照片解锁",
+                checked = faceStore.requireBlinkLiveness,
+                addTopDivider = true
+            ) { checked ->
+                faceStore.requireBlinkLiveness = checked
+            }
+            addCardActionRow(
+                faceCard,
+                title = "人脸匹配严格度",
+                subtitle = "光线较暗时可调为「宽松」，日常建议保持「标准」",
+                trailingText = faceStore.describeThreshold(),
+                addTopDivider = true
+            ) {
+                val labels = arrayOf("严格（最高安全性）", "标准（推荐）", "宽松（暗光更易通过）")
+                val values = floatArrayOf(
+                    ParentFaceStore.THRESHOLD_STRICT,
+                    ParentFaceStore.THRESHOLD_STANDARD,
+                    ParentFaceStore.THRESHOLD_RELAXED
+                )
+                AlertDialog.Builder(this)
+                    .setTitle("选择人脸匹配严格度")
+                    .setItems(labels) { _, which ->
+                        faceStore.matchThreshold = values[which]
+                        renderCurrentSection()
+                    }
+                    .show()
+            }
+            addCardActionRow(
+                faceCard,
+                title = "清除已录入的家长人脸数据",
+                destructive = true,
+                showChevron = false,
+                addTopDivider = true
+            ) {
+                faceStore.clearTemplates()
+                AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除家长人脸数据", "已删除本地人脸特征向量")
+                renderCurrentSection()
+                Toast.makeText(this, "已清除家长人脸数据", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         addSectionHeader("远程口令与账号安全")
         val secCard = createGroupedCard()

@@ -3,20 +3,6 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val resolvedKeystoreFile: File? = listOfNotNull(
-    System.getenv("PADGUARD_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let(::File),
-    File("/srv/sites/padguard-signing/pc-debug.keystore"),
-    File(System.getProperty("user.home"), ".padguard-key/pc-debug.keystore")
-).firstOrNull { it.isFile && it.canRead() }
-
-val requireFixedSigning = System.getenv("PADGUARD_REQUIRE_SIGNING")?.equals("true", ignoreCase = true) == true
-if (requireFixedSigning && resolvedKeystoreFile == null) {
-    throw GradleException(
-        "Missing PadTimeGuard signing keystore. Provide PADGUARD_KEYSTORE_FILE (or PADGUARD_KEYSTORE_B64 in CI) " +
-            "or install /srv/sites/padguard-signing/pc-debug.keystore."
-    )
-}
-
 android {
     namespace = "com.tjz.padguard"
     compileSdk = 34
@@ -26,27 +12,12 @@ android {
         minSdk = 28
         targetSdk = 34
         versionCode = 201
-        versionName = "2.0.1"
-    }
-
-    signingConfigs {
-        if (resolvedKeystoreFile != null) {
-            create("padguardFixed") {
-                storeFile = resolvedKeystoreFile
-                storePassword = System.getenv("PADGUARD_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
-                keyAlias = System.getenv("PADGUARD_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "androiddebugkey"
-                keyPassword = System.getenv("PADGUARD_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
-            }
-        }
+        versionName = "2.1.0"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            if (resolvedKeystoreFile != null) {
-                signingConfig = signingConfigs.getByName("padguardFixed")
-            }
+            isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -54,9 +25,6 @@ android {
         }
         debug {
             isDebuggable = true
-            if (resolvedKeystoreFile != null) {
-                signingConfig = signingConfigs.getByName("padguardFixed")
-            }
         }
     }
 
@@ -75,5 +43,13 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
+
+    // 离线端侧家长刷脸验证（CameraX + Google ML Kit 离线人脸检测与眨眼活体）
+    implementation("androidx.camera:camera-core:1.3.4")
+    implementation("androidx.camera:camera-camera2:1.3.4")
+    implementation("androidx.camera:camera-lifecycle:1.3.4")
+    implementation("androidx.camera:camera-view:1.3.4")
+    implementation("com.google.mlkit:face-detection:16.1.6")
+
     testImplementation("junit:junit:4.13.2")
 }
