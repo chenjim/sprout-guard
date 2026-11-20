@@ -35,6 +35,13 @@ android {
         }
     }
 
+    packaging {
+        jniLibs {
+            // 压缩 .so（如 ML Kit 8.1MB libface_detector_v2_jni.so），APK 可再瘦身 ~5MB，安装时系统自动解压
+            useLegacyPackaging = true
+        }
+    }
+
     signingConfigs {
         if (resolvedKeystoreFile != null) {
             create("padguardFixed") {
