@@ -182,14 +182,22 @@ build-and-publish:
                   time.sleep(3)
           return 0, {"err": last_err}
 
+      BRANCH = "ota"
+      br_code, _ = api(f"/projects/{PROJ}/repository/branches/{BRANCH}", method="GET")
+      if br_code == 404:
+          c_br, r_br = api(f"/projects/{PROJ}/repository/branches", method="POST", data={"branch": BRANCH, "ref": "main"})
+          if c_br not in (200, 201):
+              print("[ERROR] 创建 ota 分支失败:", c_br, r_br, file=sys.stderr)
+              sys.exit(1)
+
       enc_path = urllib.parse.quote(MANIFEST_PATH, safe="")
-      chk_code, _ = api(f"/projects/{PROJ}/repository/files/{enc_path}?ref=main", method="GET")
+      chk_code, _ = api(f"/projects/{PROJ}/repository/files/{enc_path}?ref={BRANCH}", method="GET")
       method = "PUT" if chk_code == 200 else "POST"
       code, resp = api(
           f"/projects/{PROJ}/repository/files/{enc_path}",
           method=method,
           data={
-              "branch": "main",
+              "branch": BRANCH,
               "content": manifest_content,
               "commit_message": f"chore(pad-time-guard): publish OTA v{ver_name} (code {ver_code})",
           },
@@ -198,7 +206,7 @@ build-and-publish:
           print("[ERROR] 更新 version.json 失败:", code, resp, file=sys.stderr)
           sys.exit(1)
 
-      public_manifest_url = f"{BASE}/altjz/apk-dist/-/raw/main/{MANIFEST_PATH}"
+      public_manifest_url = f"{BASE}/altjz/apk-dist/-/raw/{BRANCH}/{MANIFEST_PATH}"
       print(f"✅ OTA 发布成功: v{ver_name} (versionCode={ver_code})")
       print(f"   Manifest: {public_manifest_url}")
       print(f"   APK URL : {apk_url}")
@@ -211,4 +219,4 @@ build-and-publish:
     expire_in: 30 days
   environment:
     name: ota
-    url: https://gitlab.com/altjz/apk-dist/-/raw/main/pad-time-guard/version.json
+    url: https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json

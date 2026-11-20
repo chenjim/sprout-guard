@@ -40,5 +40,5 @@
 - **关键约束**：
   1. **凭证绝不入 Git（红线）**：永远禁止把 `.keystore` / `.jks` / Token / 密码提交到 Git（无论私有或公开仓库）。签名密钥按优先级从外部注入：`PADGUARD_KEYSTORE_B64` / `PADGUARD_KEYSTORE_FILE`（GitLab CI 变量）→ `/srv/sites/padguard-signing/pc-debug.keystore`（Runner 只读目录）→ `~/.padguard-key/pc-debug.keystore`（`jarvis` 本地开发）。
   2. **签名必须一致**：Android 静默覆盖安装要求新旧 APK 签名证书完全相同（当前平板已装版本对应的 PC `debug.keystore` 证书 SHA-256 为 `8813d6cac38b80ef359b1a69c3300256410cbf45bced2d922d67b28016eef171`，源主机 `alexj@192.168.100.146`），且 `versionCode` 必须严格递增。CI 会在发布前用 `apksigner` 强校验指纹一致。
-  3. **HTTPS 与零冲突发布**：`AndroidManifest.xml` 默认不允许明文 HTTP；OTA 固定走公开 HTTPS 清单 `https://gitlab.com/altjz/apk-dist/-/raw/main/pad-time-guard/version.json`（APK 传到 `altjz/apk-dist` `/uploads`，不创建 Release/tag，避免影响学习小站 `studyshell` 的 `permalink/latest`）。使用组级 CI 变量 `APKDIST_TOKEN`。
+  3. **HTTPS 与零冲突发布**：`AndroidManifest.xml` 默认不允许明文 HTTP；OTA 固定走公开 HTTPS 清单 `https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json`（APK 传到 `altjz/apk-dist` `/uploads`，清单写到非保护分支 `ota`，不碰 `main` 和 Release，避免影响学习小站 `studyshell` 的 `permalink/latest`）。使用组级 CI 变量 `APKDIST_TOKEN`。
   4. **Device Owner 风险**：解除 Device Owner（`clearDeviceOwnerApp`）会导致卸载管控，重新激活需要无多用户/双开且走 ADB `scripts/activate_pad5.sh`，切勿在测试中误触发。
