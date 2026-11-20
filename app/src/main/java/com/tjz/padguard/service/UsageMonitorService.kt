@@ -46,7 +46,7 @@ class UsageMonitorService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     activeForegroundPkg = null
                     val store = PolicyStore.get(context)
-                    if (!store.isGuardActive && (store.autoRelockOnScreenOff || store.parentFreeUntilEpochSec > 0L)) {
+                    if (!store.isGuardActive && !store.permanentFreeDesktopEnabled) {
                         KioskController.activateChildGuardNow(context)
                     }
                     stopTickLoop()
@@ -139,13 +139,7 @@ class UsageMonitorService : Service() {
         val nowMs = System.currentTimeMillis()
         val nowEpochSec = nowMs / 1000L
 
-        // 检查家长“临时返回原桌面”倒计时是否到期，到期立即自动拉回受控桌面
         if (!store.isGuardActive) {
-            val freeUntil = store.parentFreeUntilEpochSec
-            if (freeUntil > 0L && nowEpochSec >= freeUntil) {
-                Toast.makeText(this, "临时返回原桌面时间已到，已自动恢复受控桌面", Toast.LENGTH_SHORT).show()
-                KioskController.activateChildGuardNow(this)
-            }
             return
         }
 

@@ -82,17 +82,11 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putBoolean(KEY_GUARD_ACTIVE, value).apply()
         }
 
-    var autoRelockOnScreenOff: Boolean
-        get() = synchronized(lock) { prefs.getBoolean(KEY_AUTO_RELOCK_SCREEN_OFF, true) }
+    /** 永久自由回原桌面开关：开启时暂停管控，息屏或返回本软件不会自动重锁，可随时重复开关 */
+    var permanentFreeDesktopEnabled: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_PERMANENT_FREE_DESKTOP, false) }
         set(value) = synchronized(lock) {
-            prefs.edit().putBoolean(KEY_AUTO_RELOCK_SCREEN_OFF, value).apply()
-        }
-
-    /** 家长临时离开受控桌面的定时自动拉回时间戳（秒）；0 表示不按时自动拉回，仅按息屏策略 */
-    var parentFreeUntilEpochSec: Long
-        get() = synchronized(lock) { prefs.getLong(KEY_PARENT_FREE_UNTIL, 0L) }
-        set(value) = synchronized(lock) {
-            prefs.edit().putLong(KEY_PARENT_FREE_UNTIL, value).apply()
+            prefs.edit().putBoolean(KEY_PERMANENT_FREE_DESKTOP, value).apply()
         }
 
     var warningLeadSec: Int
@@ -264,8 +258,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_TOTP_SECRET = "totp_secret"
         private const val KEY_CONSUMED_TOTP = "consumed_totp_tokens"
         private const val KEY_GUARD_ACTIVE = "guard_active"
-        private const val KEY_AUTO_RELOCK_SCREEN_OFF = "auto_relock_screen_off"
-        private const val KEY_PARENT_FREE_UNTIL = "parent_free_until_epoch_sec"
+        private const val KEY_PERMANENT_FREE_DESKTOP = "permanent_free_desktop"
         private const val KEY_WARNING_LEAD_SEC = "warning_lead_sec"
         private const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
         private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update_enabled"

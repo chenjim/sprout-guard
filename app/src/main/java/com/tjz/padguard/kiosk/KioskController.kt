@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Process
+import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import com.tjz.padguard.admin.GuardDeviceAdminReceiver
@@ -152,19 +153,54 @@ object KioskController {
         }
     }
 
+    @Volatile
+    private var lastExitToDesktopMs: Long = 0L
+
+    fun shouldAutoRelockOnLauncherResume(context: Context): Boolean {
+        val store = PolicyStore.get(context)
+        if (store.isGuardActive || store.permanentFreeDesktopEnabled) return false
+        return (SystemClock.elapsedRealtime() - lastExitToDesktopMs) > 800L
+    }
+
     /**
-     * 家长验证密码后临时返回小米原桌面：
-     * - durationMinutes > 0：到达指定分钟数或息屏时（先到为准）自动拉回受控桌面
-     * - durationMinutes == null：自由使用，按息屏自动重锁开关决定何时恢复
+     * 方式 1：一次性临时返回小米原桌面。
+     * 只要重新打开本软件或按电源键息屏，就会立刻自动恢复硬件级受控锁定。
      */
-    fun switchToParentFreeDesktop(activity: Activity, durationMinutes: Int? = null) {
+    fun switchToParentFreeDesktopOneTime(activity: Activity) {
         val store = PolicyStore.get(activity)
+        lastExitToDesktopMs = SystemClock.elapsedRealtime()
+        store.permanentFreeDesktopEnabled = false
         store.isGuardActive = false
-        store.parentFreeUntilEpochSec = if (durationMinutes != null && durationMinutes > 0) {
-            (System.currentTimeMillis() / 1000L) + durationMinutes * 60L
+        releaseLockAndOpenSystemHome(activity)
+    }
+
+    /**
+     * 方式 2：永久自由返回原桌面开关（可随时重复开启或关闭）。
+     * - enabled = true：暂停管控并切回小米原桌面，息屏或返回本软件均不自动重锁
+     * - enabled = false：立即恢复硬件级受控锁定并回到受控桌面
+     */
+    fun setPermanentFreeDesktop(activity: Activity, enabled: Boolean, launchHomeIfEnabled: Boolean = true) {
+        val store = PolicyStore.get(activity)
+        if (enabled) {
+            lastExitToDesktopMs = SystemClock.elapsedRealtime()
+            store.permanentFreeDesktopEnabled = true
+            store.isGuardActive = false
+            if (launchHomeIfEnabled) {
+                releaseLockAndOpenSystemHome(activity)
+            } else {
+                syncEnforcementPolicies(activity)
+                runCatching {
+                    if (isInLockTaskMode(activity)) {
+                        activity.stopLockTask()
+                    }
+                }
+            }
         } else {
-            0L
+            activateChildGuardNow(activity)
         }
+    }
+
+    private fun releaseLockAndOpenSystemHome(activity: Activity) {
         syncEnforcementPolicies(activity)
         runCatching {
             if (isInLockTaskMode(activity)) {
@@ -190,7 +226,7 @@ object KioskController {
 
     fun activateChildGuardNow(context: Context) {
         val store = PolicyStore.get(context)
-        store.parentFreeUntilEpochSec = 0L
+        store.permanentFreeDesktopEnabled = false
         store.isGuardActive = true
         syncEnforcementPolicies(context)
         val homeIntent = Intent(context, KidsLauncherActivity::class.java).apply {
@@ -201,7 +237,7 @@ object KioskController {
 
     fun releaseDeviceOwnerForUninstall(activity: Activity): Boolean {
         val store = PolicyStore.get(activity)
-        store.parentFreeUntilEpochSec = 0L
+        store.permanentFreeDesktopEnabled = false
         store.isGuardActive = false
         val dpm = activity.getSystemService(DevicePolicyManager::class.java) ?: return false
         if (!dpm.isDeviceOwnerApp(activity.packageName)) return false

@@ -74,7 +74,7 @@
             android:layout_width="wrap_content"
             android:layout_height="40dp"
             android:layout_marginStart="6dp"
-            android:text="临时回原桌面"
+            android:text="回原桌面"
             android:textSize="13sp" />
     </LinearLayout>
 
@@ -98,11 +98,11 @@
             android:textSize="13sp" />
 
         <CheckBox
-            android:id="@+id/cbAutoRelockScreenOff"
+            android:id="@+id/cbPermanentFreeDesktop"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginEnd="12dp"
-            android:text="原桌面息屏自动重锁"
+            android:text="永久自由回原桌面（暂停管控）"
             android:textColor="@color/ink_primary"
             android:textSize="13sp" />
 

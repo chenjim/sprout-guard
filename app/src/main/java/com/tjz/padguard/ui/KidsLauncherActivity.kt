@@ -50,6 +50,7 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var tvHeaderSubtitle: TextView
     private lateinit var tvPermissionBanner: TextView
     private lateinit var llCategoryFilterContainer: LinearLayout
+    private lateinit var btnQuickReturnDesktop: Button
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var selectedCategoryId: String? = null
@@ -83,6 +84,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         tvHeaderSubtitle = findViewById(R.id.tvHeaderSubtitle)
         tvPermissionBanner = findViewById(R.id.tvPermissionBanner)
         llCategoryFilterContainer = findViewById(R.id.llCategoryFilterContainer)
+        btnQuickReturnDesktop = findViewById(R.id.btnQuickReturnDesktop)
 
         rvKidApps.layoutManager = GridLayoutManager(this, 5)
         adapter = KidAppGridAdapter { item -> onAppCardClicked(item) }
@@ -94,9 +96,16 @@ class KidsLauncherActivity : AppCompatActivity() {
             }
         }
 
-        findViewById<Button>(R.id.btnQuickReturnDesktop).setOnClickListener {
-            verifyPinThen {
-                showTemporaryReturnDesktopDialog()
+        btnQuickReturnDesktop.setOnClickListener {
+            if (store.permanentFreeDesktopEnabled || !store.isGuardActive) {
+                KioskController.setPermanentFreeDesktop(this, enabled = false)
+                KioskController.ensureActivityLockedIfGuardActive(this)
+                refreshCards()
+                Toast.makeText(this, "已重新开启受控锁定模式", Toast.LENGTH_SHORT).show()
+            } else {
+                verifyPinThen {
+                    showReturnDesktopDialog()
+                }
             }
         }
 
@@ -109,6 +118,10 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (KioskController.shouldAutoRelockOnLauncherResume(this)) {
+            store.isGuardActive = true
+            Toast.makeText(this, "已自动恢复受控锁定模式", Toast.LENGTH_SHORT).show()
+        }
         KioskController.syncEnforcementPolicies(this)
         KioskController.ensureActivityLockedIfGuardActive(this)
 
@@ -170,32 +183,22 @@ class KidsLauncherActivity : AppCompatActivity() {
         categories.forEach { cat -> addChip(cat.name, cat.id) }
     }
 
-    private fun showTemporaryReturnDesktopDialog() {
+    private fun showReturnDesktopDialog() {
         val options = arrayOf(
-            "临时回原桌面 15 分钟（到点或息屏自动重锁）",
-            "临时回原桌面 30 分钟（到点或息屏自动重锁）",
-            "自由使用原桌面（按电源键息屏后自动重锁）"
+            "临时回原桌面（一次性：返回本软件或息屏自动重锁）",
+            "永久回原桌面（暂停管控，可随时在开关中重新开启）"
         )
         AlertDialog.Builder(this)
-            .setTitle("临时返回小米原桌面")
+            .setTitle("返回小米原桌面")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
-                        KioskController.switchToParentFreeDesktop(this, durationMinutes = 15)
-                        Toast.makeText(this, "已临时切回原桌面，15 分钟后或息屏自动恢复受控", Toast.LENGTH_LONG).show()
-                    }
-                    1 -> {
-                        KioskController.switchToParentFreeDesktop(this, durationMinutes = 30)
-                        Toast.makeText(this, "已临时切回原桌面，30 分钟后或息屏自动恢复受控", Toast.LENGTH_LONG).show()
+                        KioskController.switchToParentFreeDesktopOneTime(this)
+                        Toast.makeText(this, "已临时切回原桌面（回到本软件或息屏即自动重锁）", Toast.LENGTH_LONG).show()
                     }
                     else -> {
-                        KioskController.switchToParentFreeDesktop(this, durationMinutes = null)
-                        val tip = if (store.autoRelockOnScreenOff) {
-                            "已切回原桌面（按电源键息屏即自动重锁）"
-                        } else {
-                            "已切回原桌面（用完后点桌面图标重新锁回）"
-                        }
-                        Toast.makeText(this, tip, Toast.LENGTH_LONG).show()
+                        KioskController.setPermanentFreeDesktop(this, enabled = true, launchHomeIfEnabled = true)
+                        Toast.makeText(this, "已开启永久自由桌面（管控已暂停，可随时重新开启）", Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -207,12 +210,20 @@ class KidsLauncherActivity : AppCompatActivity() {
         val hasUsagePerm = KioskController.hasUsageStatsPermission(this)
         tvPermissionBanner.visibility = if (hasUsagePerm) View.GONE else View.VISIBLE
 
-        val modeLabel = if (KioskController.isDeviceOwner(this)) {
-            "硬件级锁定已激活 (Device Owner)"
-        } else {
-            "标准守护模式（连电脑执行一行 ADB 可升至硬件级防退）"
+        val modeLabel = when {
+            store.permanentFreeDesktopEnabled || !store.isGuardActive ->
+                "管控已暂停（永久自由桌面模式，点右上角可重新开启）"
+            KioskController.isDeviceOwner(this) ->
+                "硬件级锁定已激活 (Device Owner)"
+            else ->
+                "标准守护模式（连电脑执行一行 ADB 可升至硬件级防退）"
         }
         tvHeaderSubtitle.text = modeLabel
+        btnQuickReturnDesktop.text = if (store.permanentFreeDesktopEnabled || !store.isGuardActive) {
+            "开启管控锁定"
+        } else {
+            "回原桌面"
+        }
 
         val nowEpoch = System.currentTimeMillis() / 1000L
         val today = LocalDate.now()
