@@ -5,7 +5,7 @@
 #   1) GitLab CI 变量 PADGUARD_KEYSTORE_B64（base64 编码）或 PADGUARD_KEYSTORE_FILE（File 类型变量）
 #   2) Runner 本机只读路径 /srv/sites/padguard-signing/pc-debug.keystore
 # OTA 发布目标：
-#   使用组级变量 APKDIST_TOKEN 上传 APK 到 altjz/apk-dist /uploads，
+#   使用组级变量 APKDIST_TOKEN 直接上传签名 Release APK 到 altjz/apk-dist /uploads，
 #   并更新 altjz/apk-dist 仓库内 pad-time-guard/version.json（不碰 Release，避免影响 studyshell）
 
 workflow:
@@ -20,7 +20,6 @@ workflow:
 stages:
   - test
   - build
-  - publish
 
 variables:
   # 与平板当前已安装版本（PC debug.keystore）一致的证书 SHA-256 指纹，防止误发签名不一致的包
@@ -46,7 +45,7 @@ unit-test:
     reports:
       junit: app/build/test-results/testDebugUnitTest/TEST-*.xml
 
-build-apk:
+build-and-publish:
   extends: .android
   stage: build
   script:
@@ -75,14 +74,13 @@ build-apk:
       fi
 
       export PADGUARD_REQUIRE_SIGNING=true
-      $GRADLE --no-daemon assembleDebug assembleRelease
+      $GRADLE --no-daemon assembleRelease
 
       VER_NAME="$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -1)"
       VER_CODE="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)"
       test -n "$VER_NAME" && test -n "$VER_CODE"
 
       RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
-      DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
       test -f "$RELEASE_APK"
 
       APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
@@ -94,103 +92,52 @@ build-apk:
         exit 1
       fi
 
-      cp "$DEBUG_APK" "pad-time-guard-debug-$CI_COMMIT_SHORT_SHA.apk"
-      cp "$RELEASE_APK" "pad-time-guard-v${VER_NAME}.apk"
-  artifacts:
-    name: "pad-time-guard-$CI_COMMIT_SHORT_SHA"
-    paths:
-      - pad-time-guard-debug-$CI_COMMIT_SHORT_SHA.apk
-      - pad-time-guard-v*.apk
-    expire_in: 30 days
+      APK_NAME="pad-time-guard-v${VER_NAME}.apk"
+      cp "$RELEASE_APK" "$APK_NAME"
 
-publish-ota:
-  tags: [home]
-  stage: publish
-  needs: [build-apk]
-  rules:
-    - if: '$CI_COMMIT_BRANCH == "main"'
-    - if: '$CI_COMMIT_TAG'
-  script:
-    - |
+      # 仅 main 分支或 tag 自动发布 OTA（避免 MR 误发布）
+      if [ "${CI_COMMIT_BRANCH:-}" != "main" ] && [ -z "${CI_COMMIT_TAG:-}" ]; then
+        echo "非 main/tag 分支，跳过 OTA 发布"
+        exit 0
+      fi
+
+      if [ -z "${APKDIST_TOKEN:-}" ]; then
+        echo "[ERROR] 缺少组级变量 APKDIST_TOKEN" >&2
+        exit 1
+      fi
+
+      PROJ=88703576
+      UPLOAD_JSON="$(curl -fsS --http1.1 --retry 4 --retry-delay 3 --retry-all-errors --max-time 240 \
+        -H "PRIVATE-TOKEN: $APKDIST_TOKEN" \
+        -F "file=@${APK_NAME};type=application/vnd.android.package-archive" \
+        "https://gitlab.com/api/v4/projects/${PROJ}/uploads")"
+
+      export VER_NAME VER_CODE APK_NAME UPLOAD_JSON
       python3 - <<'PYEOF'
-      import base64, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+      import hashlib, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 
-      token = os.environ.get("APKDIST_TOKEN", "").strip()
-      if not token:
-          print("[ERROR] 缺少组级变量 APKDIST_TOKEN", file=sys.stderr)
+      token = os.environ["APKDIST_TOKEN"].strip()
+      ver_name = os.environ["VER_NAME"].strip()
+      ver_code = int(os.environ["VER_CODE"])
+      apk_file = os.environ["APK_NAME"].strip()
+      upload_resp = json.loads(os.environ["UPLOAD_JSON"])
+
+      if "url" not in upload_resp:
+          print("[ERROR] 上传响应缺少 url:", upload_resp, file=sys.stderr)
           sys.exit(1)
 
-      gradle_txt = open("app/build.gradle.kts", "r", encoding="utf-8").read()
-      m_name = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_txt)
-      m_code = re.search(r'versionCode\s*=\s*(\d+)', gradle_txt)
-      if not m_name or not m_code:
-          print("[ERROR] 无法从 app/build.gradle.kts 解析 versionName/versionCode", file=sys.stderr)
-          sys.exit(1)
-
-      ver_name = m_name.group(1).strip()
-      ver_code = int(m_code.group(1))
-      apk_file = f"pad-time-guard-v{ver_name}.apk"
-      if not os.path.isfile(apk_file):
-          print(f"[ERROR] 未找到构建产物 {apk_file}", file=sys.stderr)
-          sys.exit(1)
-
-      payload = open(apk_file, "rb").read()
-      size = len(payload)
-      sha256 = hashlib.sha256(payload).hexdigest()
-
-      PROJ = 88703576  # altjz/apk-dist (public)
+      PROJ = 88703576
       API = "https://gitlab.com/api/v4"
       BASE = "https://gitlab.com"
       MANIFEST_PATH = "pad-time-guard/version.json"
 
-      def api(path, method="GET", data=None, raw=None, headers=None, tries=4):
-          last_err = ""
-          for _ in range(tries):
-              try:
-                  h = {"PRIVATE-TOKEN": token}
-                  if headers:
-                      h.update(headers)
-                  body_bytes = raw
-                  if body_bytes is None and data is not None:
-                      h["Content-Type"] = "application/json"
-                      body_bytes = json.dumps(data, ensure_ascii=False).encode("utf-8")
-                  req = urllib.request.Request(API + path, method=method, data=body_bytes, headers=h)
-                  try:
-                      with urllib.request.urlopen(req, timeout=90) as r:
-                          raw_resp = r.read()
-                          return r.status, json.loads(raw_resp) if raw_resp else {}
-                  except urllib.error.HTTPError as e:
-                      err_body = e.read()
-                      try:
-                          return e.code, json.loads(err_body) if err_body else {}
-                      except Exception:
-                          return e.code, {"raw": err_body.decode("utf-8", "replace")}
-              except Exception as ex:
-                  last_err = str(ex)
-                  time.sleep(3)
-          return 0, {"err": last_err}
-
-      # 1) 上传 APK 到 altjz/apk-dist /uploads（不创建 Release，不影响 studyshell）
-      boundary = f"----padguard{int(time.time())}"
-      multipart = (
-          f"--{boundary}\r\n"
-          f'Content-Disposition: form-data; name="file"; filename="{apk_file}"\r\n'
-          f"Content-Type: application/vnd.android.package-archive\r\n\r\n"
-      ).encode("utf-8") + payload + f"\r\n--{boundary}--\r\n".encode("utf-8")
-
-      code, resp = api(
-          f"/projects/{PROJ}/uploads",
-          method="POST",
-          raw=multipart,
-          headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-      )
-      if code not in (200, 201) or "url" not in resp:
-          print("[ERROR] APK 上传失败:", code, resp, file=sys.stderr)
-          sys.exit(1)
-
-      parts = resp["url"].split("/")
+      parts = upload_resp["url"].split("/")
       idx = parts.index("uploads")
       apk_url = f"{BASE}/-/project/{PROJ}/uploads/{parts[idx + 1]}/{parts[idx + 2]}"
+
+      payload = open(apk_file, "rb").read()
+      size = len(payload)
+      sha256 = hashlib.sha256(payload).hexdigest()
 
       commit_sha = os.environ.get("CI_COMMIT_SHORT_SHA", "")[:8]
       commit_title = os.environ.get("CI_COMMIT_TITLE", "").strip()
@@ -206,8 +153,34 @@ publish-ota:
           "notes": notes,
       }
       manifest_content = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+      with open("version.json", "w", encoding="utf-8") as f:
+          f.write(manifest_content)
 
-      # 2) 创建或更新 altjz/apk-dist 仓库中的 pad-time-guard/version.json
+      def api(path, method="GET", data=None, tries=4):
+          last_err = ""
+          for _ in range(tries):
+              try:
+                  h = {"PRIVATE-TOKEN": token}
+                  body_bytes = None
+                  if data is not None:
+                      h["Content-Type"] = "application/json"
+                      body_bytes = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                  req = urllib.request.Request(API + path, method=method, data=body_bytes, headers=h)
+                  try:
+                      with urllib.request.urlopen(req, timeout=60) as r:
+                          raw_resp = r.read()
+                          return r.status, json.loads(raw_resp) if raw_resp else {}
+                  except urllib.error.HTTPError as e:
+                      err_body = e.read()
+                      try:
+                          return e.code, json.loads(err_body) if err_body else {}
+                      except Exception:
+                          return e.code, {"raw": err_body.decode("utf-8", "replace")}
+              except Exception as ex:
+                  last_err = str(ex)
+                  time.sleep(3)
+          return 0, {"err": last_err}
+
       enc_path = urllib.parse.quote(MANIFEST_PATH, safe="")
       chk_code, _ = api(f"/projects/{PROJ}/repository/files/{enc_path}?ref=main", method="GET")
       method = "PUT" if chk_code == 200 else "POST"
@@ -230,6 +203,11 @@ publish-ota:
       print(f"   APK URL : {apk_url}")
       print(f"   SHA-256 : {sha256}")
       PYEOF
+  artifacts:
+    name: "pad-time-guard-ota-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - version.json
+    expire_in: 30 days
   environment:
     name: ota
     url: https://gitlab.com/altjz/apk-dist/-/raw/main/pad-time-guard/version.json
