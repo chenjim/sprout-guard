@@ -84,6 +84,9 @@ object KioskController {
 
         val launcherComp = ComponentName(context, KidsLauncherActivity::class.java)
         runCatching {
+            resolveSystemHomeComponent(context)?.let {
+                dpm.clearPackagePersistentPreferredActivities(admin, it.packageName)
+            }
             dpm.addPersistentPreferredActivity(admin, homeIntentFilter(), launcherComp)
             dpm.setUninstallBlocked(admin, context.packageName, true)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
@@ -292,11 +295,10 @@ object KioskController {
     }
 
     private fun restoreSystemHomeRole(context: Context, dpm: DevicePolicyManager, admin: ComponentName) {
+        dpm.clearPackagePersistentPreferredActivities(admin, context.packageName)
         val systemHome = resolveSystemHomeComponent(context)
         if (systemHome != null) {
             dpm.addPersistentPreferredActivity(admin, homeIntentFilter(), systemHome)
-        } else {
-            dpm.clearPackagePersistentPreferredActivities(admin, context.packageName)
         }
     }
 }
