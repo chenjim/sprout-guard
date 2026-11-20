@@ -81,7 +81,11 @@ build-and-publish:
       test -n "$VER_NAME" && test -n "$VER_CODE"
 
       RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
-      test -f "$RELEASE_APK"
+      if [ ! -f "$RELEASE_APK" ]; then
+        echo "[ERROR] 未找到已签名 APK: $RELEASE_APK（请检查 app/build.gradle.kts 中的 signingConfigs 是否被意外移除）" >&2
+        ls -la app/build/outputs/apk/release/ || true
+        exit 1
+      fi
 
       APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
       ACTUAL_SHA="$("$APKSIGNER" verify --print-certs "$RELEASE_APK" | awk '/Signer #1 certificate SHA-256 digest:/ {print tolower($NF); exit}')"
@@ -106,14 +110,17 @@ build-and-publish:
         exit 1
       fi
 
+      # 使用 GitLab Generic Package Registry 托管 APK（上限 5GB，不受 /uploads 10MB 限制，且不碰 Release/main）
       PROJ=88703576
+      PKG_VER="v${VER_NAME}-${CI_COMMIT_SHORT_SHA}"
+      APK_URL="https://gitlab.com/api/v4/projects/${PROJ}/packages/generic/pad-time-guard/${PKG_VER}/${APK_NAME}"
       ls -lh "$APK_NAME"
-      UPLOAD_JSON="$(curl -fsS -H "Expect:" --connect-timeout 20 --retry 3 --retry-delay 3 --retry-all-errors --max-time 120 \
+      curl -fsS -H "Expect:" --connect-timeout 20 --retry 3 --retry-delay 3 --retry-all-errors --max-time 180 \
         -H "PRIVATE-TOKEN: $APKDIST_TOKEN" \
-        -F "file=@${APK_NAME};type=application/vnd.android.package-archive" \
-        "https://gitlab.com/api/v4/projects/${PROJ}/uploads")"
+        --upload-file "$APK_NAME" \
+        "$APK_URL"
 
-      export VER_NAME VER_CODE APK_NAME UPLOAD_JSON
+      export VER_NAME VER_CODE APK_NAME APK_URL
       python3 - <<'PYEOF'
       import hashlib, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -121,20 +128,12 @@ build-and-publish:
       ver_name = os.environ["VER_NAME"].strip()
       ver_code = int(os.environ["VER_CODE"])
       apk_file = os.environ["APK_NAME"].strip()
-      upload_resp = json.loads(os.environ["UPLOAD_JSON"])
-
-      if "url" not in upload_resp:
-          print("[ERROR] 上传响应缺少 url:", upload_resp, file=sys.stderr)
-          sys.exit(1)
+      apk_url = os.environ["APK_URL"].strip()
 
       PROJ = 88703576
       API = "https://gitlab.com/api/v4"
       BASE = "https://gitlab.com"
       MANIFEST_PATH = "pad-time-guard/version.json"
-
-      parts = upload_resp["url"].split("/")
-      idx = parts.index("uploads")
-      apk_url = f"{BASE}/-/project/{PROJ}/uploads/{parts[idx + 1]}/{parts[idx + 2]}"
 
       payload = open(apk_file, "rb").read()
       size = len(payload)

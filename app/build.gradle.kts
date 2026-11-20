@@ -3,6 +3,21 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// 注意：多 Agent 协作修改本文件时，务必保留以下外部签名读取逻辑，且严禁将 keystore/凭证提交到 Git
+val resolvedKeystoreFile: File? = listOfNotNull(
+    System.getenv("PADGUARD_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let(::File),
+    File("/srv/sites/padguard-signing/pc-debug.keystore"),
+    File(System.getProperty("user.home"), ".padguard-key/pc-debug.keystore")
+).firstOrNull { it.isFile && it.canRead() }
+
+val requireFixedSigning = System.getenv("PADGUARD_REQUIRE_SIGNING")?.equals("true", ignoreCase = true) == true
+if (requireFixedSigning && resolvedKeystoreFile == null) {
+    throw GradleException(
+        "Missing PadTimeGuard signing keystore. Provide PADGUARD_KEYSTORE_FILE (or PADGUARD_KEYSTORE_B64 in CI) " +
+            "or install /srv/sites/padguard-signing/pc-debug.keystore."
+    )
+}
+
 android {
     namespace = "com.tjz.padguard"
     compileSdk = 34
@@ -13,11 +28,31 @@ android {
         targetSdk = 34
         versionCode = 202
         versionName = "2.1.1"
+
+        // 目标设备（小米平板 5 / 小米平板 7 Pro）均为 64 位 ARM，仅打包 arm64-v8a 以大幅减小 ML Kit 体积
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    signingConfigs {
+        if (resolvedKeystoreFile != null) {
+            create("padguardFixed") {
+                storeFile = resolvedKeystoreFile
+                storePassword = System.getenv("PADGUARD_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
+                keyAlias = System.getenv("PADGUARD_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "androiddebugkey"
+                keyPassword = System.getenv("PADGUARD_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
+            }
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            if (resolvedKeystoreFile != null) {
+                signingConfig = signingConfigs.getByName("padguardFixed")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -25,6 +60,9 @@ android {
         }
         debug {
             isDebuggable = true
+            if (resolvedKeystoreFile != null) {
+                signingConfig = signingConfigs.getByName("padguardFixed")
+            }
         }
     }
 
