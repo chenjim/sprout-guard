@@ -162,7 +162,7 @@ class UsageMonitorService : Service() {
             updateAuditSessionTracking(fgPkg, rules, categoryMap, nowEpochSec)
         }
 
-        if (!store.isGuardActive) {
+        if (!store.isGuardActive || KioskController.isParentSessionActive) {
             return
         }
 
@@ -469,6 +469,8 @@ class UsageMonitorService : Service() {
             pkg == "com.android.systemui" ||
             pkg == "com.android.permissioncontroller" ||
             pkg == "com.google.android.permissioncontroller" ||
+            pkg == "com.lbe.security.miui" ||
+            pkg == "com.xiaomi.permissioncontroller" ||
             pkg == "com.android.documentsui" ||
             pkg == "com.google.android.documentsui" ||
             pkg == "com.android.providers.media.module" ||

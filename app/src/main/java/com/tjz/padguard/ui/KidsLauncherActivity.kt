@@ -155,6 +155,7 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        KioskController.isParentSessionActive = false
         if (KioskController.shouldAutoRelockOnLauncherResume(this)) {
             val prevMode = store.guardMode
             store.guardMode = GuardMode.LOCKED

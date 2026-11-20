@@ -144,6 +144,7 @@ class ParentDashboardActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        KioskController.isParentSessionActive = true
         renderCurrentSection()
     }
 

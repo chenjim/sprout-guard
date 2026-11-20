@@ -29,10 +29,15 @@ import java.time.LocalTime
 
 object KioskController {
 
+    @Volatile
+    var isParentSessionActive: Boolean = false
+
     private val ESSENTIAL_SYSTEM_ALLOWLIST = setOf(
         "com.android.systemui",
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller",
+        "com.lbe.security.miui",
+        "com.xiaomi.permissioncontroller",
         "com.android.documentsui",
         "com.google.android.documentsui",
         "com.android.providers.media.module",
@@ -118,6 +123,12 @@ object KioskController {
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
             }
             dpm.setUninstallBlocked(admin, context.packageName, true)
+            dpm.setPermissionGrantState(
+                admin,
+                context.packageName,
+                android.Manifest.permission.CAMERA,
+                DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+            )
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
@@ -321,6 +332,7 @@ object KioskController {
     }
 
     fun activateChildGuardNow(context: Context) {
+        isParentSessionActive = false
         val store = PolicyStore.get(context)
         store.guardMode = GuardMode.LOCKED
         syncEnforcementPolicies(context)
