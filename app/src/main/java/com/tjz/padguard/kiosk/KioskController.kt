@@ -74,20 +74,16 @@ object KioskController {
                 runCatching { dpm.setPackagesSuspended(admin, allManaged, false) }
             }
             runCatching {
-                dpm.clearPackagePersistentPreferredActivities(admin, context.packageName)
+                restoreSystemHomeRole(context, dpm, admin)
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
             }
             return
         }
 
-        val homeFilter = IntentFilter(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_HOME)
-            addCategory(Intent.CATEGORY_DEFAULT)
-        }
         val launcherComp = ComponentName(context, KidsLauncherActivity::class.java)
         runCatching {
-            dpm.addPersistentPreferredActivity(admin, homeFilter, launcherComp)
+            dpm.addPersistentPreferredActivity(admin, homeIntentFilter(), launcherComp)
             dpm.setUninstallBlocked(admin, context.packageName, true)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
@@ -175,21 +171,21 @@ object KioskController {
                 activity.stopLockTask()
             }
         }
-        val miuiHome = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_HOME)
-            setPackage("com.miui.home")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        if (miuiHome.resolveActivity(activity.packageManager) != null) {
-            activity.startActivity(miuiHome)
+        val systemHome = resolveSystemHomeComponent(activity)
+        val targetHome = if (systemHome != null) {
+            Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                component = systemHome
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
         } else {
-            val genericHome = Intent(Intent.ACTION_MAIN).apply {
+            Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_HOME)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            runCatching { activity.startActivity(genericHome) }
-                .onFailure { activity.startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
         }
+        runCatching { activity.startActivity(targetHome) }
+            .onFailure { activity.startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
     }
 
     fun activateChildGuardNow(context: Context) {
@@ -220,6 +216,7 @@ object KioskController {
                 dpm.setPackagesSuspended(admin, allManaged, false)
             }
             dpm.setLockTaskPackages(admin, emptyArray())
+            restoreSystemHomeRole(activity, dpm, admin)
             dpm.clearPackagePersistentPreferredActivities(admin, activity.packageName)
             dpm.setUninstallBlocked(admin, activity.packageName, false)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
@@ -230,5 +227,40 @@ object KioskController {
             dpm.clearDeviceOwnerApp(activity.packageName)
             true
         }.getOrDefault(false)
+    }
+
+    private fun homeIntentFilter(): IntentFilter = IntentFilter(Intent.ACTION_MAIN).apply {
+        addCategory(Intent.CATEGORY_HOME)
+        addCategory(Intent.CATEGORY_DEFAULT)
+    }
+
+    private fun resolveSystemHomeComponent(context: Context): ComponentName? {
+        val pm = context.packageManager
+        val miuiIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            setPackage("com.miui.home")
+        }
+        pm.queryIntentActivities(miuiIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            .firstOrNull()?.activityInfo?.let {
+                return ComponentName(it.packageName, it.name)
+            }
+
+        val anyHomeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        return pm.queryIntentActivities(anyHomeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            .map { it.activityInfo }
+            .firstOrNull {
+                it.packageName != context.packageName &&
+                    it.packageName != "com.android.settings"
+            }
+            ?.let { ComponentName(it.packageName, it.name) }
+    }
+
+    private fun restoreSystemHomeRole(context: Context, dpm: DevicePolicyManager, admin: ComponentName) {
+        val systemHome = resolveSystemHomeComponent(context)
+        if (systemHome != null) {
+            dpm.addPersistentPreferredActivity(admin, homeIntentFilter(), systemHome)
+        } else {
+            dpm.clearPackagePersistentPreferredActivities(admin, context.packageName)
+        }
     }
 }
