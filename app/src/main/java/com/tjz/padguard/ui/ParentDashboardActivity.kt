@@ -21,6 +21,7 @@ import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
@@ -1410,23 +1411,103 @@ class ParentDashboardActivity : AppCompatActivity() {
     }
 
     private fun runManualUpdateCheck(manifestUrl: String) {
-        Toast.makeText(this, "正在检查新版本...", Toast.LENGTH_SHORT).show()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(20), dp(24), dp(18))
+        }
+        val tvTitle = TextView(this).apply {
+            text = "正在检查更新..."
+            textSize = 16.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary))
+        }
+        val tvDetail = TextView(this).apply {
+            text = "正在连接更新清单服务器"
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
+            setPadding(0, dp(6), 0, dp(14))
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            max = 100
+            progressTintList = android.content.res.ColorStateList.valueOf(
+                ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(8)
+            )
+        }
+        val tvPercent = TextView(this).apply {
+            text = ""
+            textSize = 12.5f
+            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_muted))
+            gravity = Gravity.END
+            setPadding(0, dp(6), 0, 0)
+        }
+        box.addView(tvTitle)
+        box.addView(tvDetail)
+        box.addView(progressBar)
+        box.addView(tvPercent)
+
+        val progressDialog = AlertDialog.Builder(this)
+            .setView(box)
+            .setCancelable(false)
+            .create()
+        progressDialog.show()
+
+        fun formatMb(bytes: Long): String = String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+
         Thread {
             val updater = SilentApkUpdater(applicationContext)
             when (val res = updater.checkUpdate(manifestUrl)) {
                 is SilentApkUpdater.CheckResult.UpToDate -> runOnUiThread {
+                    if (progressDialog.isShowing) progressDialog.dismiss()
                     Toast.makeText(this, "当前已是最新版本 v${res.currentVersion} (${res.currentCode})", Toast.LENGTH_LONG).show()
                 }
                 is SilentApkUpdater.CheckResult.Error -> runOnUiThread {
+                    if (progressDialog.isShowing) progressDialog.dismiss()
                     Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
                 }
                 is SilentApkUpdater.CheckResult.HasUpdate -> {
-                    val dlRes = updater.downloadAndCommitInstall(res.info) { statusMsg ->
-                        runOnUiThread { Toast.makeText(this, statusMsg, Toast.LENGTH_SHORT).show() }
+                    runOnUiThread {
+                        tvTitle.text = "正在升级至 v${res.info.versionName}"
+                        tvDetail.text = "准备下载安装包..."
                     }
-                    if (dlRes.isFailure) {
-                        runOnUiThread {
+                    val dlRes = updater.downloadAndCommitInstall(
+                        info = res.info,
+                        onStatus = { statusMsg ->
+                            runOnUiThread {
+                                tvDetail.text = statusMsg
+                                if (statusMsg.contains("校验") || statusMsg.contains("安装")) {
+                                    progressBar.isIndeterminate = true
+                                    tvPercent.text = ""
+                                }
+                            }
+                        },
+                        onProgress = { downloaded, total, pct ->
+                            runOnUiThread {
+                                if (pct >= 0 && total > 0L) {
+                                    progressBar.isIndeterminate = false
+                                    progressBar.progress = pct
+                                    tvDetail.text = "正在下载安装包（${formatMb(downloaded)} / ${formatMb(total)}）"
+                                    tvPercent.text = "$pct%"
+                                } else {
+                                    progressBar.isIndeterminate = true
+                                    tvDetail.text = "已下载 ${formatMb(downloaded)}"
+                                }
+                            }
+                        }
+                    )
+                    runOnUiThread {
+                        if (dlRes.isFailure) {
+                            if (progressDialog.isShowing) progressDialog.dismiss()
                             Toast.makeText(this, "更新失败：${dlRes.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                        } else {
+                            tvTitle.text = "正在静默安装"
+                            tvDetail.text = "安装已提交，完成后将自动重启回到桌面"
+                            progressBar.isIndeterminate = true
+                            tvPercent.text = "100%"
                         }
                     }
                 }

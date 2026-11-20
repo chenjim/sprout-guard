@@ -5,49 +5,114 @@
     android:background="@color/bg_canvas"
     android:orientation="vertical">
 
-    <!-- Apple iPadOS 极简无边框顶部栏：左时钟状态 / 中分段胶囊分类 / 右单点家长入口 -->
+    <!-- Apple iPadOS 极简无边框顶部栏：左时间/日期/Wi-Fi/电量集成 / 中分段胶囊分类 / 右口令+家长+小巧快捷图标 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="32dp"
-        android:paddingTop="22dp"
+        android:paddingTop="18dp"
         android:paddingEnd="32dp"
-        android:paddingBottom="14dp">
+        android:paddingBottom="12dp">
 
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
-            <TextClock
-                android:id="@+id/tvHeaderClock"
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:format12Hour="HH:mm"
-                android:format24Hour="HH:mm"
-                android:letterSpacing="-0.02"
-                android:textColor="@color/ink_primary"
-                android:textSize="30sp"
-                android:textStyle="bold" />
+                android:gravity="bottom"
+                android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/tvHeaderSubtitle"
+                <TextClock
+                    android:id="@+id/tvHeaderClock"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:format12Hour="HH:mm"
+                    android:format24Hour="HH:mm"
+                    android:letterSpacing="-0.02"
+                    android:textColor="@color/ink_primary"
+                    android:textSize="30sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvHeaderDate"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:paddingBottom="4dp"
+                    android:text="11月20日 周五"
+                    android:textColor="@color/ink_secondary"
+                    android:textSize="13.5sp" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="1dp"
-                android:text="日常自动"
-                android:textColor="@color/ink_secondary"
-                android:textSize="13sp" />
+                android:layout_marginTop="2dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvHeaderSubtitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="日常自动"
+                    android:textColor="@color/ink_secondary"
+                    android:textSize="12.5sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="7dp"
+                    android:layout_marginEnd="7dp"
+                    android:text="·"
+                    android:textColor="@color/ink_muted"
+                    android:textSize="12.5sp" />
+
+                <ImageView
+                    android:id="@+id/ivStatusWifi"
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_status_wifi" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="7dp"
+                    android:layout_marginEnd="7dp"
+                    android:text="·"
+                    android:textColor="@color/ink_muted"
+                    android:textSize="12.5sp" />
+
+                <ImageView
+                    android:id="@+id/ivStatusBattery"
+                    android:layout_width="18dp"
+                    android:layout_height="12dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_status_battery" />
+
+                <TextView
+                    android:id="@+id/tvStatusBattery"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:text="100%"
+                    android:textColor="@color/ink_secondary"
+                    android:textSize="12.5sp" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- 居中 iPadOS 分段控制条（动态分类） -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="28dp"
-            android:layout_marginEnd="24dp"
+            android:layout_marginStart="24dp"
+            android:layout_marginEnd="20dp"
             android:layout_weight="1"
             android:gravity="center">
 
@@ -67,54 +132,39 @@
             </HorizontalScrollView>
         </LinearLayout>
 
-        <!-- 右侧极简三胶囊：输入口令 + 快捷控制中心 + 家长设置直达 -->
+        <!-- 右侧极简三入口：输入口令 + 家长设置 + 最右侧小巧控制中心图标 -->
         <TextView
             android:id="@+id/btnParentToken"
             android:layout_width="wrap_content"
-            android:layout_height="40dp"
-            android:layout_marginEnd="10dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="8dp"
             android:background="@drawable/bg_surface_card"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
-            android:text="输入口令"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="口令"
             android:textColor="@color/ink_secondary"
-            android:textSize="13.5sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/btnQuickHub"
-            android:layout_width="wrap_content"
-            android:layout_height="40dp"
-            android:layout_marginEnd="10dp"
-            android:background="@drawable/bg_surface_card"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
-            android:text="快捷"
-            android:textColor="@color/brand_primary"
-            android:textSize="13.5sp"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <LinearLayout
             android:id="@+id/btnParentHub"
             android:layout_width="wrap_content"
-            android:layout_height="40dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="8dp"
             android:background="@drawable/bg_surface_card"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="14dp"
-            android:paddingEnd="16dp">
+            android:paddingStart="13dp"
+            android:paddingEnd="14dp">
 
             <ImageView
-                android:layout_width="16dp"
-                android:layout_height="16dp"
+                android:layout_width="15dp"
+                android:layout_height="15dp"
                 android:contentDescription="@null"
                 android:src="@drawable/ic_parent_lock" />
 
@@ -122,12 +172,29 @@
                 android:id="@+id/tvParentHubLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
                 android:text="家长"
                 android:textColor="@color/ink_primary"
-                android:textSize="13.5sp"
+                android:textSize="13sp"
                 android:textStyle="bold" />
         </LinearLayout>
+
+        <FrameLayout
+            android:id="@+id/btnQuickHub"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:background="@drawable/bg_surface_card"
+            android:clickable="true"
+            android:contentDescription="快捷控制"
+            android:focusable="true">
+
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:layout_gravity="center"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_quick_sliders" />
+        </FrameLayout>
     </LinearLayout>
 
     <!-- 柔和提示条（仅在缺失权限 / 单应用专注 / 睡眠时段 / 永久解锁时优雅浮现） -->

@@ -291,7 +291,7 @@ class UsageMonitorService : Service() {
                 val updater = SilentApkUpdater(applicationContext)
                 val check = updater.checkUpdate(url)
                 if (check is SilentApkUpdater.CheckResult.HasUpdate) {
-                    updater.downloadAndCommitInstall(check.info) {}
+                    updater.downloadAndCommitInstall(info = check.info, onStatus = {})
                 }
             } finally {
                 updateCheckInFlight.set(false)

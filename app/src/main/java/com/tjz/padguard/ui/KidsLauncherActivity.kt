@@ -9,7 +9,11 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -30,6 +34,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tjz.padguard.R
@@ -49,6 +56,7 @@ import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.service.MediaControlNotificationListener
 import com.tjz.padguard.service.UsageMonitorService
 import com.tjz.padguard.util.TimeFormatters
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -57,7 +65,11 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var store: PolicyStore
     private lateinit var rvKidApps: RecyclerView
     private lateinit var tvEmptyHint: TextView
+    private lateinit var tvHeaderDate: TextView
     private lateinit var tvHeaderSubtitle: TextView
+    private lateinit var ivStatusWifi: ImageView
+    private lateinit var ivStatusBattery: ImageView
+    private lateinit var tvStatusBattery: TextView
     private lateinit var llStatusBanner: LinearLayout
     private lateinit var tvPermissionBanner: TextView
     private lateinit var btnBannerAction: TextView
@@ -119,7 +131,11 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         rvKidApps = findViewById(R.id.rvKidApps)
         tvEmptyHint = findViewById(R.id.tvEmptyHint)
+        tvHeaderDate = findViewById(R.id.tvHeaderDate)
         tvHeaderSubtitle = findViewById(R.id.tvHeaderSubtitle)
+        ivStatusWifi = findViewById(R.id.ivStatusWifi)
+        ivStatusBattery = findViewById(R.id.ivStatusBattery)
+        tvStatusBattery = findViewById(R.id.tvStatusBattery)
         llStatusBanner = findViewById(R.id.llStatusBanner)
         tvPermissionBanner = findViewById(R.id.tvPermissionBanner)
         btnBannerAction = findViewById(R.id.btnBannerAction)
@@ -160,9 +176,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.btnQuickHub).setOnClickListener {
-            verifyPinThen("打开快捷控制") {
-                showParentQuickHubDialog()
-            }
+            showParentQuickHubDialog()
         }
 
         findViewById<View>(R.id.btnParentHub).setOnClickListener {
@@ -193,6 +207,7 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        hideNativeStatusBar()
         KioskController.isParentSessionActive = false
         if (KioskController.shouldAutoRelockOnLauncherResume(this)) {
             val prevMode = store.guardMode
@@ -228,48 +243,257 @@ class KidsLauncherActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideNativeStatusBar()
+    }
+
+    private fun hideNativeStatusBar() {
+        runCatching {
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
+    private fun refreshIntegratedStatusHeader(today: LocalDate) {
+        val weekday = when (today.dayOfWeek) {
+            DayOfWeek.MONDAY -> "周一"
+            DayOfWeek.TUESDAY -> "周二"
+            DayOfWeek.WEDNESDAY -> "周三"
+            DayOfWeek.THURSDAY -> "周四"
+            DayOfWeek.FRIDAY -> "周五"
+            DayOfWeek.SATURDAY -> "周六"
+            DayOfWeek.SUNDAY -> "周日"
+        }
+        tvHeaderDate.text = "${today.monthValue}月${today.dayOfMonth}日 $weekday"
+
+        // Wi-Fi 状态
+        val wifiConnected = runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }.getOrDefault(false)
+        ivStatusWifi.setColorFilter(
+            ContextCompat.getColor(
+                this,
+                if (wifiConnected) R.color.ink_secondary else R.color.apple_red
+            )
+        )
+        ivStatusWifi.alpha = if (wifiConnected) 1.0f else 0.45f
+
+        // 电池电量与充电状态
+        val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        val pct = if (level >= 0 && scale > 0) (level * 100 / scale).coerceIn(0, 100) else 100
+        val batColor = ContextCompat.getColor(
+            this,
+            when {
+                charging -> R.color.apple_green
+                pct <= 20 -> R.color.apple_red
+                else -> R.color.ink_secondary
+            }
+        )
+        ivStatusBattery.setColorFilter(batColor)
+        tvStatusBattery.setTextColor(batColor)
+        tvStatusBattery.text = if (charging) "⚡$pct%" else "$pct%"
+    }
+
+    private data class AppleMenuAction(
+        val title: String,
+        val valueText: String? = null,
+        val subtitle: String? = null,
+        val valueColorRes: Int = R.color.ink_muted,
+        val titleColorRes: Int = R.color.ink_primary,
+        val onClick: () -> Unit
+    )
+
+    private fun showAppleMenuDialog(title: String, actions: List<AppleMenuAction>) {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22).toFloat()
+                setColor(Color.WHITE)
+            }
+            setPadding(0, dp(16), 0, dp(10))
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(card)
+            .create()
+
+        // 顶部标题栏 + 右上角极简关闭按钮
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(22), dp(2), dp(16), dp(12))
+        }
+        header.addView(TextView(this).apply {
+            text = title
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.ink_primary))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        header.addView(TextView(this).apply {
+            text = "✕"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.ink_secondary))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.bg_segment_track))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+            setOnClickListener { dialog.dismiss() }
+        })
+        card.addView(header)
+
+        // 顶部分割线
+        card.addView(View(this).apply {
+            setBackgroundColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.divider_line))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        })
+
+        actions.forEachIndexed { idx, act ->
+            if (idx > 0) {
+                card.addView(View(this).apply {
+                    setBackgroundColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.divider_line))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                        marginStart = dp(22)
+                    }
+                })
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(22), dp(15), dp(18), dp(15))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    dialog.dismiss()
+                    act.onClick()
+                }
+            }
+            val leftCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            leftCol.addView(TextView(this).apply {
+                text = act.title
+                textSize = 15.5f
+                setTextColor(ContextCompat.getColor(this@KidsLauncherActivity, act.titleColorRes))
+            })
+            if (!act.subtitle.isNullOrBlank()) {
+                leftCol.addView(TextView(this).apply {
+                    text = act.subtitle
+                    textSize = 12f
+                    setTextColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.ink_muted))
+                    setPadding(0, dp(2), 0, 0)
+                })
+            }
+            row.addView(leftCol)
+
+            if (!act.valueText.isNullOrBlank()) {
+                row.addView(TextView(this).apply {
+                    text = act.valueText
+                    textSize = 14f
+                    setTextColor(ContextCompat.getColor(this@KidsLauncherActivity, act.valueColorRes))
+                    setPadding(dp(10), 0, dp(4), 0)
+                })
+            }
+            row.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_chevron_right)
+                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
+            })
+            card.addView(row)
+        }
+
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.28f)
+            setLayout(dp(380), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
     private fun showParentQuickHubDialog() {
         val today = LocalDate.now()
         val singleFocus = store.getSingleAppFocus()
-        val selectedCatName = selectedCategoryId?.let { store.getCategoryMap()[it]?.name }
+        val selectedCatName = selectedCategoryId?.let { store.getCategoryMap()[it]?.name } ?: "全部"
+        val scenarioShort = store.describeActiveScenario(today)
 
-        val items = mutableListOf(
-            "切换情景模式（当前：${store.describeActiveScenario(today)}）",
-            if (selectedCatName != null) "调整「$selectedCatName」分类规则" else "快速调整分类时长规则",
-            if (singleFocus.active) "结束单应用专注（仅「${singleFocus.appLabel}」）" else "开启单应用专注锁定",
-            if (store.isPermanentUnlocked) "重新开启桌面锁定管控" else "返回小米原桌面（2 种模式）"
-        )
-
-        AlertDialog.Builder(this)
-            .setTitle("快捷控制中心")
-            .setItems(items.toTypedArray()) { _, which ->
-                when (which) {
-                    0 -> QuickPolicyDialogs.showSwitchScenarioDialog(this) {
+        val actions = listOf(
+            AppleMenuAction(
+                title = "切换情景",
+                valueText = scenarioShort,
+                valueColorRes = R.color.brand_primary
+            ) {
+                verifyPinThen("切换情景") {
+                    QuickPolicyDialogs.showSwitchScenarioDialog(this) {
                         rebuildCategoryFilterBar()
                         refreshCards()
-                    }
-                    1 -> QuickPolicyDialogs.showQuickCategoryRulesEntry(this, selectedCategoryId) {
-                        rebuildCategoryFilterBar()
-                        refreshCards()
-                    }
-                    2 -> QuickPolicyDialogs.showQuickSingleAppFocusDialog(this) {
-                        rebuildCategoryFilterBar()
-                        refreshCards()
-                    }
-                    3 -> {
-                        if (store.isPermanentUnlocked) {
-                            KioskController.setPermanentUnlocked(this, enabled = false)
-                            KioskController.ensureActivityLockedIfGuardActive(this)
-                            refreshCards()
-                            Toast.makeText(this, "已重新开启受控锁定模式", Toast.LENGTH_SHORT).show()
-                        } else {
-                            showReturnDesktopDialog()
-                        }
                     }
                 }
+            },
+            AppleMenuAction(
+                title = "分类时长",
+                valueText = selectedCatName
+            ) {
+                verifyPinThen("调整分类时长") {
+                    QuickPolicyDialogs.showQuickCategoryRulesEntry(this, selectedCategoryId) {
+                        rebuildCategoryFilterBar()
+                        refreshCards()
+                    }
+                }
+            },
+            AppleMenuAction(
+                title = "单应用专注",
+                valueText = if (singleFocus.active) singleFocus.appLabel else "未开启",
+                valueColorRes = if (singleFocus.active) R.color.apple_green else R.color.ink_muted
+            ) {
+                verifyPinThen("单应用专注") {
+                    QuickPolicyDialogs.showQuickSingleAppFocusDialog(this) {
+                        rebuildCategoryFilterBar()
+                        refreshCards()
+                    }
+                }
+            },
+            if (store.isPermanentUnlocked) {
+                AppleMenuAction(
+                    title = "恢复桌面锁定",
+                    valueText = "已解锁",
+                    valueColorRes = R.color.apple_orange,
+                    titleColorRes = R.color.brand_primary
+                ) {
+                    verifyPinThen("恢复桌面锁定") {
+                        KioskController.setPermanentUnlocked(this, enabled = false)
+                        KioskController.ensureActivityLockedIfGuardActive(this)
+                        refreshCards()
+                        Toast.makeText(this, "已恢复受控锁定", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } else {
+                AppleMenuAction(
+                    title = "返回原桌面",
+                    valueText = "2 种模式"
+                ) {
+                    showReturnDesktopDialog()
+                }
             }
-            .setNegativeButton("关闭", null)
-            .show()
+        )
+
+        showAppleMenuDialog("快捷控制", actions)
     }
 
     private fun rebuildCategoryFilterBar() {
@@ -313,26 +537,30 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun showReturnDesktopDialog() {
-        val options = arrayOf(
-            "临时解锁回桌面（下次打开本应用自动重锁）",
-            "永久解开管控（可随时在家长设置重新开启）"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("返回小米原桌面")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> {
+        showAppleMenuDialog(
+            title = "返回原桌面",
+            actions = listOf(
+                AppleMenuAction(
+                    title = "临时解锁",
+                    subtitle = "下次打开本应用自动重锁"
+                ) {
+                    verifyPinThen("临时解锁回桌面") {
                         KioskController.switchToDesktopUnlockOnce(this)
-                        Toast.makeText(this, "已临时解锁回桌面（下次进入自动重锁）", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "已临时解锁回桌面", Toast.LENGTH_SHORT).show()
                     }
-                    else -> {
+                },
+                AppleMenuAction(
+                    title = "永久解开",
+                    subtitle = "暂停全部管控，可随时恢复",
+                    titleColorRes = R.color.apple_red
+                ) {
+                    verifyPinThen("永久解开管控") {
                         KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = true)
-                        Toast.makeText(this, "已永久解开管控", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "已永久解开管控", Toast.LENGTH_SHORT).show()
                     }
                 }
-            }
-            .setNegativeButton("取消", null)
-            .show()
+            )
+        )
     }
 
     private fun refreshNowPlayingBar() {
@@ -362,9 +590,10 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun refreshCards() {
+        val today = LocalDate.now()
+        refreshIntegratedStatusHeader(today)
         refreshNowPlayingBar()
         val nowEpoch = System.currentTimeMillis() / 1000L
-        val today = LocalDate.now()
         val nowTime = LocalTime.now()
         val minuteOfDay = nowTime.hour * 60 + nowTime.minute
 
