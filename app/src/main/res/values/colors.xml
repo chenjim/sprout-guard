@@ -1,19 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_canvas">#F3F6FA</color>
-    <color name="bg_header">#FFFFFF</color>
+    <!-- Apple iPadOS System Surface & Typography Tokens -->
+    <color name="bg_canvas">#F2F2F7</color>
+    <color name="bg_sidebar">#F7F7FA</color>
+    <color name="bg_header">#F2F2F7</color>
     <color name="bg_card">#FFFFFF</color>
-    <color name="bg_card_locked">#EAEEF4</color>
-    <color name="ink_primary">#1A2230</color>
-    <color name="ink_secondary">#5A6679</color>
-    <color name="ink_muted">#8A96A8</color>
-    <color name="brand_primary">#2563EB</color>
-    <color name="brand_primary_soft">#DBEAFE</color>
-    <color name="tag_study_bg">#DCFCE7</color>
-    <color name="tag_study_text">#166534</color>
-    <color name="tag_reward_bg">#FEF3C7</color>
-    <color name="tag_reward_text">#B45309</color>
-    <color name="tag_locked_bg">#FEE2E2</color>
-    <color name="tag_locked_text">#B91C1C</color>
-    <color name="divider_line">#E2E8F0</color>
+    <color name="bg_card_locked">#EBEBF0</color>
+    <color name="bg_segment_track">#E5E5EA</color>
+    <color name="bg_pill_neutral">#E5E5EA</color>
+
+    <color name="ink_primary">#1C1C1E</color>
+    <color name="ink_secondary">#6E6E73</color>
+    <color name="ink_muted">#8E8E93</color>
+
+    <color name="brand_primary">#007AFF</color>
+    <color name="brand_primary_soft">#E5F1FF</color>
+
+    <color name="apple_green">#34C759</color>
+    <color name="apple_orange">#FF9500</color>
+    <color name="apple_red">#FF3B30</color>
+    <color name="apple_indigo">#5856D6</color>
+
+    <color name="tag_study_bg">#E8F8ED</color>
+    <color name="tag_study_text">#1D7A39</color>
+    <color name="tag_reward_bg">#FFF3E0</color>
+    <color name="tag_reward_text">#B25900</color>
+    <color name="tag_locked_bg">#FDECEB</color>
+    <color name="tag_locked_text">#C62828</color>
+
+    <color name="divider_line">#E5E5EA</color>
 </resources>

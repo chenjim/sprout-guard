@@ -4,7 +4,8 @@
         <item name="colorPrimary">@color/brand_primary</item>
         <item name="colorPrimaryVariant">@color/brand_primary</item>
         <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="android:statusBarColor">@color/bg_header</item>
+        <item name="colorSecondary">@color/brand_primary</item>
+        <item name="android:statusBarColor">@color/bg_canvas</item>
         <item name="android:navigationBarColor">@color/bg_canvas</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowBackground">@color/bg_canvas</item>

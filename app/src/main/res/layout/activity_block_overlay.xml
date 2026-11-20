@@ -8,16 +8,19 @@
     android:padding="48dp">
 
     <LinearLayout
-        android:layout_width="540dp"
+        android:layout_width="500dp"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_surface_card"
         android:gravity="center_horizontal"
         android:orientation="vertical"
-        android:padding="36dp">
+        android:paddingStart="40dp"
+        android:paddingTop="40dp"
+        android:paddingEnd="40dp"
+        android:paddingBottom="36dp">
 
         <ImageView
-            android:layout_width="64dp"
-            android:layout_height="64dp"
+            android:layout_width="58dp"
+            android:layout_height="58dp"
             android:contentDescription="@null"
             android:src="@drawable/ic_shield_logo" />
 
@@ -25,41 +28,43 @@
             android:id="@+id/tvBlockedTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="18dp"
             android:text="休息时间到啦"
             android:textColor="@color/ink_primary"
-            android:textSize="24sp"
+            android:textSize="23sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvBlockedDetail"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:gravity="center"
-            android:lineSpacingExtra="4dp"
+            android:lineSpacingExtra="5dp"
             android:textColor="@color/ink_secondary"
-            android:textSize="16sp" />
+            android:textSize="15.5sp" />
 
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="28dp"
+            android:layout_marginTop="30dp"
             android:orientation="horizontal">
 
             <Button
                 android:id="@+id/btnEnterTotpCode"
                 style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                 android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:text="输入临时加时码" />
+                android:layout_height="46dp"
+                android:text="输入临时口令"
+                android:textSize="14sp" />
 
             <Button
                 android:id="@+id/btnReturnKidsHome"
                 android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:layout_marginStart="16dp"
-                android:text="返回专注桌面" />
+                android:layout_height="46dp"
+                android:layout_marginStart="14dp"
+                android:text="返回专注桌面"
+                android:textSize="14sp" />
         </LinearLayout>
 
     </LinearLayout>

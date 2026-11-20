@@ -5,28 +5,20 @@
     android:background="@color/bg_canvas"
     android:orientation="vertical">
 
+    <!-- Apple iPadOS 极简无边框顶部栏：左时钟状态 / 中分段胶囊分类 / 右单点家长入口 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/bg_header"
-        android:elevation="2dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="24dp"
-        android:paddingTop="14dp"
-        android:paddingEnd="24dp"
+        android:paddingStart="32dp"
+        android:paddingTop="22dp"
+        android:paddingEnd="32dp"
         android:paddingBottom="14dp">
-
-        <ImageView
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:contentDescription="@string/app_name"
-            android:src="@drawable/ic_shield_logo" />
 
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
             android:orientation="vertical">
 
             <TextClock
@@ -35,142 +27,152 @@
                 android:layout_height="wrap_content"
                 android:format12Hour="HH:mm"
                 android:format24Hour="HH:mm"
+                android:letterSpacing="-0.02"
                 android:textColor="@color/ink_primary"
-                android:textSize="24sp"
+                android:textSize="30sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvHeaderSubtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="专注空间守护中"
+                android:layout_marginTop="1dp"
+                android:text="日常自动"
                 android:textColor="@color/ink_secondary"
-                android:textSize="12sp" />
+                android:textSize="13sp" />
         </LinearLayout>
 
-        <!-- 动态可滚动自定义分类标签栏 -->
-        <HorizontalScrollView
+        <!-- 居中 iPadOS 分段控制条（动态分类） -->
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="20dp"
-            android:layout_marginEnd="16dp"
+            android:layout_marginStart="28dp"
+            android:layout_marginEnd="24dp"
             android:layout_weight="1"
-            android:scrollbars="none">
+            android:gravity="center">
 
-            <LinearLayout
-                android:id="@+id/llCategoryFilterContainer"
+            <HorizontalScrollView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
+                android:background="@drawable/bg_segment_track"
+                android:padding="4dp"
+                android:scrollbars="none">
 
-        <Button
+                <LinearLayout
+                    android:id="@+id/llCategoryFilterContainer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+        </LinearLayout>
+
+        <!-- 右侧极简双胶囊：孩子口令申请 + 单点家长锁 -->
+        <TextView
             android:id="@+id/btnParentToken"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
             android:layout_width="wrap_content"
-            android:layout_height="42dp"
-            android:layout_marginEnd="4dp"
-            android:text="临时申请"
-            android:textSize="14sp" />
+            android:layout_height="40dp"
+            android:layout_marginEnd="10dp"
+            android:background="@drawable/bg_surface_card"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:text="输入口令"
+            android:textColor="@color/ink_secondary"
+            android:textSize="13.5sp"
+            android:textStyle="bold" />
 
-        <Button
-            android:id="@+id/btnQuickReturnDesktop"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
+        <LinearLayout
+            android:id="@+id/btnParentHub"
             android:layout_width="wrap_content"
-            android:layout_height="42dp"
-            android:layout_marginEnd="8dp"
-            android:text="回原桌面"
-            android:textSize="14sp" />
+            android:layout_height="40dp"
+            android:background="@drawable/bg_surface_card"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingEnd="16dp">
 
-        <Button
-            android:id="@+id/btnParentAdmin"
-            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-            android:layout_width="wrap_content"
-            android:layout_height="42dp"
-            android:text="家长管理"
-            android:textSize="14sp" />
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_parent_lock" />
+
+            <TextView
+                android:id="@+id/tvParentHubLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="家长"
+                android:textColor="@color/ink_primary"
+                android:textSize="13.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 
-    <!-- 分类下方快捷场景与分类规则触发条（点击均需验证家长密码） -->
+    <!-- 柔和提示条（仅在缺失权限 / 单应用专注 / 睡眠时段 / 永久解锁时优雅浮现） -->
     <LinearLayout
-        android:id="@+id/llCategoryQuickBar"
+        android:id="@+id/llStatusBanner"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#F8FAFC"
+        android:layout_marginStart="32dp"
+        android:layout_marginEnd="32dp"
+        android:layout_marginBottom="8dp"
+        android:background="@drawable/bg_surface_card"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="24dp"
-        android:paddingTop="6dp"
-        android:paddingEnd="24dp"
-        android:paddingBottom="6dp">
+        android:paddingStart="18dp"
+        android:paddingTop="11dp"
+        android:paddingEnd="18dp"
+        android:paddingBottom="11dp"
+        android:visibility="gone">
 
         <TextView
-            android:id="@+id/tvQuickBarSummary"
+            android:id="@+id/tvPermissionBanner"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="当前情景：日常自动"
-            android:textColor="@color/ink_secondary"
-            android:textSize="13sp" />
+            android:textColor="@color/ink_primary"
+            android:textSize="13.5sp" />
 
-        <Button
-            android:id="@+id/btnQuickSwitchScenario"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
+        <TextView
+            android:id="@+id/btnBannerAction"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:minHeight="0dp"
-            android:text="切换情景"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/btnQuickEditCategoryRule"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:minHeight="0dp"
-            android:text="调整分类规则"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/btnQuickSingleFocus"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:minHeight="0dp"
-            android:text="单应用锁定"
-            android:textSize="13sp" />
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingStart="12dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="6dp"
+            android:text="重新开启管控"
+            android:textColor="@color/brand_primary"
+            android:textSize="13.5sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/tvPermissionBanner"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="#FEF3C7"
-        android:paddingStart="28dp"
-        android:paddingTop="10dp"
-        android:paddingEnd="28dp"
-        android:paddingBottom="10dp"
-        android:text="提示：尚未开启「使用情况访问权限」，点击右上角「家长管理」完成初始化设置。"
-        android:textColor="#92400E"
-        android:textSize="14sp"
-        android:visibility="gone" />
-
+    <!-- 空态引导 -->
     <TextView
         android:id="@+id/tvEmptyHint"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:gravity="center"
-        android:padding="40dp"
-        android:text="当前分类还没有开放的应用\n请点击右上角「家长管理」勾选白名单软件并分配分类与单次时长"
+        android:lineSpacingExtra="6dp"
+        android:padding="48dp"
+        android:text="这个分类还没有开放应用\n轻点右上角「家长」图标即可挑选白名单应用"
         android:textAlignment="center"
         android:textColor="@color/ink_muted"
-        android:textSize="17sp"
+        android:textSize="16sp"
         android:visibility="gone" />
 
+    <!-- 四列宽裕留白卡片网格（小米平板 5 11英寸横屏黄金呼吸感） -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/rvKidApps"
         android:layout_width="match_parent"
@@ -178,8 +180,8 @@
         android:layout_weight="1"
         android:clipToPadding="false"
         android:paddingStart="24dp"
-        android:paddingTop="20dp"
+        android:paddingTop="8dp"
         android:paddingEnd="24dp"
-        android:paddingBottom="24dp" />
+        android:paddingBottom="28dp" />
 
 </LinearLayout>

@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
@@ -17,8 +18,8 @@ import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -47,18 +48,22 @@ import com.tjz.padguard.util.TimeFormatters
 import java.time.LocalDate
 import java.time.LocalTime
 
+/**
+ * 孩子端极简 Apple iPadOS 风格受控桌面：
+ * - 顶部单行：左时钟状态 / 中分段胶囊分类 / 右「输入口令」+ 单点「家长」锁入口
+ * - 隐藏全部杂乱管理按钮；家长点一次锁图标验密后，即可弹出简洁控制中心或进入完整分栏设置页
+ */
 class KidsLauncherActivity : AppCompatActivity() {
 
     private lateinit var store: PolicyStore
     private lateinit var rvKidApps: RecyclerView
     private lateinit var tvEmptyHint: TextView
     private lateinit var tvHeaderSubtitle: TextView
+    private lateinit var llStatusBanner: LinearLayout
     private lateinit var tvPermissionBanner: TextView
+    private lateinit var btnBannerAction: TextView
     private lateinit var llCategoryFilterContainer: LinearLayout
-    private lateinit var btnQuickReturnDesktop: Button
-    private lateinit var tvQuickBarSummary: TextView
-    private lateinit var btnQuickEditCategoryRule: Button
-    private lateinit var btnQuickSingleFocus: Button
+    private lateinit var tvParentHubLabel: TextView
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var selectedCategoryId: String? = null
@@ -90,68 +95,37 @@ class KidsLauncherActivity : AppCompatActivity() {
         rvKidApps = findViewById(R.id.rvKidApps)
         tvEmptyHint = findViewById(R.id.tvEmptyHint)
         tvHeaderSubtitle = findViewById(R.id.tvHeaderSubtitle)
+        llStatusBanner = findViewById(R.id.llStatusBanner)
         tvPermissionBanner = findViewById(R.id.tvPermissionBanner)
+        btnBannerAction = findViewById(R.id.btnBannerAction)
         llCategoryFilterContainer = findViewById(R.id.llCategoryFilterContainer)
-        btnQuickReturnDesktop = findViewById(R.id.btnQuickReturnDesktop)
-        tvQuickBarSummary = findViewById(R.id.tvQuickBarSummary)
-        btnQuickEditCategoryRule = findViewById(R.id.btnQuickEditCategoryRule)
-        btnQuickSingleFocus = findViewById(R.id.btnQuickSingleFocus)
+        tvParentHubLabel = findViewById(R.id.tvParentHubLabel)
 
-        rvKidApps.layoutManager = GridLayoutManager(this, 5)
+        // 11英寸横屏 4 列宽裕大卡布局，比 5 列更有呼吸感
+        rvKidApps.layoutManager = GridLayoutManager(this, 4)
         adapter = KidAppGridAdapter { item -> onAppCardClicked(item) }
         rvKidApps.adapter = adapter
 
-        findViewById<Button>(R.id.btnParentToken).setOnClickListener {
+        findViewById<View>(R.id.btnParentToken).setOnClickListener {
             showTotpUnlockDialog(targetRule = null)
         }
 
-        findViewById<Button>(R.id.btnQuickSwitchScenario).setOnClickListener {
-            verifyPinThen("切换情景") {
-                QuickPolicyDialogs.showSwitchScenarioDialog(this) {
-                    rebuildCategoryFilterBar()
-                    refreshCards()
-                }
+        // 单点「家长」锁入口：验密一次即弹出极简控制菜单
+        findViewById<View>(R.id.btnParentHub).setOnClickListener {
+            verifyPinThen("打开家长控制") {
+                showParentQuickHubDialog()
             }
         }
 
-        btnQuickEditCategoryRule.setOnClickListener {
-            val catName = selectedCategoryId?.let { id ->
-                store.getCategoryMap()[id]?.name
-            }
-            val purpose = if (catName != null) "调整「$catName」规则" else "调整分类规则"
-            verifyPinThen(purpose) {
-                QuickPolicyDialogs.showQuickCategoryRulesEntry(this, selectedCategoryId) {
-                    rebuildCategoryFilterBar()
-                    refreshCards()
-                }
-            }
-        }
-
-        btnQuickSingleFocus.setOnClickListener {
-            val purpose = if (store.getSingleAppFocus().active) "结束单应用锁定" else "开启单应用锁定"
-            verifyPinThen(purpose) {
-                QuickPolicyDialogs.showQuickSingleAppFocusDialog(this) {
-                    rebuildCategoryFilterBar()
-                    refreshCards()
-                }
-            }
-        }
-
-        findViewById<Button>(R.id.btnParentAdmin).setOnClickListener {
-            verifyPinThen("进入家长管理") {
-                startActivity(Intent(this, ParentDashboardActivity::class.java))
-            }
-        }
-
-        btnQuickReturnDesktop.setOnClickListener {
+        btnBannerAction.setOnClickListener {
             if (store.isPermanentUnlocked) {
                 KioskController.setPermanentUnlocked(this, enabled = false)
                 KioskController.ensureActivityLockedIfGuardActive(this)
                 refreshCards()
                 Toast.makeText(this, "已重新开启受控锁定模式", Toast.LENGTH_SHORT).show()
             } else {
-                verifyPinThen("回原桌面") {
-                    showReturnDesktopDialog()
+                verifyPinThen("进入家长设置") {
+                    startActivity(Intent(this, ParentDashboardActivity::class.java))
                 }
             }
         }
@@ -199,6 +173,55 @@ class KidsLauncherActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    /**
+     * 家长单一入口快捷面板：所有管理动作统一收拢于此，保持孩子桌面绝对纯净
+     */
+    private fun showParentQuickHubDialog() {
+        val today = LocalDate.now()
+        val singleFocus = store.getSingleAppFocus()
+        val selectedCatName = selectedCategoryId?.let { store.getCategoryMap()[it]?.name }
+
+        val items = mutableListOf(
+            "进入完整家长设置（分栏管理台）",
+            "切换情景模式（当前：${store.describeActiveScenario(today)}）",
+            if (selectedCatName != null) "调整「$selectedCatName」分类规则" else "快速调整分类时长规则",
+            if (singleFocus.active) "结束单应用专注（仅「${singleFocus.appLabel}」）" else "开启单应用专注锁定",
+            if (store.isPermanentUnlocked) "重新开启桌面锁定管控" else "返回小米原桌面（3 种模式）"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("家长控制中心")
+            .setItems(items.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> startActivity(Intent(this, ParentDashboardActivity::class.java))
+                    1 -> QuickPolicyDialogs.showSwitchScenarioDialog(this) {
+                        rebuildCategoryFilterBar()
+                        refreshCards()
+                    }
+                    2 -> QuickPolicyDialogs.showQuickCategoryRulesEntry(this, selectedCategoryId) {
+                        rebuildCategoryFilterBar()
+                        refreshCards()
+                    }
+                    3 -> QuickPolicyDialogs.showQuickSingleAppFocusDialog(this) {
+                        rebuildCategoryFilterBar()
+                        refreshCards()
+                    }
+                    4 -> {
+                        if (store.isPermanentUnlocked) {
+                            KioskController.setPermanentUnlocked(this, enabled = false)
+                            KioskController.ensureActivityLockedIfGuardActive(this)
+                            refreshCards()
+                            Toast.makeText(this, "已重新开启受控锁定模式", Toast.LENGTH_SHORT).show()
+                        } else {
+                            showReturnDesktopDialog()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
     private fun rebuildCategoryFilterBar() {
         val categories = store.getCategories()
         if (selectedCategoryId != null && categories.none { it.id == selectedCategoryId }) {
@@ -206,25 +229,26 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         llCategoryFilterContainer.removeAllViews()
-        val activeBg = ContextCompat.getColor(this, R.color.brand_primary_soft)
-        val activeText = ContextCompat.getColor(this, R.color.brand_primary)
+        val activeText = ContextCompat.getColor(this, R.color.ink_primary)
         val normalText = ContextCompat.getColor(this, R.color.ink_secondary)
 
-        fun addChip(label: String, catId: String?) {
+        fun addSegment(label: String, catId: String?) {
             val isSelected = selectedCategoryId == catId
             val chip = TextView(this).apply {
                 text = label
                 textSize = 14f
-                setPadding(28, 12, 28, 12)
+                typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setPadding(26, 10, 26, 10)
                 setTextColor(if (isSelected) activeText else normalText)
                 background = GradientDrawable().apply {
                     cornerRadius = 999f
-                    setColor(if (isSelected) activeBg else Color.TRANSPARENT)
+                    setColor(if (isSelected) Color.WHITE else Color.TRANSPARENT)
                 }
+                elevation = if (isSelected) 2f else 0f
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = 8 }
+                ).apply { marginEnd = 2 }
                 setOnClickListener {
                     selectedCategoryId = catId
                     rebuildCategoryFilterBar()
@@ -234,15 +258,15 @@ class KidsLauncherActivity : AppCompatActivity() {
             llCategoryFilterContainer.addView(chip)
         }
 
-        addChip("全部应用", null)
-        categories.forEach { cat -> addChip(cat.name, cat.id) }
+        addSegment("全部", null)
+        categories.forEach { cat -> addSegment(cat.name, cat.id) }
     }
 
     private fun showReturnDesktopDialog() {
         val options = arrayOf(
-            "1. 临时回桌面（不会取消管控）",
-            "2. 临时回桌面（会解锁，下次进入 App 自动重开管控）",
-            "3. 永久解开（可随时通过开关重新开启）"
+            "临时回桌面（保持后台控时与拦截）",
+            "临时解锁回桌面（下次打开本应用自动重锁）",
+            "永久解开管控（可随时在家长设置重新开启）"
         )
         AlertDialog.Builder(this)
             .setTitle("返回小米原桌面")
@@ -250,15 +274,15 @@ class KidsLauncherActivity : AppCompatActivity() {
                 when (which) {
                     0 -> {
                         KioskController.switchToDesktopKeepGuard(this)
-                        Toast.makeText(this, "已切回原桌面（控时与拦截管控继续生效）", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "已切回原桌面（控时与拦截继续生效）", Toast.LENGTH_LONG).show()
                     }
                     1 -> {
                         KioskController.switchToDesktopUnlockOnce(this)
-                        Toast.makeText(this, "已临时解锁回桌面（下次进入本软件自动重新开启管控）", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "已临时解锁回桌面（下次进入自动重锁）", Toast.LENGTH_LONG).show()
                     }
                     else -> {
                         KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = true)
-                        Toast.makeText(this, "已永久解开管控（可随时在开关中重新开启）", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "已永久解开管控", Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -277,66 +301,48 @@ class KidsLauncherActivity : AppCompatActivity() {
         val inSleep = sleepCfg.isInSleepWindow(minuteOfDay) && store.sleepBypassUntilEpochSec <= nowEpoch
         val singleFocus = store.getSingleAppFocus()
 
-        if (!hasUsagePerm) {
-            tvPermissionBanner.visibility = View.VISIBLE
-            tvPermissionBanner.text = "提示：尚未开启「使用情况访问权限」，点击右上角「家长管理」完成初始化设置。"
-        } else if (singleFocus.active && !store.isPermanentUnlocked) {
-            tvPermissionBanner.visibility = View.VISIBLE
-            val limitDesc = if (singleFocus.unlimitedDuringFocus) "本次不限时零遮拦" else "按原规则计时"
-            tvPermissionBanner.text = "单应用专注中：当前仅开放「${singleFocus.appLabel}」（$limitDesc），其它应用已暂停开放。"
-        } else if (inSleep && !store.isPermanentUnlocked) {
-            tvPermissionBanner.visibility = View.VISIBLE
-            tvPermissionBanner.text = "睡眠休息时段（${sleepCfg.formatDisplay()}）：点右上角「临时申请」或点应用输入 6 位口令可临时放行。"
-        } else {
-            tvPermissionBanner.visibility = View.GONE
+        when {
+            !hasUsagePerm -> {
+                llStatusBanner.visibility = View.VISIBLE
+                tvPermissionBanner.text = "尚未开启「使用情况访问权限」，请前往家长设置完成初始化。"
+                btnBannerAction.visibility = View.VISIBLE
+                btnBannerAction.text = "去开启"
+            }
+            store.isPermanentUnlocked -> {
+                llStatusBanner.visibility = View.VISIBLE
+                tvPermissionBanner.text = "当前处于「永久解开」状态，应用不限时且不锁桌面。"
+                btnBannerAction.visibility = View.VISIBLE
+                btnBannerAction.text = "重新开启管控"
+            }
+            singleFocus.active -> {
+                llStatusBanner.visibility = View.VISIBLE
+                val limitDesc = if (singleFocus.unlimitedDuringFocus) "本次不限时" else "按原规则计时"
+                tvPermissionBanner.text = "单应用专注中：仅开放「${singleFocus.appLabel}」（$limitDesc）"
+                btnBannerAction.visibility = View.GONE
+            }
+            inSleep -> {
+                llStatusBanner.visibility = View.VISIBLE
+                tvPermissionBanner.text = "睡眠休息时段（${sleepCfg.formatDisplay()}）· 如需临时使用请点右上角「输入口令」"
+                btnBannerAction.visibility = View.GONE
+            }
+            else -> {
+                llStatusBanner.visibility = View.GONE
+            }
         }
 
         val scenarioDesc = store.describeActiveScenario(today)
-        val rewardOv = store.getTodayRewardQuotaOverrideSec(today)
-        val ovSuffix = when {
-            rewardOv == null -> ""
-            rewardOv == 0 -> " · 今日娱乐总时不限"
-            else -> " · 今日娱乐总限${rewardOv / 60}分"
+        tvHeaderSubtitle.text = when {
+            store.isPermanentUnlocked -> "已暂停管控"
+            singleFocus.active -> "单应用专注 · ${singleFocus.appLabel}"
+            else -> scenarioDesc
         }
-        val modeLabel = when {
-            store.isPermanentUnlocked -> "已暂停管控（点右上角重新开启）"
-            singleFocus.active -> "单应用专注 · 仅「${singleFocus.appLabel}」"
-            else -> "专注守护中 · $scenarioDesc"
-        }
-        tvHeaderSubtitle.text = modeLabel
-        btnQuickReturnDesktop.text = if (store.isPermanentUnlocked) {
-            "开启管控"
-        } else {
-            "回原桌面"
-        }
+        tvParentHubLabel.text = if (store.isPermanentUnlocked) "已解锁" else "家长"
 
         val categoryList = store.getCategories()
         val categoryMap = categoryList.associateBy { it.id }
         val fallbackCategory = categoryList.first()
         val activeScenario = store.resolveEffectiveScenarioId(today)
-
-        // 更新分类下方快捷条文案与按钮
-        val selectedCat = selectedCategoryId?.let { categoryMap[it] }
-        if (selectedCat != null) {
-            val scheduleKey = com.tjz.padguard.policy.SpecialScenario.resolveScheduleKey(activeScenario, today)
-            val catRule = selectedCat.ruleForScenario(scheduleKey)
-            val ruleSummary = if (catRule.isCompletelyUnlimited) {
-                "不限时 · 零遮拦"
-            } else {
-                val single = TimeFormatters.formatMinutesSummary(catRule.singleSessionLimitSec)
-                val cd = if (catRule.singleSessionLimitSec > 0) "/休${catRule.cooldownSec / 60}分" else ""
-                val effectiveDaily = if (rewardOv != null && selectedCat.id != CategoryConfig.ID_STUDY) rewardOv else catRule.dailyQuotaSec
-                val daily = if (effectiveDaily > 0) " · 今日上限${TimeFormatters.formatMinutesSummary(effectiveDaily)}" else " · 日总量不限"
-                "单次$single$cd$daily"
-            }
-            val shareDesc = if (selectedCat.sharedTimingEnabled) "共享计时" else "独立计时"
-            tvQuickBarSummary.text = "【${selectedCat.name}】$scenarioDesc · $ruleSummary（$shareDesc）"
-            btnQuickEditCategoryRule.text = "调整「${selectedCat.name}」规则"
-        } else {
-            tvQuickBarSummary.text = "当前情景：$scenarioDesc$ovSuffix"
-            btnQuickEditCategoryRule.text = "调整分类规则"
-        }
-        btnQuickSingleFocus.text = if (singleFocus.active) "结束单应用锁定" else "单应用锁定"
+        val rewardOv = store.getTodayRewardQuotaOverrideSec(today)
 
         val pm = packageManager
         val states = store.getAllStates()
@@ -409,7 +415,6 @@ class KidsLauncherActivity : AppCompatActivity() {
         KioskController.syncEnforcementPolicies(this)
 
         runCatching {
-            // 使用 REORDER_TO_FRONT 保证网课/学习软件从桌面点回时秒回原界面不掉线
             item.launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
             if (KioskController.isDeviceOwner(this) && store.isKioskLockedMode) {
                 val opts = ActivityOptions.makeBasic()
@@ -425,26 +430,18 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     private fun showTotpUnlockDialog(targetRule: AppRule?) {
         val input = EditText(this).apply {
-            hint = "输入家长 6 位离线口令"
+            hint = "输入 6 位离线口令"
             inputType = InputType.TYPE_CLASS_NUMBER
             textSize = 18f
         }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(56, 28, 56, 12)
+            setPadding(56, 24, 56, 12)
             addView(input)
         }
 
-        val title = if (targetRule != null) {
-            "「${targetRule.appLabel}」临时申请"
-        } else {
-            "临时申请（输入 6 位口令）"
-        }
-        val msg = if (targetRule != null) {
-            "只需 1 个 6 位口令即可解锁：支持单次加时（同时绕过睡眠与冷却）、临时关睡眠或调整今日娱乐时长。"
-        } else {
-            "请输入家长提供的 6 位口令：支持单次临时访问（+10/15/20/30分）、临时关闭本次睡眠、切换情景或调整今日娱乐总时长。"
-        }
+        val title = if (targetRule != null) "「${targetRule.appLabel}」临时申请" else "输入 6 位临时口令"
+        val msg = "支持单次放行（+10/15/20/30分）、临时跳过睡眠、切换情景或调整今日娱乐时长。"
 
         AlertDialog.Builder(this)
             .setTitle(title)
@@ -487,11 +484,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                                 )
                                 KioskController.syncEnforcementPolicies(this)
                                 refreshCards()
-                                Toast.makeText(
-                                    this,
-                                    "验证成功！已为「${targetRule.appLabel}」临时放行 ${action.minutes} 分钟",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                Toast.makeText(this, "已为「${targetRule.appLabel}」临时放行 ${action.minutes} 分钟", Toast.LENGTH_LONG).show()
                             } else {
                                 showPickAppForBonusDialog(action.minutes, nowEpoch, today)
                             }
@@ -545,16 +538,16 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(56, 28, 56, 12)
+            setPadding(56, 24, 56, 12)
             addView(input)
         }
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("首次使用：设置家长管理密码")
-            .setMessage("请设置一个只有家长知道的 4-8 位数字密码，用于修改应用单次时长或切回原系统桌面。")
+            .setTitle("欢迎使用 · 设置家长密码")
+            .setMessage("请设置一个 4-8 位数字密码，用于管理应用时长与切回原桌面。")
             .setView(container)
             .setCancelable(false)
-            .setPositiveButton("保存并进入管理台", null)
+            .setPositiveButton("保存并开始配置", null)
             .create()
 
         dialog.setOnShowListener {
@@ -579,17 +572,18 @@ class KidsLauncherActivity : AppCompatActivity() {
             return
         }
         val input = EditText(this).apply {
-            hint = "请输入家长密码"
+            hint = "输入家长数字密码"
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
         }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(56, 28, 56, 12)
+            setPadding(56, 24, 56, 12)
             addView(input)
         }
 
         AlertDialog.Builder(this)
-            .setTitle("验证家长身份（$purpose）")
+            .setTitle("验证家长身份")
+            .setMessage("操作：$purpose")
             .setView(container)
             .setPositiveButton("确认") { _, _ ->
                 val pin = input.text?.toString().orEmpty()
@@ -645,57 +639,80 @@ class KidsLauncherActivity : AppCompatActivity() {
 
             val effectivelyOpen = item.isAllowedNow || store.isPermanentUnlocked
             holder.ivAppIcon.colorFilter = if (effectivelyOpen) null else grayFilter
-            holder.cardRoot.alpha = if (effectivelyOpen) 1.0f else 0.72f
+            holder.cardRoot.alpha = if (effectivelyOpen) 1.0f else 0.68f
 
             val palette = item.category.palette
-            val badgeBgColor = if (effectivelyOpen) {
-                Color.parseColor(palette.bgHex)
-            } else {
-                ContextCompat.getColor(this@KidsLauncherActivity, R.color.tag_locked_bg)
-            }
-            val badgeTextColor = if (effectivelyOpen) {
+            val dotColor = if (effectivelyOpen) {
                 Color.parseColor(palette.textHex)
             } else {
-                ContextCompat.getColor(this@KidsLauncherActivity, R.color.tag_locked_text)
+                ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_red)
             }
-
-            holder.tvCategoryBadge.background = GradientDrawable().apply {
-                cornerRadius = 999f
-                setColor(badgeBgColor)
+            holder.viewCategoryDot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(dotColor)
             }
-            holder.tvCategoryBadge.setTextColor(badgeTextColor)
             holder.tvCategoryBadge.text = when {
                 effectivelyOpen -> item.category.name
-                item.blockReason is BlockReason.SleepTime -> "睡眠休息中"
-                else -> "锁定休息中"
+                item.blockReason is BlockReason.SleepTime -> "睡眠中"
+                else -> "休息中"
             }
 
+            // 视觉进度条：单次或日限额的剩余比例，无限时应用隐藏进度条保持极简
+            val totalCapSec = when {
+                item.effectiveSchedule.singleSessionLimitSec > 0 -> item.effectiveSchedule.singleSessionLimitSec
+                item.effectiveSchedule.dailyQuotaSec > 0 -> item.effectiveSchedule.dailyQuotaSec
+                else -> 0
+            }
+            if (!effectivelyOpen) {
+                holder.flProgressTrack.visibility = View.VISIBLE
+                holder.viewProgressFill.background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_red))
+                }
+                holder.flProgressTrack.post {
+                    val lp = holder.viewProgressFill.layoutParams
+                    lp.width = (holder.flProgressTrack.width * 0.12f).toInt().coerceAtLeast(8)
+                    holder.viewProgressFill.layoutParams = lp
+                }
+            } else if (totalCapSec > 0 && item.effectiveRemainingSec != null) {
+                val ratio = (item.effectiveRemainingSec.toFloat() / totalCapSec.toFloat()).coerceIn(0.06f, 1f)
+                val barColor = when {
+                    ratio <= 0.2f -> ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_orange)
+                    else -> Color.parseColor(palette.textHex)
+                }
+                holder.flProgressTrack.visibility = View.VISIBLE
+                holder.viewProgressFill.background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(barColor)
+                }
+                holder.flProgressTrack.post {
+                    val lp = holder.viewProgressFill.layoutParams
+                    lp.width = (holder.flProgressTrack.width * ratio).toInt().coerceAtLeast(8)
+                    holder.viewProgressFill.layoutParams = lp
+                }
+            } else {
+                holder.flProgressTrack.visibility = View.INVISIBLE
+            }
+
+            // 单行精炼状态文案
             holder.tvPrimaryStatus.text = if (effectivelyOpen) {
-                if (item.effectiveRemainingSec != null) {
-                    "本次可用 ${TimeFormatters.formatRemainShort(item.effectiveRemainingSec)}"
-                } else {
-                    "不限时 · 零遮拦专注"
+                val dailyQuota = item.effectiveSchedule.dailyQuotaSec
+                when {
+                    item.effectiveRemainingSec != null && dailyQuota > 0 ->
+                        "剩 ${TimeFormatters.formatRemainShort(item.effectiveRemainingSec)} · 今日 ${item.state.todayUsedSec / 60}/${dailyQuota / 60}分"
+                    item.effectiveRemainingSec != null ->
+                        "本次剩 ${TimeFormatters.formatRemainShort(item.effectiveRemainingSec)}"
+                    else ->
+                        "自由专注 · 今日 ${item.state.todayUsedSec / 60}分"
                 }
             } else {
                 when (val r = item.blockReason) {
-                    is BlockReason.SleepTime ->
-                        "睡眠时段 ${r.windowDesc}"
-                    is BlockReason.InCooldown ->
-                        "冷却剩余 ${TimeFormatters.formatRemainShort(r.remainingCooldownSec)}"
-                    is BlockReason.DailyQuotaExhausted ->
-                        "今日额度已用满"
-                    is BlockReason.OutsideTimeWindow ->
-                        "开放时段 ${r.allowedDesc}"
+                    is BlockReason.SleepTime -> "睡眠时段 ${r.windowDesc}"
+                    is BlockReason.InCooldown -> "冷却剩 ${TimeFormatters.formatRemainShort(r.remainingCooldownSec)}"
+                    is BlockReason.DailyQuotaExhausted -> "今日额度已用满"
+                    is BlockReason.OutsideTimeWindow -> "开放 ${r.allowedDesc}"
                     else -> "当前暂不可用"
                 }
-            }
-
-            val dailyQuota = item.effectiveSchedule.dailyQuotaSec
-            val shareTag = if (item.category.sharedTimingEnabled) "类计 " else ""
-            holder.tvSecondaryQuota.text = if (dailyQuota > 0) {
-                "${shareTag}今日 ${item.state.todayUsedSec / 60}/${dailyQuota / 60} 分钟"
-            } else {
-                "${shareTag}今日已用 ${item.state.todayUsedSec / 60} 分钟"
             }
 
             holder.cardRoot.setOnClickListener { onClick(item) }
@@ -703,11 +720,13 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         inner class VH(view: View) : RecyclerView.ViewHolder(view) {
             val cardRoot: View = view.findViewById(R.id.cardRoot)
+            val viewCategoryDot: View = view.findViewById(R.id.viewCategoryDot)
             val tvCategoryBadge: TextView = view.findViewById(R.id.tvCategoryBadge)
             val ivAppIcon: ImageView = view.findViewById(R.id.ivAppIcon)
             val tvAppName: TextView = view.findViewById(R.id.tvAppName)
+            val flProgressTrack: FrameLayout = view.findViewById(R.id.flProgressTrack)
+            val viewProgressFill: View = view.findViewById(R.id.viewProgressFill)
             val tvPrimaryStatus: TextView = view.findViewById(R.id.tvPrimaryStatus)
-            val tvSecondaryQuota: TextView = view.findViewById(R.id.tvSecondaryQuota)
         }
     }
 }
