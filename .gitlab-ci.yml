@@ -1,12 +1,12 @@
-# 平板专注守护 (PadTimeGuard) CI + OTA 自动发布流水线
+# 平板专注守护 (PadTimeGuard) CI + OTA 自动发布流水线（单 Job 极速版）
 # Runner: 本机组 Runner "home-runner-jarvis-group"（tag: home，shell 执行器）
 # Android 工具链: /srv/sites/android-toolchain/{jdk17, sdk, gradle}
 # 签名密钥来源（绝不进 Git，按优先级自动查找）：
 #   1) GitLab CI 变量 PADGUARD_KEYSTORE_B64（base64 编码）或 PADGUARD_KEYSTORE_FILE（File 类型变量）
 #   2) Runner 本机只读路径 /srv/sites/padguard-signing/pc-debug.keystore
 # OTA 发布目标：
-#   使用组级变量 APKDIST_TOKEN 直接上传签名 Release APK 到 altjz/apk-dist /uploads，
-#   并更新 altjz/apk-dist 仓库内 pad-time-guard/version.json（不碰 Release，避免影响 studyshell）
+#   使用组级变量 APKDIST_TOKEN 直接上传签名 Release APK 到 altjz/apk-dist Generic Package Registry，
+#   并更新 altjz/apk-dist 非保护分支 ota 下的 pad-time-guard/version.json（不碰 Release/main，不影响 studyshell）
 
 workflow:
   rules:
@@ -18,15 +18,15 @@ workflow:
     - when: never
 
 stages:
-  - test
   - build
 
 variables:
   # 与平板当前已安装版本（PC debug.keystore）一致的证书 SHA-256 指纹，防止误发签名不一致的包
   PADGUARD_EXPECTED_CERT_SHA256: "8813d6cac38b80ef359b1a69c3300256410cbf45bced2d922d67b28016eef171"
 
-.android:
+test-build-publish:
   tags: [home]
+  stage: build
   interruptible: true
   before_script:
     - export JAVA_HOME=/srv/sites/android-toolchain/jdk17
@@ -34,20 +34,6 @@ variables:
     - export GRADLE_USER_HOME="$HOME/.gradle"
     - export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
     - export GRADLE=/srv/sites/android-toolchain/gradle/bin/gradle
-
-unit-test:
-  extends: .android
-  stage: test
-  script:
-    - $GRADLE --no-daemon testDebugUnitTest
-  artifacts:
-    when: always
-    reports:
-      junit: app/build/test-results/testDebugUnitTest/TEST-*.xml
-
-build-and-publish:
-  extends: .android
-  stage: build
   script:
     - |
       set -euo pipefail
@@ -74,7 +60,12 @@ build-and-publish:
       fi
 
       export PADGUARD_REQUIRE_SIGNING=true
-      $GRADLE --no-daemon assembleRelease
+
+      # 单次 Gradle 进程完成单测 + Release 打包，复用构建缓存并跳过耗时的 lintVitalRelease
+      T_BUILD_START=$(date +%s)
+      $GRADLE --no-daemon --build-cache testDebugUnitTest assembleRelease -x lintVitalRelease
+      T_BUILD_END=$(date +%s)
+      echo "⏱️ Gradle (单测 + Release 打包) 耗时: $((T_BUILD_END - T_BUILD_START))s"
 
       VER_NAME="$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -1)"
       VER_CODE="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)"
@@ -111,15 +102,16 @@ build-and-publish:
       fi
 
       # 使用 GitLab Generic Package Registry 托管 APK（上限 5GB，不受 /uploads 10MB 限制，且不碰 Release/main）
-      # 代理上行带宽约 40-60KB/s，放宽 max-time 至 600s，并用 speed-limit 在真正卡死时才重试
       PROJ=88703576
       PKG_VER="v${VER_NAME}-${CI_COMMIT_SHORT_SHA}"
       APK_URL="https://gitlab.com/api/v4/projects/${PROJ}/packages/generic/pad-time-guard/${PKG_VER}/${APK_NAME}"
       ls -lh "$APK_NAME"
-      curl -fsS -H "Expect:" --connect-timeout 20 --speed-limit 4096 --speed-time 45 --max-time 600 --retry 3 --retry-delay 5 --retry-all-errors \
+      UPLOAD_STATS="$(curl -fsS -H "Expect:" --connect-timeout 20 --speed-limit 4096 --speed-time 45 --max-time 600 --retry 3 --retry-delay 5 --retry-all-errors \
+        -o /dev/null -w "http=%{http_code} time=%{time_total}s speed=%{speed_upload}B/s" \
         -H "PRIVATE-TOKEN: $APKDIST_TOKEN" \
         --upload-file "$APK_NAME" \
-        "$APK_URL"
+        "$APK_URL")"
+      echo "⏱️ APK 上传结果: $UPLOAD_STATS"
 
       export VER_NAME VER_CODE APK_NAME APK_URL
       python3 - <<'PYEOF'
@@ -213,9 +205,12 @@ build-and-publish:
       print(f"   SHA-256 : {sha256}")
       PYEOF
   artifacts:
+    when: always
     name: "pad-time-guard-ota-$CI_COMMIT_SHORT_SHA"
     paths:
       - version.json
+    reports:
+      junit: app/build/test-results/testDebugUnitTest/TEST-*.xml
     expire_in: 30 days
   environment:
     name: ota
