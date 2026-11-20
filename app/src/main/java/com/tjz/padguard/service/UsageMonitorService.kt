@@ -151,41 +151,68 @@ class UsageMonitorService : Service() {
 
         val fgPkg = resolveCurrentForegroundPackage(nowMs)
         val rules = store.getAllRules()
+        val categoryMap = store.getCategoryMap()
         val states = store.getAllStates().toMutableMap()
         var stateMutated = false
         var needPolicyResync = (nowEpochSec - lastPolicySyncEpochSec) >= 5L
+        val tickedStateKeys = mutableSetOf<String>()
 
-        for ((pkg, rule) in rules) {
-            if (pkg == packageName) continue
-            val prevState = states[pkg] ?: com.tjz.padguard.policy.AppRuntimeState(pkg, today.toString())
-            val isFg = (pkg == fgPkg)
-            val eval = SessionStateMachine.evaluateAndStep(
-                rule = rule,
-                rawState = prevState,
+        // 1. 先处理当前前台受控应用（确保共享分类计时键先以 isFg=true 步进，不被同分类其它后台应用覆盖）
+        val fgRule = fgPkg?.let { rules[it] }
+        if (fgPkg != null && fgPkg != packageName && fgRule != null) {
+            val (stateKey, eval) = store.evaluateApp(
+                rule = fgRule,
+                category = categoryMap[fgRule.categoryId],
+                states = states,
                 nowEpochSec = nowEpochSec,
                 today = today,
                 minuteOfDay = minuteOfDay,
-                isForegroundTick = isFg,
-                deltaSec = if (isFg) 1 else 0,
-                warningLeadSec = store.warningLeadSec
+                isForegroundTick = true,
+                deltaSec = 1
             )
-
+            tickedStateKeys.add(stateKey)
+            val prevState = states[stateKey]
             if (eval.updatedState != prevState) {
-                states[pkg] = eval.updatedState
+                states[stateKey] = eval.updatedState
                 stateMutated = true
             }
-
-            if (prevState.cooldownUntilEpochSec > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
+            if ((prevState?.cooldownUntilEpochSec ?: 0L) > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
                 needPolicyResync = true
             }
-
-            if (isFg && eval.shouldWarnHeadsUp && eval.effectiveRemainingSec != null) {
-                issueHeadsUpWarning(rule.appLabel, eval.effectiveRemainingSec)
+            // 不限时网课零遮拦：isUnlimitedAndFree 时绝不弹提醒、绝不拦截
+            if (!eval.isUnlimitedAndFree && eval.shouldWarnHeadsUp && eval.effectiveRemainingSec != null) {
+                issueHeadsUpWarning(fgRule.appLabel, eval.effectiveRemainingSec)
             }
-
-            if (isFg && (!eval.isAllowedNow || eval.justTriggeredFuse)) {
+            if (!eval.isAllowedNow || eval.justTriggeredFuse) {
                 needPolicyResync = true
-                enforceImmediateBlock(pkg, rule.appLabel, eval.blockReason)
+                enforceImmediateBlock(fgPkg, fgRule.appLabel, eval.blockReason)
+            }
+        }
+
+        // 2. 处理非前台应用（更新合并窗口空闲重置与冷却到期解封）
+        for ((pkg, rule) in rules) {
+            if (pkg == packageName || pkg == fgPkg) continue
+            val stateKey = store.stateKeyFor(rule, categoryMap[rule.categoryId])
+            if (stateKey in tickedStateKeys) continue
+            tickedStateKeys.add(stateKey)
+
+            val prevState = states[stateKey]
+            val (_, eval) = store.evaluateApp(
+                rule = rule,
+                category = categoryMap[rule.categoryId],
+                states = states,
+                nowEpochSec = nowEpochSec,
+                today = today,
+                minuteOfDay = minuteOfDay,
+                isForegroundTick = false,
+                deltaSec = 0
+            )
+            if (eval.updatedState != prevState) {
+                states[stateKey] = eval.updatedState
+                stateMutated = true
+            }
+            if ((prevState?.cooldownUntilEpochSec ?: 0L) > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
+                needPolicyResync = true
             }
         }
 
@@ -287,6 +314,8 @@ class UsageMonitorService : Service() {
         KioskController.syncEnforcementPolicies(this)
 
         val reasonText = when (reason) {
+            is BlockReason.SleepTime ->
+                "当前为睡眠休息时间（${reason.windowDesc}），早点休息吧；如需紧急使用可输入 1 个家长 6 位口令临时放行"
             is BlockReason.InCooldown ->
                 "单次使用时间已满，需休息 ${TimeFormatters.formatRemainShort(reason.remainingCooldownSec)}"
             is BlockReason.DailyQuotaExhausted ->
@@ -310,6 +339,11 @@ class UsageMonitorService : Service() {
         return pkg == "android" ||
             pkg == "com.android.systemui" ||
             pkg == "com.android.permissioncontroller" ||
+            pkg == "com.google.android.permissioncontroller" ||
+            pkg == "com.android.documentsui" ||
+            pkg == "com.google.android.documentsui" ||
+            pkg == "com.android.providers.media.module" ||
+            pkg == "com.android.printspooler" ||
             pkg == "com.miui.securitycenter" ||
             pkg.contains("inputmethod")
     }

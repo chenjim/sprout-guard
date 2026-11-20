@@ -31,13 +31,15 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tjz.padguard.R
 import com.tjz.padguard.engine.BlockReason
-import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.AppRuntimeState
 import com.tjz.padguard.policy.CategoryConfig
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.policy.ScheduleRule
+import com.tjz.padguard.policy.TotpVerifyOutcome
+import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.service.UsageMonitorService
 import com.tjz.padguard.util.TimeFormatters
 import java.time.LocalDate
@@ -90,6 +92,10 @@ class KidsLauncherActivity : AppCompatActivity() {
         rvKidApps.layoutManager = GridLayoutManager(this, 5)
         adapter = KidAppGridAdapter { item -> onAppCardClicked(item) }
         rvKidApps.adapter = adapter
+
+        findViewById<Button>(R.id.btnParentToken).setOnClickListener {
+            showTotpUnlockDialog(targetRule = null)
+        }
 
         findViewById<Button>(R.id.btnParentAdmin).setOnClickListener {
             verifyPinThen {
@@ -216,16 +222,39 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun refreshCards() {
-        val hasUsagePerm = KioskController.hasUsageStatsPermission(this)
-        tvPermissionBanner.visibility = if (hasUsagePerm) View.GONE else View.VISIBLE
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        val today = LocalDate.now()
+        val nowTime = LocalTime.now()
+        val minuteOfDay = nowTime.hour * 60 + nowTime.minute
 
+        val hasUsagePerm = KioskController.hasUsageStatsPermission(this)
+        val sleepCfg = store.getSleepSchedule()
+        val inSleep = sleepCfg.isInSleepWindow(minuteOfDay) && store.sleepBypassUntilEpochSec <= nowEpoch
+
+        if (!hasUsagePerm) {
+            tvPermissionBanner.visibility = View.VISIBLE
+            tvPermissionBanner.text = "提示：尚未开启「使用情况访问权限」，点击右上角「家长管理」完成初始化设置。"
+        } else if (inSleep && !store.isPermanentUnlocked) {
+            tvPermissionBanner.visibility = View.VISIBLE
+            tvPermissionBanner.text = "睡眠休息时段生效中（${sleepCfg.formatDisplay()}）：点右上角「家长口令」或点任意应用输 1 个 6 位码即可临时放行。"
+        } else {
+            tvPermissionBanner.visibility = View.GONE
+        }
+
+        val scenarioDesc = store.describeActiveScenario(today)
+        val rewardOv = store.getTodayRewardQuotaOverrideSec(today)
+        val ovSuffix = when {
+            rewardOv == null -> ""
+            rewardOv == 0 -> " · 今日娱乐总时不限"
+            else -> " · 今日娱乐总限${rewardOv / 60}分"
+        }
         val modeLabel = when {
             store.isPermanentUnlocked ->
                 "管控已永久解开（点右上角可随时重新开启）"
             KioskController.isDeviceOwner(this) ->
-                "硬件级锁定已激活 (Device Owner)"
+                "硬件级锁定 · $scenarioDesc$ovSuffix"
             else ->
-                "标准守护模式（连电脑执行一行 ADB 可升至硬件级防退）"
+                "标准守护 · $scenarioDesc$ovSuffix"
         }
         tvHeaderSubtitle.text = modeLabel
         btnQuickReturnDesktop.text = if (store.isPermanentUnlocked) {
@@ -234,14 +263,10 @@ class KidsLauncherActivity : AppCompatActivity() {
             "回原桌面"
         }
 
-        val nowEpoch = System.currentTimeMillis() / 1000L
-        val today = LocalDate.now()
-        val nowTime = LocalTime.now()
-        val minuteOfDay = nowTime.hour * 60 + nowTime.minute
-
         val categoryList = store.getCategories()
         val categoryMap = categoryList.associateBy { it.id }
         val fallbackCategory = categoryList.first()
+        val activeScenario = store.resolveEffectiveScenarioId(today)
 
         val pm = packageManager
         val states = store.getAllStates()
@@ -252,20 +277,22 @@ class KidsLauncherActivity : AppCompatActivity() {
                 val launchIntent = pm.getLaunchIntentForPackage(rule.packageName) ?: return@mapNotNull null
                 val appInfo = runCatching { pm.getApplicationInfo(rule.packageName, 0) }.getOrNull()
                     ?: return@mapNotNull null
-                val rawState = states[rule.packageName] ?: AppRuntimeState(rule.packageName, today.toString())
-                val eval = SessionStateMachine.evaluateAndStep(
+                val cat = categoryMap[rule.categoryId] ?: fallbackCategory
+                val effSchedule = rule.resolveEffectiveRule(cat, activeScenario, today, rewardOv)
+                val (_, eval) = store.evaluateApp(
                     rule = rule,
-                    rawState = rawState,
+                    category = cat,
+                    states = states,
                     nowEpochSec = nowEpoch,
                     today = today,
                     minuteOfDay = minuteOfDay,
                     isForegroundTick = false,
                     deltaSec = 0
                 )
-                val cat = categoryMap[rule.categoryId] ?: fallbackCategory
                 KidCardUiModel(
                     rule = rule,
                     category = cat,
+                    effectiveSchedule = effSchedule,
                     state = eval.updatedState,
                     isAllowedNow = eval.isAllowedNow,
                     blockReason = eval.blockReason,
@@ -284,7 +311,7 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun onAppCardClicked(item: KidCardUiModel) {
-        if (!item.isAllowedNow) {
+        if (!item.isAllowedNow && !store.isPermanentUnlocked) {
             showTotpUnlockDialog(item.rule)
             return
         }
@@ -292,8 +319,9 @@ class KidsLauncherActivity : AppCompatActivity() {
         KioskController.syncEnforcementPolicies(this)
 
         runCatching {
-            item.launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (KioskController.isDeviceOwner(this)) {
+            // 使用 REORDER_TO_FRONT 保证网课/学习软件从桌面点回时秒回原界面不掉线
+            item.launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            if (KioskController.isDeviceOwner(this) && store.isKioskLockedMode) {
                 val opts = ActivityOptions.makeBasic()
                 opts.setLockTaskEnabled(true)
                 startActivity(item.launchIntent, opts.toBundle())
@@ -305,9 +333,9 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
     }
 
-    private fun showTotpUnlockDialog(rule: AppRule) {
+    private fun showTotpUnlockDialog(targetRule: AppRule?) {
         val input = EditText(this).apply {
-            hint = "请输入家长发放的 6 位加时数字码"
+            hint = "输入家长 6 位离线口令"
             inputType = InputType.TYPE_CLASS_NUMBER
             textSize = 18f
         }
@@ -317,28 +345,77 @@ class KidsLauncherActivity : AppCompatActivity() {
             addView(input)
         }
 
+        val title = if (targetRule != null) {
+            "「${targetRule.appLabel}」当前受限锁定中"
+        } else {
+            "输入家长 6 位离线口令"
+        }
+        val msg = if (targetRule != null) {
+            "只需 1 个 6 位口令即可解锁：支持单次加时（同时绕过睡眠与冷却）、临时关睡眠或调整今日娱乐时长。"
+        } else {
+            "支持单次临时访问（+10/15/20/30分）、临时关闭本次睡眠限制、切换节假日/旅游情景或调整今日娱乐总时长。"
+        }
+
         AlertDialog.Builder(this)
-            .setTitle("「${rule.appLabel}」当前休息锁定中")
-            .setMessage("请让眼睛休息一会儿；若有特殊任务需要延时，可输入家长生成的 6 位动态加时口令：")
+            .setTitle(title)
+            .setMessage(msg)
             .setView(container)
-            .setPositiveButton("验证加时") { _, _ ->
+            .setPositiveButton("验证执行") { _, _ ->
                 val code = input.text?.toString()?.trim().orEmpty()
                 val nowEpoch = System.currentTimeMillis() / 1000L
-                val grantedMin = store.verifyAndConsumeTotp(code, nowEpoch)
-                if (grantedMin != null) {
-                    store.grantTemporaryBonus(rule.packageName, grantedMin, nowEpoch, LocalDate.now())
-                    KioskController.syncEnforcementPolicies(this)
-                    refreshCards()
-                    Toast.makeText(
-                        this,
-                        "验证成功！已为「${rule.appLabel}」临时增加 $grantedMin 分钟",
-                        Toast.LENGTH_LONG
-                    ).show()
-                } else {
-                    Toast.makeText(this, "加时口令无效或已使用过", Toast.LENGTH_SHORT).show()
+                val today = LocalDate.now()
+                val nowTime = LocalTime.now()
+                when (val outcome = store.verifyAndConsumeTotpAction(code, nowEpoch)) {
+                    is TotpVerifyOutcome.LockedOut -> {
+                        Toast.makeText(this, "连续输错次数过多，请 ${outcome.remainingSec} 秒后再试", Toast.LENGTH_LONG).show()
+                    }
+                    is TotpVerifyOutcome.Invalid -> {
+                        Toast.makeText(this, "口令无效或已使用过", Toast.LENGTH_SHORT).show()
+                    }
+                    is TotpVerifyOutcome.Success -> {
+                        val action = outcome.action
+                        if (action is TotpAction.AppBonus) {
+                            if (targetRule != null) {
+                                store.grantTemporaryBonus(targetRule.packageName, action.minutes, nowEpoch, today)
+                                KioskController.syncEnforcementPolicies(this)
+                                refreshCards()
+                                Toast.makeText(
+                                    this,
+                                    "验证成功！已为「${targetRule.appLabel}」临时放行 ${action.minutes} 分钟",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                showPickAppForBonusDialog(action.minutes, nowEpoch, today)
+                            }
+                        } else {
+                            val resultText = store.applyGlobalTotpAction(action, nowEpoch, today, nowTime)
+                            KioskController.syncEnforcementPolicies(this)
+                            refreshCards()
+                            Toast.makeText(this, resultText, Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             }
-            .setNegativeButton("继续休息", null)
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showPickAppForBonusDialog(minutes: Int, nowEpoch: Long, today: LocalDate) {
+        val managed = store.getAllRules().values.filter { it.allowedInLauncher && it.packageName != packageName }
+        if (managed.isEmpty()) {
+            Toast.makeText(this, "尚未配置任何受控应用", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = managed.map { it.appLabel }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择要临时放行 $minutes 分钟的应用")
+            .setItems(labels) { _, which ->
+                val chosen = managed[which]
+                store.grantTemporaryBonus(chosen.packageName, minutes, nowEpoch, today)
+                KioskController.syncEnforcementPolicies(this)
+                refreshCards()
+                Toast.makeText(this, "已为「${chosen.appLabel}」临时放行 $minutes 分钟", Toast.LENGTH_LONG).show()
+            }
             .show()
     }
 
@@ -376,7 +453,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun verifyPinThen(onSuccess: () -> Unit) {
+    private fun verifyPinThen(onVerified: () -> Unit) {
         if (!store.isPinConfigured()) {
             promptInitialPinSetup()
             return
@@ -397,7 +474,7 @@ class KidsLauncherActivity : AppCompatActivity() {
             .setPositiveButton("确认") { _, _ ->
                 val pin = input.text?.toString().orEmpty()
                 if (store.verifyPin(pin)) {
-                    onSuccess()
+                    onVerified()
                 } else {
                     Toast.makeText(this, "家长密码错误", Toast.LENGTH_SHORT).show()
                 }
@@ -409,6 +486,7 @@ class KidsLauncherActivity : AppCompatActivity() {
     private data class KidCardUiModel(
         val rule: AppRule,
         val category: CategoryConfig,
+        val effectiveSchedule: ScheduleRule,
         val state: AppRuntimeState,
         val isAllowedNow: Boolean,
         val blockReason: BlockReason?,
@@ -442,16 +520,18 @@ class KidsLauncherActivity : AppCompatActivity() {
             val item = data[position]
             holder.tvAppName.text = item.rule.appLabel
             holder.ivAppIcon.setImageDrawable(item.icon)
-            holder.ivAppIcon.colorFilter = if (item.isAllowedNow) null else grayFilter
-            holder.cardRoot.alpha = if (item.isAllowedNow) 1.0f else 0.72f
+
+            val effectivelyOpen = item.isAllowedNow || store.isPermanentUnlocked
+            holder.ivAppIcon.colorFilter = if (effectivelyOpen) null else grayFilter
+            holder.cardRoot.alpha = if (effectivelyOpen) 1.0f else 0.72f
 
             val palette = item.category.palette
-            val bgColor = if (item.isAllowedNow) {
+            val badgeBgColor = if (effectivelyOpen) {
                 Color.parseColor(palette.bgHex)
             } else {
                 ContextCompat.getColor(this@KidsLauncherActivity, R.color.tag_locked_bg)
             }
-            val txtColor = if (item.isAllowedNow) {
+            val badgeTextColor = if (effectivelyOpen) {
                 Color.parseColor(palette.textHex)
             } else {
                 ContextCompat.getColor(this@KidsLauncherActivity, R.color.tag_locked_text)
@@ -459,23 +539,25 @@ class KidsLauncherActivity : AppCompatActivity() {
 
             holder.tvCategoryBadge.background = GradientDrawable().apply {
                 cornerRadius = 999f
-                setColor(bgColor)
+                setColor(badgeBgColor)
             }
-            holder.tvCategoryBadge.setTextColor(txtColor)
-            holder.tvCategoryBadge.text = if (item.isAllowedNow) {
-                item.category.name
-            } else {
-                "锁定休息中"
+            holder.tvCategoryBadge.setTextColor(badgeTextColor)
+            holder.tvCategoryBadge.text = when {
+                effectivelyOpen -> item.category.name
+                item.blockReason is BlockReason.SleepTime -> "睡眠休息中"
+                else -> "锁定休息中"
             }
 
-            holder.tvPrimaryStatus.text = if (item.isAllowedNow) {
+            holder.tvPrimaryStatus.text = if (effectivelyOpen) {
                 if (item.effectiveRemainingSec != null) {
                     "本次可用 ${TimeFormatters.formatRemainShort(item.effectiveRemainingSec)}"
                 } else {
-                    "不限时长 · 自由专注"
+                    "不限时 · 零遮拦专注"
                 }
             } else {
                 when (val r = item.blockReason) {
+                    is BlockReason.SleepTime ->
+                        "睡眠时段 ${r.windowDesc}"
                     is BlockReason.InCooldown ->
                         "冷却剩余 ${TimeFormatters.formatRemainShort(r.remainingCooldownSec)}"
                     is BlockReason.DailyQuotaExhausted ->
@@ -486,11 +568,12 @@ class KidsLauncherActivity : AppCompatActivity() {
                 }
             }
 
-            val dailyQuota = item.rule.dailyQuotaFor(LocalDate.now())
+            val dailyQuota = item.effectiveSchedule.dailyQuotaSec
+            val shareTag = if (item.category.sharedTimingEnabled) "类计 " else ""
             holder.tvSecondaryQuota.text = if (dailyQuota > 0) {
-                "今日已用 ${item.state.todayUsedSec / 60}/${dailyQuota / 60} 分钟"
+                "${shareTag}今日 ${item.state.todayUsedSec / 60}/${dailyQuota / 60} 分钟"
             } else {
-                "今日已专注 ${item.state.todayUsedSec / 60} 分钟"
+                "${shareTag}今日已用 ${item.state.todayUsedSec / 60} 分钟"
             }
 
             holder.cardRoot.setOnClickListener { onClick(item) }

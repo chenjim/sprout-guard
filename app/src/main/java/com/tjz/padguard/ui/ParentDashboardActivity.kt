@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -27,15 +28,23 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tjz.padguard.R
 import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.policy.AppPolicyInheritance
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.CategoryConfig
 import com.tjz.padguard.policy.CategoryPalette
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.policy.ScheduleRule
+import com.tjz.padguard.policy.SleepScheduleConfig
+import com.tjz.padguard.policy.SpecialScenario
+import com.tjz.padguard.policy.TimePreset
+import com.tjz.padguard.policy.TimeWindow
+import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.security.TotpExtensionVerifier
 import com.tjz.padguard.updater.SilentApkUpdater
 import com.tjz.padguard.util.TimeFormatters
 import java.time.LocalDate
+import java.time.LocalTime
 
 class ParentDashboardActivity : AppCompatActivity() {
 
@@ -94,6 +103,10 @@ class ParentDashboardActivity : AppCompatActivity() {
             finish()
         }
 
+        findViewById<Button>(R.id.btnScenarioAndSleep).setOnClickListener {
+            showScenarioAndSleepHubDialog()
+        }
+
         findViewById<Button>(R.id.btnManageCategories).setOnClickListener {
             showCategoryManagerDialog()
         }
@@ -132,8 +145,9 @@ class ParentDashboardActivity : AppCompatActivity() {
     private fun refreshDiagnosticBar() {
         val isDo = KioskController.isDeviceOwner(this)
         val hasUsage = KioskController.hasUsageStatsPermission(this)
-        val isHome = KioskController.isDefaultHomeApp(this)
         val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
+        val today = LocalDate.now()
+        val nowEpoch = System.currentTimeMillis() / 1000L
 
         val guardStatusLabel = when (store.guardMode) {
             GuardMode.LOCKED -> "已锁定"
@@ -141,13 +155,19 @@ class ParentDashboardActivity : AppCompatActivity() {
             GuardMode.TEMP_DESKTOP_UNLOCKED -> "临时解锁"
             GuardMode.PERMANENT_UNLOCKED -> "永久解开"
         }
+        val sleepCfg = store.getSleepSchedule()
+        val sleepDesc = when {
+            !sleepCfg.enabled -> "未开启"
+            store.sleepBypassUntilEpochSec > nowEpoch -> "${sleepCfg.formatDisplay()}(本次已临时跳过)"
+            else -> sleepCfg.formatDisplay()
+        }
 
         tvSystemStatusSummary.text = buildString {
-            append("版本: v").append(verName).append(" (").append(verCode).append(")")
-            append("   |   管控: ").append(guardStatusLabel)
-            append("   |   Device Owner: ").append(if (isDo) "已激活" else "未激活")
-            append("   |   使用统计: ").append(if (hasUsage) "已开启" else "未开启")
-            append("   |   默认桌面: ").append(if (isHome) "已接管" else "未接管")
+            append("v").append(verName).append("(").append(verCode).append(")")
+            append("  |  管控: ").append(guardStatusLabel)
+            append("  |  情景: ").append(store.describeActiveScenario(today))
+            append("  |  睡眠: ").append(sleepDesc)
+            append("  |  DO: ").append(if (isDo) "已激活" else "未激活")
         }
 
         isUpdatingSwitch = true
@@ -189,14 +209,301 @@ class ParentDashboardActivity : AppCompatActivity() {
             .show()
     }
 
-    // ---- 动态分类管理器（支持自定义增、删、改名、选色） ----
+    // ---- 情景模式、睡眠作息与常用时间档位中心 ----
+
+    private fun showScenarioAndSleepHubDialog() {
+        val today = LocalDate.now()
+        val sleepCfg = store.getSleepSchedule()
+        val rewardOv = store.getTodayRewardQuotaOverrideSec(today)
+        val items = mutableListOf(
+            "切换当前情景（当前：${store.describeActiveScenario(today)}）",
+            "管理特殊情景档位（节假日居家 / 出行旅游 / 自定义）",
+            "睡眠时间设置（${if (sleepCfg.enabled) sleepCfg.formatDisplay() else "未开启"}）",
+            "管理常用时间档位预设（10/20、15/25、20/30 等）"
+        )
+        if (rewardOv != null) {
+            val ovDesc = if (rewardOv == 0) "不限" else "${rewardOv / 60} 分钟"
+            items.add("清除今日远程娱乐总限覆盖（当前：$ovDesc）")
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("情景模式 · 睡眠时间 · 预设档位")
+            .setItems(items.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> showSwitchActiveScenarioDialog()
+                    1 -> showManageSpecialScenariosDialog()
+                    2 -> showSleepScheduleDialog()
+                    3 -> showManageTimePresetsDialog()
+                    4 -> {
+                        store.clearTodayRewardQuotaOverride()
+                        KioskController.syncEnforcementPolicies(this)
+                        refreshDiagnosticBar()
+                        loadInstalledApps()
+                        Toast.makeText(this, "已恢复当前情景的默认娱乐总时长", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun showSwitchActiveScenarioDialog() {
+        val specials = store.getSpecialScenarios()
+        val ids = mutableListOf(SpecialScenario.ACTIVE_AUTO)
+        val labels = mutableListOf("日常自动（周一~周五走工作日，周六日走周末）")
+        specials.forEach { sp ->
+            ids.add(sp.id)
+            labels.add("特殊情景：${sp.name}")
+        }
+        val currentId = store.resolveEffectiveScenarioId(LocalDate.now())
+        val checkedIdx = ids.indexOf(currentId).coerceAtLeast(0)
+
+        AlertDialog.Builder(this)
+            .setTitle("一键切换当前生效情景（原计划自动保留）")
+            .setSingleChoiceItems(labels.toTypedArray(), checkedIdx) { dialog, which ->
+                store.activeScenarioId = ids[which]
+                store.clearTodayRewardQuotaOverride()
+                KioskController.syncEnforcementPolicies(this)
+                refreshDiagnosticBar()
+                loadInstalledApps()
+                Toast.makeText(this, "已切换为：${labels[which]}", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showManageSpecialScenariosDialog() {
+        val list = store.getSpecialScenarios()
+        val labels = list.map { it.name }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("管理特殊情景（点击可改名或删除）")
+            .setItems(labels) { _, which ->
+                showEditSpecialScenarioDialog(list[which])
+            }
+            .setPositiveButton("新增特殊情景") { _, _ ->
+                showEditSpecialScenarioDialog(null)
+            }
+            .setNegativeButton("完成", null)
+            .show()
+    }
+
+    private fun showEditSpecialScenarioDialog(existing: SpecialScenario?) {
+        val etName = EditText(this).apply {
+            hint = "例如：寒暑假 / 生病休养 / 考试周"
+            setText(existing?.name.orEmpty())
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(52, 24, 52, 12)
+            addView(etName)
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "新增特殊情景" else "编辑特殊情景")
+            .setView(box)
+            .setPositiveButton("保存") { _, _ ->
+                val name = etName.text?.toString()?.trim().orEmpty()
+                if (name.isBlank()) {
+                    Toast.makeText(this, "名称不能为空", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val target = existing?.copy(name = name)
+                    ?: SpecialScenario(id = "SPECIAL_${System.currentTimeMillis()}", name = name)
+                store.upsertSpecialScenario(target)
+                Toast.makeText(this, "已保存特殊情景「$name」（可在「管理分类」中为其配时长）", Toast.LENGTH_LONG).show()
+                refreshDiagnosticBar()
+            }
+            .setNegativeButton("取消", null)
+
+        if (existing != null &&
+            existing.id != SpecialScenario.ID_HOLIDAY &&
+            existing.id != SpecialScenario.ID_TRAVEL
+        ) {
+            builder.setNeutralButton("删除") { _, _ ->
+                if (store.deleteSpecialScenario(existing.id)) {
+                    Toast.makeText(this, "已删除「${existing.name}」", Toast.LENGTH_SHORT).show()
+                    refreshDiagnosticBar()
+                }
+            }
+        }
+        builder.show()
+    }
+
+    private fun showSleepScheduleDialog() {
+        val ctx = this
+        val current = store.getSleepSchedule()
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        val isBypassedNow = store.sleepBypassUntilEpochSec > nowEpoch
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(52, 24, 52, 12)
+        }
+
+        val cbEnabled = CheckBox(ctx).apply {
+            text = "开启全平板睡眠时间保护（睡眠时段内不可使用）"
+            isChecked = current.enabled
+            textSize = 15f
+        }
+        root.addView(cbEnabled)
+
+        root.addView(TextView(ctx).apply {
+            text = "睡眠起止时段（支持跨午夜，如 23:00-09:00）："
+            textSize = 13f
+            setPadding(0, 14, 0, 4)
+        })
+        val etWindow = EditText(ctx).apply {
+            hint = "23:00-09:00"
+            setText(current.formatDisplay())
+        }
+        root.addView(etWindow)
+
+        val cbApplyUnlimited = CheckBox(ctx).apply {
+            text = "睡眠时段同样限制「不限时/网课」软件（建议勾选）"
+            isChecked = current.applyToUnlimitedApps
+            setPadding(0, 10, 0, 10)
+        }
+        root.addView(cbApplyUnlimited)
+
+        val btnToggleBypass = Button(ctx).apply {
+            text = if (isBypassedNow) "恢复本次睡眠限制" else "临时关闭本次睡眠限制（天亮后自动恢复）"
+            setOnClickListener {
+                if (store.sleepBypassUntilEpochSec > System.currentTimeMillis() / 1000L) {
+                    store.sleepBypassUntilEpochSec = 0L
+                    KioskController.syncEnforcementPolicies(ctx)
+                    refreshDiagnosticBar()
+                    Toast.makeText(ctx, "已恢复本次睡眠限制", Toast.LENGTH_SHORT).show()
+                } else {
+                    val parsed = TimeWindow.parseSingle(etWindow.text.toString())
+                    val tmpCfg = SleepScheduleConfig(
+                        enabled = true,
+                        startMinuteOfDay = parsed?.startMinuteOfDay ?: current.startMinuteOfDay,
+                        endMinuteOfDay = parsed?.endMinuteOfDay ?: current.endMinuteOfDay,
+                        applyToUnlimitedApps = cbApplyUnlimited.isChecked
+                    )
+                    val endEpoch = tmpCfg.computeCurrentWindowEndEpochSec(LocalDate.now(), LocalTime.now())
+                    store.sleepBypassUntilEpochSec = maxOf(endEpoch, System.currentTimeMillis() / 1000L + 3600L)
+                    KioskController.syncEnforcementPolicies(ctx)
+                    refreshDiagnosticBar()
+                    Toast.makeText(ctx, "已临时关闭本次睡眠限制（本次睡眠结束后自动恢复）", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        root.addView(btnToggleBypass)
+
+        AlertDialog.Builder(ctx)
+            .setTitle("睡眠时间设置")
+            .setMessage("说明：睡眠期间家长发 1 个 6 位单次加时码即可同时绕过睡眠与冷却，或发 1 个「临时关睡眠」口令跳过今晚。")
+            .setView(ScrollView(ctx).apply { addView(root) })
+            .setPositiveButton("保存") { _, _ ->
+                val parsed = TimeWindow.parseSingle(etWindow.text.toString())
+                if (cbEnabled.isChecked && parsed == null) {
+                    Toast.makeText(ctx, "时间格式不正确，请按 23:00-09:00 格式填写", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                val updated = SleepScheduleConfig(
+                    enabled = cbEnabled.isChecked,
+                    startMinuteOfDay = parsed?.startMinuteOfDay ?: current.startMinuteOfDay,
+                    endMinuteOfDay = parsed?.endMinuteOfDay ?: current.endMinuteOfDay,
+                    applyToUnlimitedApps = cbApplyUnlimited.isChecked
+                )
+                store.saveSleepSchedule(updated)
+                KioskController.syncEnforcementPolicies(ctx)
+                refreshDiagnosticBar()
+                loadInstalledApps()
+                Toast.makeText(ctx, "睡眠时间设置已保存", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showManageTimePresetsDialog() {
+        val presets = store.getTimePresets()
+        val labels = presets.map { p ->
+            if (p.isUnlimited) "${p.name}（不限时）"
+            else "${p.name}（单次 ${p.singleSessionLimitSec / 60}分 / 休 ${p.cooldownSec / 60}分）"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("常用单次/休息档位预设（点击编辑或删除）")
+            .setItems(labels) { _, which ->
+                showEditTimePresetDialog(presets[which])
+            }
+            .setPositiveButton("新增档位") { _, _ ->
+                showEditTimePresetDialog(null)
+            }
+            .setNegativeButton("完成", null)
+            .show()
+    }
+
+    private fun showEditTimePresetDialog(existing: TimePreset?, initialSingleMin: Int? = null, initialCooldownMin: Int? = null) {
+        val ctx = this
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(52, 24, 52, 12)
+        }
+        val etName = EditText(ctx).apply {
+            hint = "档位名称，如 25分/休15分"
+            setText(existing?.name.orEmpty())
+        }
+        val etSingle = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText((initialSingleMin ?: (existing?.singleSessionLimitSec?.div(60) ?: 15)).toString())
+        }
+        val etCooldown = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText((initialCooldownMin ?: (existing?.cooldownSec?.div(60) ?: 25)).toString())
+        }
+        root.addView(TextView(ctx).apply { text = "档位名称："; textSize = 13f })
+        root.addView(etName)
+        root.addView(TextView(ctx).apply { text = "单次最长可用时长（分钟，0 表示不限时）："; textSize = 13f; setPadding(0, 12, 0, 2) })
+        root.addView(etSingle)
+        root.addView(TextView(ctx).apply { text = "单次用完后强制休息时长（分钟）："; textSize = 13f; setPadding(0, 12, 0, 2) })
+        root.addView(etCooldown)
+
+        val builder = AlertDialog.Builder(ctx)
+            .setTitle(if (existing == null) "保存为常用时间档位" else "编辑时间档位")
+            .setView(root)
+            .setPositiveButton("保存档位") { _, _ ->
+                val singleMin = (etSingle.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0)
+                val cdMin = (etCooldown.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0)
+                val rawName = etName.text?.toString()?.trim().orEmpty()
+                val finalName = rawName.ifBlank {
+                    if (singleMin == 0) "不限时" else "${singleMin}分 / 休${cdMin}分"
+                }
+                val preset = TimePreset(
+                    id = existing?.id ?: "preset_${System.currentTimeMillis()}",
+                    name = finalName,
+                    singleSessionLimitSec = singleMin * 60,
+                    cooldownSec = cdMin * 60,
+                    mergeWindowSec = existing?.mergeWindowSec ?: 300
+                )
+                store.upsertTimePreset(preset)
+                Toast.makeText(ctx, "已保存档位「$finalName」", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+
+        if (existing != null && store.getTimePresets().size > 1) {
+            builder.setNeutralButton("删除档位") { _, _ ->
+                if (store.deleteTimePreset(existing.id)) {
+                    Toast.makeText(ctx, "已删除档位「${existing.name}」", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        builder.show()
+    }
+
+    // ---- 动态分类管理器（含多情景时间配置与分类共享计时开关） ----
 
     private fun showCategoryManagerDialog() {
         val categories = store.getCategories()
-        val labels = categories.map { "${it.name}（${it.palette.displayName}）" }.toTypedArray()
+        val labels = categories.map { cat ->
+            val shareTag = if (cat.sharedTimingEnabled) "共享计时" else "单App独立"
+            "${cat.name}（${cat.palette.displayName} · $shareTag）"
+        }.toTypedArray()
 
         AlertDialog.Builder(this)
-            .setTitle("管理自定义分类（点击可编辑或删除）")
+            .setTitle("管理分类与情景规则（点击配置）")
             .setItems(labels) { _, which ->
                 showCategoryEditDialog(categories[which])
             }
@@ -214,19 +521,34 @@ class ParentDashboardActivity : AppCompatActivity() {
             setPadding(52, 24, 52, 12)
         }
         val etName = EditText(ctx).apply {
-            hint = "输入分类名称，如 语文英语 / 绘本阅读 / 周末动画"
+            hint = "输入分类名称，如 学习网课 / 限时娱乐 / 休闲游戏"
             setText(existing?.name.orEmpty())
         }
-        root.addView(TextView(ctx).apply {
-            text = "分类名称："
-            textSize = 13f
-        })
+        root.addView(TextView(ctx).apply { text = "分类名称："; textSize = 13f })
         root.addView(etName)
+
+        val cbShared = CheckBox(ctx).apply {
+            text = "分类内所有应用共享计时与联动休息（娱乐/游戏建议开启，防换软件继续刷）"
+            isChecked = existing?.sharedTimingEnabled ?: true
+            setPadding(0, 12, 0, 8)
+        }
+        root.addView(cbShared)
+
+        if (existing != null) {
+            val btnEditSchedules = Button(ctx).apply {
+                text = "配置本分类各情景时长（工作日 / 周末 / 特殊）"
+                setOnClickListener {
+                    val latest = store.getCategoryMap()[existing.id] ?: existing
+                    showCategoryScenarioPickerDialog(latest)
+                }
+            }
+            root.addView(btnEditSchedules)
+        }
 
         root.addView(TextView(ctx).apply {
             text = "标签配色："
             textSize = 13f
-            setPadding(0, 16, 0, 6)
+            setPadding(0, 14, 0, 6)
         })
         val rgColor = RadioGroup(ctx).apply { orientation = RadioGroup.VERTICAL }
         val paletteRadioMap = linkedMapOf<Int, CategoryPalette>()
@@ -252,13 +574,21 @@ class ParentDashboardActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
                 val chosenPalette = paletteRadioMap[rgColor.checkedRadioButtonId] ?: CategoryPalette.BLUE
-                val target = existing?.copy(name = name, colorKey = chosenPalette.key)
-                    ?: CategoryConfig(
-                        id = "cat_${System.currentTimeMillis()}",
-                        name = name,
-                        colorKey = chosenPalette.key
-                    )
+                val latest = existing?.let { store.getCategoryMap()[it.id] ?: it }
+                val newId = latest?.id ?: "cat_${System.currentTimeMillis()}"
+                val target = latest?.copy(
+                    name = name,
+                    colorKey = chosenPalette.key,
+                    sharedTimingEnabled = cbShared.isChecked
+                ) ?: CategoryConfig(
+                    id = newId,
+                    name = name,
+                    colorKey = chosenPalette.key,
+                    sharedTimingEnabled = cbShared.isChecked,
+                    scenarioRules = CategoryConfig.defaultScenarioRulesFor(newId)
+                )
                 store.upsertCategory(target)
+                KioskController.syncEnforcementPolicies(ctx)
                 loadInstalledApps()
                 Toast.makeText(ctx, "已保存分类「$name」", Toast.LENGTH_SHORT).show()
             }
@@ -267,12 +597,136 @@ class ParentDashboardActivity : AppCompatActivity() {
         if (existing != null && store.getCategories().size > 1) {
             builder.setNeutralButton("删除分类") { _, _ ->
                 if (store.deleteCategory(existing.id)) {
+                    KioskController.syncEnforcementPolicies(ctx)
                     loadInstalledApps()
                     Toast.makeText(ctx, "已删除「${existing.name}」，其下应用已自动移至首个分类", Toast.LENGTH_LONG).show()
                 }
             }
         }
         builder.show()
+    }
+
+    private fun showCategoryScenarioPickerDialog(category: CategoryConfig) {
+        val specials = store.getSpecialScenarios()
+        val keys = mutableListOf(SpecialScenario.KEY_WEEKDAY, SpecialScenario.KEY_WEEKEND)
+        val titles = mutableListOf("工作日（周一至周五）", "周末（周六、周日）")
+        specials.forEach { sp ->
+            keys.add(sp.id)
+            titles.add("特殊情景：${sp.name}")
+        }
+
+        val labels = keys.mapIndexed { idx, key ->
+            val r = category.ruleForScenario(key)
+            val summary = if (r.isCompletelyUnlimited) {
+                "不限时（零遮拦）"
+            } else {
+                val single = TimeFormatters.formatMinutesSummary(r.singleSessionLimitSec)
+                val cd = if (r.singleSessionLimitSec > 0) "/休${r.cooldownSec / 60}分" else ""
+                val daily = if (r.dailyQuotaSec > 0) " · 日限${TimeFormatters.formatMinutesSummary(r.dailyQuotaSec)}" else " · 日总量不限"
+                "单次$single$cd$daily"
+            }
+            "${titles[idx]}  →  $summary"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("「${category.name}」各情景规则（自动保存）")
+            .setItems(labels) { _, which ->
+                showCategorySingleScheduleEditor(category, keys[which], titles[which])
+            }
+            .setNegativeButton("返回", null)
+            .show()
+    }
+
+    private fun showCategorySingleScheduleEditor(
+        category: CategoryConfig,
+        scenarioKey: String,
+        scenarioTitle: String
+    ) {
+        val ctx = this
+        val cur = category.ruleForScenario(scenarioKey)
+        val presets = store.getTimePresets()
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(52, 20, 52, 12)
+        }
+
+        root.addView(TextView(ctx).apply {
+            text = "一键套用预设档位："
+            textSize = 13f
+            setPadding(0, 4, 0, 6)
+        })
+
+        val presetStrip = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(HorizontalScrollView(ctx).apply { addView(presetStrip) })
+
+        fun addField(label: String, initialMin: Int): EditText {
+            root.addView(TextView(ctx).apply { text = label; textSize = 13f; setPadding(0, 10, 0, 2) })
+            return EditText(ctx).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText(initialMin.toString())
+            }.also { root.addView(it) }
+        }
+
+        val etSingleMin = addField("单次最长可用时长（分钟，0 表示不限时）：", cur.singleSessionLimitSec / 60)
+        val etCooldownMin = addField("单次用完后强制休息时长（分钟）：", cur.cooldownSec / 60)
+        val etMergeMin = addField("防切桌面刷零合并窗口（分钟）：", cur.mergeWindowSec / 60)
+        val etDailyMin = addField("本情景每日总时长上限（分钟，0 表示当日总量不限，如 120 = 2小时）：", cur.dailyQuotaSec / 60)
+
+        root.addView(TextView(ctx).apply {
+            text = "允许开放时段（如 18:30-21:00，留空表示全天开放）："
+            textSize = 13f
+            setPadding(0, 10, 0, 2)
+        })
+        val etWindows = EditText(ctx).apply {
+            hint = "留空全天开放"
+            setText(cur.formatWindowsInput())
+        }
+        root.addView(etWindows)
+
+        presets.forEach { p ->
+            presetStrip.addView(Button(ctx).apply {
+                text = p.name
+                textSize = 12f
+                setOnClickListener {
+                    etSingleMin.setText((p.singleSessionLimitSec / 60).toString())
+                    etCooldownMin.setText((p.cooldownSec / 60).toString())
+                    etMergeMin.setText((p.mergeWindowSec / 60).toString())
+                    if (p.isUnlimited) {
+                        etDailyMin.setText("0")
+                        etWindows.setText("")
+                    }
+                }
+            })
+        }
+
+        AlertDialog.Builder(ctx)
+            .setTitle("「${category.name}」· $scenarioTitle")
+            .setView(ScrollView(ctx).apply { addView(root) })
+            .setPositiveButton("保存") { _, _ ->
+                val newRule = ScheduleRule(
+                    singleSessionLimitSec = (etSingleMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
+                    cooldownSec = (etCooldownMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
+                    mergeWindowSec = ((etMergeMin.text.toString().toIntOrNull() ?: 5).coerceAtLeast(1)) * 60,
+                    dailyQuotaSec = (etDailyMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
+                    allowedWindows = TimeWindow.parseList(etWindows.text.toString())
+                )
+                val latestCat = store.getCategoryMap()[category.id] ?: category
+                val updatedMap = latestCat.scenarioRules.toMutableMap()
+                updatedMap[scenarioKey] = newRule
+                val updatedCat = latestCat.copy(scenarioRules = updatedMap)
+                store.upsertCategory(updatedCat)
+                KioskController.syncEnforcementPolicies(ctx)
+                loadInstalledApps()
+                Toast.makeText(ctx, "已自动保存「${category.name}」的 $scenarioTitle 规则", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("存为常用档位") { _, _ ->
+                val sMin = (etSingleMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0)
+                val cMin = (etCooldownMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0)
+                showEditTimePresetDialog(null, initialSingleMin = sMin, initialCooldownMin = cMin)
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     // ---- Device Owner 零弹窗静默自动更新面板 ----
@@ -308,7 +762,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             setPadding(0, 16, 0, 4)
         })
         val etUrl = EditText(ctx).apply {
-            hint = "https://gitlab.com/你的用户名/仓库/-/releases/permalink/latest/downloads/version.json"
+            hint = "https://你的域名/pad-time-guard/version.json"
             setText(store.updateManifestUrl)
             textSize = 13f
         }
@@ -370,6 +824,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         }.start()
     }
 
+    // ---- 应用列表与极简应用配置弹窗 ----
+
     private fun loadInstalledApps() {
         val pm = packageManager
         val launcherQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -378,7 +834,10 @@ class ParentDashboardActivity : AppCompatActivity() {
         val states = store.getAllStates()
         val categoryMap = store.getCategoryMap()
         val fallbackCat = store.getCategories().first()
-        val todayKey = LocalDate.now().toString()
+        val today = LocalDate.now()
+        val todayKey = today.toString()
+        val activeScenario = store.resolveEffectiveScenarioId(today)
+        val rewardOv = store.getTodayRewardQuotaOverrideSec(today)
 
         val items = resolves
             .map { it.activityInfo.packageName }
@@ -391,16 +850,20 @@ class ParentDashboardActivity : AppCompatActivity() {
                     packageName = pkg,
                     appLabel = label,
                     allowedInLauncher = false,
-                    categoryId = fallbackCat.id
+                    categoryId = fallbackCat.id,
+                    policyMode = AppPolicyInheritance.FOLLOW_CATEGORY
                 )
-                val catName = categoryMap[rule.categoryId]?.name ?: fallbackCat.name
-                val usedTodayMin = states[pkg]?.takeIf { it.dateKey == todayKey }?.todayUsedSec?.div(60) ?: 0
+                val cat = categoryMap[rule.categoryId] ?: fallbackCat
+                val effSchedule = rule.resolveEffectiveRule(cat, activeScenario, today, rewardOv)
+                val stateKey = store.stateKeyFor(rule, cat)
+                val usedTodayMin = states[stateKey]?.takeIf { it.dateKey == todayKey }?.todayUsedSec?.div(60) ?: 0
                 InstalledAppItem(
                     packageName = pkg,
                     label = label,
                     icon = appInfo.loadIcon(pm),
                     rule = rule,
-                    categoryName = catName,
+                    categoryName = cat.name,
+                    effectiveSchedule = effSchedule,
                     usedTodayMinutes = usedTodayMin
                 )
             }
@@ -413,6 +876,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         var workingRule = item.rule.copy(appLabel = item.label)
         val ctx = this
         val categories = store.getCategories()
+        val presets = store.getTimePresets()
 
         val rootLayout = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -426,9 +890,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         rootLayout.addView(cbAllow)
 
-        // 动态自定义分类单选组
         rootLayout.addView(TextView(ctx).apply {
-            text = "所属桌面分类（可在顶部「管理分类」中自由增删）："
+            text = "所属分类（分类规则自动保存，在「管理分类」中统一维护）："
             textSize = 13f
             setPadding(0, 12, 0, 4)
         })
@@ -441,7 +904,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         categories.forEach { cat ->
             val rb = RadioButton(ctx).apply {
                 id = View.generateViewId()
-                text = "${cat.name}（${cat.palette.displayName}）"
+                text = "${cat.name}（${if (cat.sharedTimingEnabled) "共享计时" else "独立计时"}）"
             }
             radioIdToCategoryId[rb.id] = cat.id
             rgCategory.addView(rb)
@@ -454,70 +917,111 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         rootLayout.addView(rgCategory)
 
-        fun buildLabeledNumberField(label: String, initialMinutes: Int): EditText {
-            val tv = TextView(ctx).apply {
-                text = label
-                textSize = 13f
-                setPadding(0, 10, 0, 2)
+        rootLayout.addView(TextView(ctx).apply {
+            text = "时间规则生效方式："
+            textSize = 13f
+            setPadding(0, 10, 0, 4)
+        })
+        val rgPolicyMode = RadioGroup(ctx).apply { orientation = RadioGroup.VERTICAL }
+        val rbFollow = RadioButton(ctx).apply {
+            id = View.generateViewId()
+            text = "跟随所属分类当前情景（推荐，免填时间）"
+        }
+        val rbOverrideSession = RadioButton(ctx).apply {
+            id = View.generateViewId()
+            text = "跟随分类总限，仅单独覆盖本应用单次/休息档位（适合游戏等特例）"
+        }
+        val rbStandalone = RadioButton(ctx).apply {
+            id = View.generateViewId()
+            text = "完全独立自定义本应用规则（不随分类情景变化）"
+        }
+        rgPolicyMode.addView(rbFollow)
+        rgPolicyMode.addView(rbOverrideSession)
+        rgPolicyMode.addView(rbStandalone)
+        rgPolicyMode.check(
+            when (workingRule.policyMode) {
+                AppPolicyInheritance.FOLLOW_CATEGORY -> rbFollow.id
+                AppPolicyInheritance.OVERRIDE_SESSION_ONLY -> rbOverrideSession.id
+                AppPolicyInheritance.CUSTOM_STANDALONE -> rbStandalone.id
             }
-            val et = EditText(ctx).apply {
+        )
+        rootLayout.addView(rgPolicyMode)
+
+        // 覆盖单次/休息档位区块
+        val sessionSection = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        sessionSection.addView(TextView(ctx).apply {
+            text = "一键套用预设时间档位："
+            textSize = 13f
+            setPadding(0, 12, 0, 4)
+        })
+        val presetStrip = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        sessionSection.addView(HorizontalScrollView(ctx).apply { addView(presetStrip) })
+
+        fun buildNumberField(parent: LinearLayout, label: String, initialMinutes: Int): EditText {
+            parent.addView(TextView(ctx).apply { text = label; textSize = 13f; setPadding(0, 10, 0, 2) })
+            return EditText(ctx).apply {
                 inputType = InputType.TYPE_CLASS_NUMBER
                 setText(initialMinutes.toString())
-            }
-            rootLayout.addView(tv)
-            rootLayout.addView(et)
-            return et
+            }.also { parent.addView(it) }
         }
 
-        val etSingleMin = buildLabeledNumberField("单次最长可用时长（分钟，填 0 表示单次不限时）：", workingRule.singleSessionLimitSec / 60)
-        val etCooldownMin = buildLabeledNumberField("单次用完后强制冷却休息时长（分钟）：", workingRule.cooldownSec / 60)
-        val etMergeMin = buildLabeledNumberField("防切桌面刷零合并窗口（分钟，离开未满此时间重进继续扣减本次时长）：", workingRule.mergeWindowSec / 60)
-        val etWeekdayMin = buildLabeledNumberField("周一至周五每日总额度上限（分钟，0 表示不限）：", workingRule.weekdayDailyQuotaSec / 60)
-        val etWeekendMin = buildLabeledNumberField("周末每日总额度上限（分钟，0 表示不限）：", workingRule.weekendDailyQuotaSec / 60)
+        val etSingleMin = buildNumberField(sessionSection, "单次最长可用时长（分钟，0 表示不限时）：", workingRule.singleSessionLimitSec / 60)
+        val etCooldownMin = buildNumberField(sessionSection, "单次用完后强制冷却休息时长（分钟）：", workingRule.cooldownSec / 60)
+        val etMergeMin = buildNumberField(sessionSection, "防切桌面刷零合并窗口（分钟）：", workingRule.mergeWindowSec / 60)
+        rootLayout.addView(sessionSection)
 
-        val tvWin = TextView(ctx).apply {
-            text = "允许开放的时间段（如 18:30-20:30，多个用逗号分隔；留空表示全天开放）："
+        // 完全独立模式才显示的日限额与开放时段区块
+        val standaloneSection = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val etWeekdayMin = buildNumberField(standaloneSection, "周一至周五每日总额度上限（分钟，0 表示不限）：", workingRule.weekdayDailyQuotaSec / 60)
+        val etWeekendMin = buildNumberField(standaloneSection, "周末每日总额度上限（分钟，0 表示不限）：", workingRule.weekendDailyQuotaSec / 60)
+        standaloneSection.addView(TextView(ctx).apply {
+            text = "允许开放时间段（如 18:30-20:30，留空表示全天开放）："
             textSize = 13f
             setPadding(0, 10, 0, 2)
-        }
+        })
         val etWindows = EditText(ctx).apply {
-            hint = "留空全天开放，或如 18:30-20:30"
+            hint = "留空全天开放"
             setText(workingRule.formatWindowsInput())
         }
-        rootLayout.addView(tvWin)
-        rootLayout.addView(etWindows)
+        standaloneSection.addView(etWindows)
+        rootLayout.addView(standaloneSection)
 
-        val presetRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 16, 0, 4)
+        presets.forEach { p ->
+            presetStrip.addView(Button(ctx).apply {
+                text = p.name
+                textSize = 12f
+                setOnClickListener {
+                    cbAllow.isChecked = true
+                    etSingleMin.setText((p.singleSessionLimitSec / 60).toString())
+                    etCooldownMin.setText((p.cooldownSec / 60).toString())
+                    etMergeMin.setText((p.mergeWindowSec / 60).toString())
+                    if (p.isUnlimited) {
+                        etWeekdayMin.setText("0")
+                        etWeekendMin.setText("0")
+                        etWindows.setText("")
+                    }
+                }
+            })
         }
 
-        fun applyTimingPreset(preset: AppRule) {
-            cbAllow.isChecked = preset.allowedInLauncher
-            etSingleMin.setText((preset.singleSessionLimitSec / 60).toString())
-            etCooldownMin.setText((preset.cooldownSec / 60).toString())
-            etMergeMin.setText((preset.mergeWindowSec / 60).toString())
-            etWeekdayMin.setText((preset.weekdayDailyQuotaSec / 60).toString())
-            etWeekendMin.setText((preset.weekendDailyQuotaSec / 60).toString())
-            etWindows.setText(preset.formatWindowsInput())
+        fun updateSectionVisibility() {
+            when (rgPolicyMode.checkedRadioButtonId) {
+                rbFollow.id -> {
+                    sessionSection.visibility = View.GONE
+                    standaloneSection.visibility = View.GONE
+                }
+                rbOverrideSession.id -> {
+                    sessionSection.visibility = View.VISIBLE
+                    standaloneSection.visibility = View.GONE
+                }
+                else -> {
+                    sessionSection.visibility = View.VISIBLE
+                    standaloneSection.visibility = View.VISIBLE
+                }
+            }
         }
-
-        presetRow.addView(Button(ctx).apply {
-            text = "预设：不限时"
-            textSize = 12f
-            setOnClickListener { applyTimingPreset(AppRule.presetUnlimitedStudy(item.packageName, item.label)) }
-        })
-        presetRow.addView(Button(ctx).apply {
-            text = "预设：护眼40分/休10分"
-            textSize = 12f
-            setOnClickListener { applyTimingPreset(AppRule.presetEyeCareStudy(item.packageName, item.label)) }
-        })
-        presetRow.addView(Button(ctx).apply {
-            text = "预设：娱乐15分/休45分"
-            textSize = 12f
-            setOnClickListener { applyTimingPreset(AppRule.presetStrictReward(item.packageName, item.label)) }
-        })
-        rootLayout.addView(presetRow)
+        updateSectionVisibility()
+        rgPolicyMode.setOnCheckedChangeListener { _, _ -> updateSectionVisibility() }
 
         val scroll = ScrollView(ctx).apply { addView(rootLayout) }
 
@@ -525,20 +1029,26 @@ class ParentDashboardActivity : AppCompatActivity() {
             .setTitle("配置「${item.label}」")
             .setView(scroll)
             .setPositiveButton("保存规则") { _, _ ->
+                val chosenCatId = radioIdToCategoryId[rgCategory.checkedRadioButtonId]
+                    ?: categories.first().id
+                val chosenMode = when (rgPolicyMode.checkedRadioButtonId) {
+                    rbFollow.id -> AppPolicyInheritance.FOLLOW_CATEGORY
+                    rbOverrideSession.id -> AppPolicyInheritance.OVERRIDE_SESSION_ONLY
+                    else -> AppPolicyInheritance.CUSTOM_STANDALONE
+                }
                 val singleSec = (etSingleMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60
                 val cdSec = (etCooldownMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60
                 val mergeSec = ((etMergeMin.text.toString().toIntOrNull() ?: 5).coerceAtLeast(1)) * 60
                 val wdSec = (etWeekdayMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60
                 val weSec = (etWeekendMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60
-                val parsedWindows = com.tjz.padguard.policy.TimeWindow.parseList(etWindows.text.toString())
-                val chosenCategoryId = radioIdToCategoryId[rgCategory.checkedRadioButtonId]
-                    ?: categories.first().id
+                val parsedWindows = TimeWindow.parseList(etWindows.text.toString())
 
                 workingRule = AppRule(
                     packageName = item.packageName,
                     appLabel = item.label,
                     allowedInLauncher = cbAllow.isChecked,
-                    categoryId = chosenCategoryId,
+                    categoryId = chosenCatId,
+                    policyMode = chosenMode,
                     singleSessionLimitSec = singleSec,
                     cooldownSec = cdSec,
                     mergeWindowSec = mergeSec,
@@ -549,7 +1059,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 store.saveRule(workingRule)
                 KioskController.syncEnforcementPolicies(ctx)
                 loadInstalledApps()
-                Toast.makeText(ctx, "已保存「${item.label}」控时策略", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, "已保存「${item.label}」策略", Toast.LENGTH_SHORT).show()
             }
             .setNeutralButton("清零今日已用") { _, _ ->
                 store.resetAppTodayState(item.packageName, LocalDate.now())
@@ -564,21 +1074,24 @@ class ParentDashboardActivity : AppCompatActivity() {
     private fun showTotpSecretDialog() {
         val secret = store.getTotpSecret()
         val now = System.currentTimeMillis() / 1000L
-        val c10 = TotpExtensionVerifier.generateCode(secret, 10, now)
-        val c20 = TotpExtensionVerifier.generateCode(secret, 20, now)
-        val c30 = TotpExtensionVerifier.generateCode(secret, 30, now)
+        fun code(action: TotpAction) = TotpExtensionVerifier.generateCodeForAction(secret, action, now)
 
         val msg = buildString {
-            append("离线加时共享密钥（请填入你手机上的 parent_totp_keygen.html 工具中保存）：\n\n")
+            append("离线共享密钥（粘进手机浏览器打开的 parent_totp_keygen.html，无需服务器即可离线算码）：\n\n")
             append(secret).append("\n\n")
-            append("当前 5 分钟窗口实时有效口令预览：\n")
-            append("• 临时加 10 分钟：").append(c10).append("\n")
-            append("• 临时加 20 分钟：").append(c20).append("\n")
-            append("• 临时加 30 分钟：").append(c30)
+            append("当前 5 分钟窗口实时口令预览（一次解锁只需 1 个口令）：\n")
+            append("• 单次放行 +10 分钟：").append(code(TotpAction.AppBonus(10))).append("\n")
+            append("• 单次放行 +15 分钟：").append(code(TotpAction.AppBonus(15))).append("\n")
+            append("• 单次放行 +20 分钟：").append(code(TotpAction.AppBonus(20))).append("\n")
+            append("• 单次放行 +30 分钟：").append(code(TotpAction.AppBonus(30))).append("\n")
+            append("• 临时关闭本次睡眠：").append(code(TotpAction.BypassSleepOnce)).append("\n")
+            append("• 今日切「节假日居家」：").append(code(TotpAction.ScenarioHoliday)).append("\n")
+            append("• 今日切「出行旅游」：").append(code(TotpAction.ScenarioTravel)).append("\n")
+            append("• 今日娱乐总限 2 小时：").append(code(TotpAction.RewardDailyQuota(120)))
         }
 
         AlertDialog.Builder(this)
-            .setTitle("离线远程临时加时密钥")
+            .setTitle("离线远程 6 位口令密钥")
             .setMessage(msg)
             .setPositiveButton("复制密钥") { _, _ ->
                 val cm = getSystemService(ClipboardManager::class.java)
@@ -643,6 +1156,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         val icon: Drawable,
         val rule: AppRule,
         val categoryName: String,
+        val effectiveSchedule: ScheduleRule,
         val usedTodayMinutes: Int
     )
 
@@ -673,19 +1187,29 @@ class ParentDashboardActivity : AppCompatActivity() {
             holder.tvRowAppName.text = item.label
 
             val r = item.rule
+            val eff = item.effectiveSchedule
             holder.tvRowRuleDesc.text = if (!r.allowedInLauncher) {
                 "未开放（受控桌面隐藏）"
             } else {
                 buildString {
                     append("【").append(item.categoryName).append("】 ")
-                    append("单次: ").append(TimeFormatters.formatMinutesSummary(r.singleSessionLimitSec))
-                    if (r.singleSessionLimitSec > 0) {
-                        append(" / 冷却: ").append(TimeFormatters.formatMinutesSummary(r.cooldownSec))
+                    val modeTag = when (r.policyMode) {
+                        AppPolicyInheritance.FOLLOW_CATEGORY -> "随分类"
+                        AppPolicyInheritance.OVERRIDE_SESSION_ONLY -> "单次覆盖"
+                        AppPolicyInheritance.CUSTOM_STANDALONE -> "独立"
                     }
-                    append(" / 工作日上限: ").append(TimeFormatters.formatMinutesSummary(r.weekdayDailyQuotaSec))
-                    append(" / 周末上限: ").append(TimeFormatters.formatMinutesSummary(r.weekendDailyQuotaSec))
-                    if (r.allowedWindows.isNotEmpty()) {
-                        append(" / 时段: ").append(r.formatWindowsInput())
+                    append("[$modeTag] ")
+                    if (eff.isCompletelyUnlimited) {
+                        append("不限时 · 零遮拦")
+                    } else {
+                        append("单次: ").append(TimeFormatters.formatMinutesSummary(eff.singleSessionLimitSec))
+                        if (eff.singleSessionLimitSec > 0) {
+                            append(" / 休: ").append(TimeFormatters.formatMinutesSummary(eff.cooldownSec))
+                        }
+                        append(" / 今日上限: ").append(TimeFormatters.formatMinutesSummary(eff.dailyQuotaSec))
+                        if (eff.allowedWindows.isNotEmpty()) {
+                            append(" / 时段: ").append(eff.formatWindowsInput())
+                        }
                     }
                     append("  (今日已用 ${item.usedTodayMinutes} 分钟)")
                 }

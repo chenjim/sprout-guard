@@ -15,7 +15,10 @@ import androidx.appcompat.app.AppCompatActivity
 import com.tjz.padguard.R
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.policy.TotpVerifyOutcome
+import com.tjz.padguard.security.TotpAction
 import java.time.LocalDate
+import java.time.LocalTime
 
 class BlockOverlayActivity : AppCompatActivity() {
 
@@ -68,7 +71,7 @@ class BlockOverlayActivity : AppCompatActivity() {
     private fun promptTotpBonusDialog() {
         val store = PolicyStore.get(this)
         val input = EditText(this).apply {
-            hint = "输入 6 位临时加时数字口令"
+            hint = "输入家长 6 位离线口令（单次加时/改情景/关睡眠均可）"
             inputType = InputType.TYPE_CLASS_NUMBER
         }
         val box = LinearLayout(this).apply {
@@ -78,30 +81,69 @@ class BlockOverlayActivity : AppCompatActivity() {
         }
 
         AlertDialog.Builder(this)
-            .setTitle("输入家长临时加时口令")
+            .setTitle("输入家长 6 位离线口令")
+            .setMessage("单个口令即可完成解锁：支持单次加时（同时跳过睡眠与冷却）、临时关闭本次睡眠或调整今日娱乐时长。")
             .setView(box)
-            .setPositiveButton("验证并继续使用") { _, _ ->
+            .setPositiveButton("验证执行") { _, _ ->
                 val code = input.text?.toString()?.trim().orEmpty()
                 val now = System.currentTimeMillis() / 1000L
-                val minutes = store.verifyAndConsumeTotp(code, now)
-                if (minutes != null && targetPkg.isNotBlank()) {
-                    store.grantTemporaryBonus(targetPkg, minutes, now, LocalDate.now())
-                    KioskController.syncEnforcementPolicies(this)
-                    Toast.makeText(this, "验证成功，已临时增加 $minutes 分钟", Toast.LENGTH_LONG).show()
-                    val relaunch = packageManager.getLaunchIntentForPackage(targetPkg)
-                    if (relaunch != null) {
-                        relaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        startActivity(relaunch)
-                        finish()
-                        return@setPositiveButton
+                val today = LocalDate.now()
+                val nowTime = LocalTime.now()
+                when (val outcome = store.verifyAndConsumeTotpAction(code, now)) {
+                    is TotpVerifyOutcome.LockedOut -> {
+                        Toast.makeText(this, "连续输错次数过多，请 ${outcome.remainingSec} 秒后再试", Toast.LENGTH_LONG).show()
                     }
-                    navigateBackToKidsLauncher()
-                } else {
-                    Toast.makeText(this, "加时口令无效或已使用过", Toast.LENGTH_SHORT).show()
+                    is TotpVerifyOutcome.Invalid -> {
+                        Toast.makeText(this, "口令无效或已使用过", Toast.LENGTH_SHORT).show()
+                    }
+                    is TotpVerifyOutcome.Success -> {
+                        val action = outcome.action
+                        if (action is TotpAction.AppBonus && targetPkg.isNotBlank()) {
+                            store.grantTemporaryBonus(targetPkg, action.minutes, now, today)
+                            KioskController.syncEnforcementPolicies(this)
+                            Toast.makeText(this, "验证成功！已为「$targetLabel」临时放行 ${action.minutes} 分钟", Toast.LENGTH_LONG).show()
+                            relaunchTargetOrHome()
+                        } else {
+                            val msg = store.applyGlobalTotpAction(action, now, today, nowTime)
+                            KioskController.syncEnforcementPolicies(this)
+                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                            // 若当前目标应用已因策略调整而允许使用，直接拉回目标应用
+                            val rule = store.getAllRules()[targetPkg]
+                            val cat = rule?.let { store.getCategoryMap()[it.categoryId] }
+                            if (rule != null) {
+                                val (_, eval) = store.evaluateApp(
+                                    rule = rule,
+                                    category = cat,
+                                    states = store.getAllStates(),
+                                    nowEpochSec = now,
+                                    today = today,
+                                    minuteOfDay = nowTime.hour * 60 + nowTime.minute,
+                                    isForegroundTick = false,
+                                    deltaSec = 0
+                                )
+                                if (eval.isAllowedNow) {
+                                    relaunchTargetOrHome()
+                                    return@setPositiveButton
+                                }
+                            }
+                            navigateBackToKidsLauncher()
+                        }
+                    }
                 }
             }
             .setNegativeButton("返回", null)
             .show()
+    }
+
+    private fun relaunchTargetOrHome() {
+        val relaunch = packageManager.getLaunchIntentForPackage(targetPkg)
+        if (relaunch != null) {
+            relaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            startActivity(relaunch)
+            finish()
+        } else {
+            navigateBackToKidsLauncher()
+        }
     }
 
     private fun navigateBackToKidsLauncher() {

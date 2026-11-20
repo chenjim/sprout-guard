@@ -21,7 +21,8 @@ class GuardDeviceAdminReceiver : DeviceAdminReceiver() {
         if (!dpm.isDeviceOwnerApp(context.packageName)) return
         val admin = getComponentName(context)
         runCatching {
-            dpm.addUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
+            // 不启用 DISALLOW_CREATE_WINDOWS，避免误伤网课软件的连麦浮窗/画中画
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
         }

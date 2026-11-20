@@ -2,10 +2,15 @@ package com.tjz.padguard.policy
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.tjz.padguard.engine.AppEvaluation
+import com.tjz.padguard.engine.SessionStateMachine
+import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.security.TotpExtensionVerifier
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalTime
 
 enum class GuardMode {
     /** 正常受控锁定：KidsLauncher 为默认桌面 + LockTaskMode + 全部控时规则生效 */
@@ -20,6 +25,12 @@ enum class GuardMode {
     companion object {
         fun fromName(raw: String?): GuardMode? = entries.firstOrNull { it.name == raw }
     }
+}
+
+sealed class TotpVerifyOutcome {
+    data class Success(val action: TotpAction) : TotpVerifyOutcome()
+    data class LockedOut(val remainingSec: Int) : TotpVerifyOutcome()
+    data object Invalid : TotpVerifyOutcome()
 }
 
 class PolicyStore private constructor(appContext: Context) {
@@ -42,6 +53,12 @@ class PolicyStore private constructor(appContext: Context) {
             if (prefs.getString(KEY_CATEGORIES_JSON, null).isNullOrBlank()) {
                 persistCategoriesLocked(CategoryConfig.defaults())
             }
+            if (prefs.getString(KEY_TIME_PRESETS_JSON, null).isNullOrBlank()) {
+                persistTimePresetsLocked(TimePreset.defaults())
+            }
+            if (prefs.getString(KEY_SPECIAL_SCENARIOS_JSON, null).isNullOrBlank()) {
+                persistSpecialScenariosLocked(SpecialScenario.defaults())
+            }
         }
     }
 
@@ -61,7 +78,7 @@ class PolicyStore private constructor(appContext: Context) {
     fun verifyPin(inputPin: String): Boolean = synchronized(lock) {
         val salt = prefs.getString(KEY_PIN_SALT, null) ?: return false
         val expectedHash = prefs.getString(KEY_PIN_HASH, null) ?: return false
-        TotpExtensionVerifier.hashPin(inputPin, salt) == expectedHash
+        TotpExtensionVerifier.constantTimeEquals(TotpExtensionVerifier.hashPin(inputPin, salt), expectedHash)
     }
 
     fun getTotpSecret(): String = synchronized(lock) {
@@ -73,22 +90,86 @@ class PolicyStore private constructor(appContext: Context) {
         prefs.edit()
             .putString(KEY_TOTP_SECRET, fresh)
             .remove(KEY_CONSUMED_TOTP)
+            .putInt(KEY_TOTP_FAIL_COUNT, 0)
+            .putLong(KEY_TOTP_LOCKOUT_UNTIL, 0L)
             .apply()
         fresh
     }
 
-    fun verifyAndConsumeTotp(inputCode: String, nowEpochSec: Long): Int? = synchronized(lock) {
+    /** 统一校验 6 位离线指令口令（含防重放 + 连错 5 次锁定 60 秒防爆破） */
+    fun verifyAndConsumeTotpAction(inputCode: String, nowEpochSec: Long): TotpVerifyOutcome = synchronized(lock) {
+        val lockoutUntil = prefs.getLong(KEY_TOTP_LOCKOUT_UNTIL, 0L)
+        if (lockoutUntil > nowEpochSec) {
+            return TotpVerifyOutcome.LockedOut((lockoutUntil - nowEpochSec).toInt())
+        }
+
         val secret = getTotpSecret()
         val consumed = prefs.getStringSet(KEY_CONSUMED_TOTP, emptySet())?.toMutableSet() ?: mutableSetOf()
-        val matched = TotpExtensionVerifier.verifyCode(secret, inputCode, nowEpochSec, consumed)
-            ?: return null
-        val (minutes, token) = matched
+        val matched = TotpExtensionVerifier.verifyActionCode(secret, inputCode, nowEpochSec, consumed)
+        if (matched == null) {
+            val fails = prefs.getInt(KEY_TOTP_FAIL_COUNT, 0) + 1
+            val editor = prefs.edit()
+            if (fails >= 5) {
+                editor.putInt(KEY_TOTP_FAIL_COUNT, 0)
+                    .putLong(KEY_TOTP_LOCKOUT_UNTIL, nowEpochSec + 60L)
+            } else {
+                editor.putInt(KEY_TOTP_FAIL_COUNT, fails)
+            }
+            editor.apply()
+            return if (fails >= 5) TotpVerifyOutcome.LockedOut(60) else TotpVerifyOutcome.Invalid
+        }
+
+        val (action, token) = matched
         if (consumed.size >= 64) {
             consumed.remove(consumed.first())
         }
         consumed.add(token)
-        prefs.edit().putStringSet(KEY_CONSUMED_TOTP, consumed).apply()
-        minutes
+        prefs.edit()
+            .putStringSet(KEY_CONSUMED_TOTP, consumed)
+            .putInt(KEY_TOTP_FAIL_COUNT, 0)
+            .putLong(KEY_TOTP_LOCKOUT_UNTIL, 0L)
+            .apply()
+        TotpVerifyOutcome.Success(action)
+    }
+
+    /** 执行全局类 6 位离线指令（切换今日情景、改今日娱乐总时长、临时跳过本次睡眠）并返回展示文案 */
+    fun applyGlobalTotpAction(
+        action: TotpAction,
+        nowEpochSec: Long,
+        today: LocalDate,
+        nowTime: LocalTime
+    ): String = synchronized(lock) {
+        when (action) {
+            is TotpAction.BypassSleepOnce -> {
+                val endEpoch = getSleepSchedule().computeCurrentWindowEndEpochSec(today, nowTime)
+                sleepBypassUntilEpochSec = maxOf(endEpoch, nowEpochSec + 3600L)
+                "验证成功！已临时关闭本次睡眠限制（次日自动恢复）"
+            }
+            is TotpAction.ScenarioAuto -> {
+                setTodayScenarioOverride(today, SpecialScenario.ACTIVE_AUTO)
+                clearTodayRewardQuotaOverride()
+                "验证成功！今日已恢复为「日常自动（工作日/周末）」"
+            }
+            is TotpAction.ScenarioHoliday -> {
+                setTodayScenarioOverride(today, SpecialScenario.ID_HOLIDAY)
+                clearTodayRewardQuotaOverride()
+                "验证成功！今日已切换为「节假日居家」情景"
+            }
+            is TotpAction.ScenarioTravel -> {
+                setTodayScenarioOverride(today, SpecialScenario.ID_TRAVEL)
+                clearTodayRewardQuotaOverride()
+                "验证成功！今日已切换为「出行旅游」情景（单次休息仍生效）"
+            }
+            is TotpAction.RewardDailyQuota -> {
+                setTodayRewardQuotaOverride(today, if (action.minutes <= 0) 0 else action.minutes * 60)
+                if (action.minutes <= 0) {
+                    "验证成功！今日娱乐总时长已临时调整为不限（单次休息仍生效）"
+                } else {
+                    "验证成功！今日娱乐总时长已临时调整为 ${action.minutes} 分钟"
+                }
+            }
+            is TotpAction.AppBonus -> "单次加时 ${action.minutes} 分钟"
+        }
     }
 
     var guardMode: GuardMode
@@ -109,19 +190,15 @@ class PolicyStore private constructor(appContext: Context) {
                 .apply()
         }
 
-    /** 是否处于管控生效状态（LOCKED 与“临时回桌面不取消管控”均为 true） */
     val isGuardActive: Boolean
         get() = guardMode == GuardMode.LOCKED || guardMode == GuardMode.TEMP_DESKTOP_KEEP_GUARD
 
-    /** 是否处于桌面硬件级锁定状态（仅 LOCKED 为 true） */
     val isKioskLockedMode: Boolean
         get() = guardMode == GuardMode.LOCKED
 
-    /** 是否处于永久解开状态 */
     val isPermanentUnlocked: Boolean
         get() = guardMode == GuardMode.PERMANENT_UNLOCKED
 
-    /** 澎湃 OS 切换默认桌面时自动保留/恢复全面屏手势 */
     var preserveFullScreenGesture: Boolean
         get() = synchronized(lock) { prefs.getBoolean(KEY_PRESERVE_FSG, true) }
         set(value) = synchronized(lock) {
@@ -134,7 +211,6 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putInt(KEY_WARNING_LEAD_SEC, value.coerceIn(15, 300)).apply()
         }
 
-    /** 自动更新清单地址（支持与 tce-app-shell 相同格式的 version.json 公网链接） */
     var updateManifestUrl: String
         get() = synchronized(lock) { prefs.getString(KEY_UPDATE_MANIFEST_URL, "") ?: "" }
         set(value) = synchronized(lock) {
@@ -152,6 +228,158 @@ class PolicyStore private constructor(appContext: Context) {
         set(value) = synchronized(lock) {
             prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, value).apply()
         }
+
+    // ---- 全局情景管理（日常自动 + 多档位特殊情景，已移除“无限制”） ----
+
+    var activeScenarioId: String
+        get() = synchronized(lock) {
+            prefs.getString(KEY_ACTIVE_SCENARIO, SpecialScenario.ACTIVE_AUTO)
+                ?.takeIf { it.isNotBlank() } ?: SpecialScenario.ACTIVE_AUTO
+        }
+        set(value) = synchronized(lock) {
+            prefs.edit()
+                .putString(KEY_ACTIVE_SCENARIO, value)
+                .remove(KEY_TODAY_SCENARIO_DATE)
+                .remove(KEY_TODAY_SCENARIO_ID)
+                .apply()
+        }
+
+    fun setTodayScenarioOverride(today: LocalDate, scenarioId: String) = synchronized(lock) {
+        prefs.edit()
+            .putString(KEY_TODAY_SCENARIO_DATE, today.toString())
+            .putString(KEY_TODAY_SCENARIO_ID, scenarioId)
+            .apply()
+    }
+
+    fun resolveEffectiveScenarioId(today: LocalDate): String = synchronized(lock) {
+        val ovDate = prefs.getString(KEY_TODAY_SCENARIO_DATE, null)
+        val ovId = prefs.getString(KEY_TODAY_SCENARIO_ID, null)
+        if (ovDate == today.toString() && !ovId.isNullOrBlank()) ovId else activeScenarioId
+    }
+
+    fun describeActiveScenario(today: LocalDate): String {
+        val effId = resolveEffectiveScenarioId(today)
+        if (effId == SpecialScenario.ACTIVE_AUTO) {
+            val isWeekend = today.dayOfWeek == DayOfWeek.SATURDAY || today.dayOfWeek == DayOfWeek.SUNDAY
+            return if (isWeekend) "日常自动（周末）" else "日常自动（工作日）"
+        }
+        val special = getSpecialScenarios().firstOrNull { it.id == effId }
+        return special?.name ?: "特殊情景"
+    }
+
+    fun getSpecialScenarios(): List<SpecialScenario> = synchronized(lock) {
+        val raw = prefs.getString(KEY_SPECIAL_SCENARIOS_JSON, null)
+        if (raw.isNullOrBlank()) return SpecialScenario.defaults()
+        val parsed = runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(SpecialScenario.fromJson(it)) }
+                }
+            }
+        }.getOrDefault(emptyList())
+        parsed.ifEmpty { SpecialScenario.defaults() }
+    }
+
+    fun upsertSpecialScenario(scenario: SpecialScenario) = synchronized(lock) {
+        val current = getSpecialScenarios().toMutableList()
+        val idx = current.indexOfFirst { it.id == scenario.id }
+        if (idx >= 0) current[idx] = scenario else current.add(scenario)
+        persistSpecialScenariosLocked(current)
+    }
+
+    fun deleteSpecialScenario(id: String): Boolean = synchronized(lock) {
+        if (id == SpecialScenario.ID_HOLIDAY || id == SpecialScenario.ID_TRAVEL) return false
+        val current = getSpecialScenarios().toMutableList()
+        val removed = current.removeAll { it.id == id }
+        if (!removed) return false
+        persistSpecialScenariosLocked(current)
+        if (activeScenarioId == id) {
+            activeScenarioId = SpecialScenario.ACTIVE_AUTO
+        }
+        true
+    }
+
+    private fun persistSpecialScenariosLocked(list: List<SpecialScenario>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_SPECIAL_SCENARIOS_JSON, arr.toString()).apply()
+    }
+
+    fun setTodayRewardQuotaOverride(today: LocalDate, quotaSec: Int) = synchronized(lock) {
+        prefs.edit()
+            .putString(KEY_TODAY_REWARD_QUOTA_DATE, today.toString())
+            .putInt(KEY_TODAY_REWARD_QUOTA_SEC, quotaSec.coerceAtLeast(0))
+            .apply()
+    }
+
+    fun clearTodayRewardQuotaOverride() = synchronized(lock) {
+        prefs.edit()
+            .remove(KEY_TODAY_REWARD_QUOTA_DATE)
+            .remove(KEY_TODAY_REWARD_QUOTA_SEC)
+            .apply()
+    }
+
+    fun getTodayRewardQuotaOverrideSec(today: LocalDate): Int? = synchronized(lock) {
+        val ovDate = prefs.getString(KEY_TODAY_REWARD_QUOTA_DATE, null)
+        if (ovDate != today.toString() || !prefs.contains(KEY_TODAY_REWARD_QUOTA_SEC)) return null
+        prefs.getInt(KEY_TODAY_REWARD_QUOTA_SEC, -1).takeIf { it >= 0 }
+    }
+
+    // ---- 睡眠时间配置 ----
+
+    fun getSleepSchedule(): SleepScheduleConfig = synchronized(lock) {
+        val raw = prefs.getString(KEY_SLEEP_SCHEDULE_JSON, null) ?: return SleepScheduleConfig()
+        runCatching { SleepScheduleConfig.fromJson(JSONObject(raw)) }
+            .getOrDefault(SleepScheduleConfig())
+    }
+
+    fun saveSleepSchedule(config: SleepScheduleConfig) = synchronized(lock) {
+        prefs.edit().putString(KEY_SLEEP_SCHEDULE_JSON, config.toJson().toString()).apply()
+    }
+
+    var sleepBypassUntilEpochSec: Long
+        get() = synchronized(lock) { prefs.getLong(KEY_SLEEP_BYPASS_UNTIL, 0L) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putLong(KEY_SLEEP_BYPASS_UNTIL, value).apply()
+        }
+
+    // ---- 可保存的常用单次/休息时间档位 ----
+
+    fun getTimePresets(): List<TimePreset> = synchronized(lock) {
+        val raw = prefs.getString(KEY_TIME_PRESETS_JSON, null)
+        if (raw.isNullOrBlank()) return TimePreset.defaults()
+        val parsed = runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(TimePreset.fromJson(it)) }
+                }
+            }
+        }.getOrDefault(emptyList())
+        parsed.ifEmpty { TimePreset.defaults() }
+    }
+
+    fun upsertTimePreset(preset: TimePreset) = synchronized(lock) {
+        val list = getTimePresets().toMutableList()
+        val idx = list.indexOfFirst { it.id == preset.id }
+        if (idx >= 0) list[idx] = preset else list.add(preset)
+        persistTimePresetsLocked(list)
+    }
+
+    fun deleteTimePreset(id: String): Boolean = synchronized(lock) {
+        val list = getTimePresets().toMutableList()
+        if (list.size <= 1) return false
+        val removed = list.removeAll { it.id == id }
+        if (removed) persistTimePresetsLocked(list)
+        removed
+    }
+
+    private fun persistTimePresetsLocked(presets: List<TimePreset>) {
+        val arr = JSONArray()
+        presets.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_TIME_PRESETS_JSON, arr.toString()).apply()
+    }
 
     // ---- 动态自定义分类管理 ----
 
@@ -192,16 +420,15 @@ class PolicyStore private constructor(appContext: Context) {
         val fallbackId = current.first().id
         persistCategoriesLocked(current)
 
-        // 把原属于已删除分类的应用平滑迁移至剩余第一个分类
         val rules = getAllRules().toMutableMap()
-        var touched = false
+        var rulesChanged = false
         for ((pkg, rule) in rules) {
             if (rule.categoryId == categoryId) {
                 rules[pkg] = rule.copy(categoryId = fallbackId)
-                touched = true
+                rulesChanged = true
             }
         }
-        if (touched) {
+        if (rulesChanged) {
             persistRulesLocked(rules.values)
         }
         true
@@ -209,9 +436,7 @@ class PolicyStore private constructor(appContext: Context) {
 
     private fun persistCategoriesLocked(categories: List<CategoryConfig>) {
         val arr = JSONArray()
-        categories.forEachIndexed { index, cat ->
-            arr.put(cat.copy(sortOrder = index).toJson())
-        }
+        categories.forEach { arr.put(it.toJson()) }
         prefs.edit().putString(KEY_CATEGORIES_JSON, arr.toString()).apply()
     }
 
@@ -267,6 +492,50 @@ class PolicyStore private constructor(appContext: Context) {
         prefs.edit().putString(KEY_STATES_JSON, root.toString()).apply()
     }
 
+    /** 决定某个应用运行时读写哪个状态键（共享分类计时键 vs 独立应用键） */
+    fun stateKeyFor(rule: AppRule, category: CategoryConfig?): String {
+        return if (category?.sharedTimingEnabled == true && rule.policyMode != AppPolicyInheritance.CUSTOM_STANDALONE) {
+            AppRuntimeState.categoryStateKey(category.id)
+        } else {
+            rule.packageName
+        }
+    }
+
+    /** 统一只读/步进评估入口（供桌面、监控服务、KioskController 共享唯一真相源） */
+    fun evaluateApp(
+        rule: AppRule,
+        category: CategoryConfig?,
+        states: Map<String, AppRuntimeState>,
+        nowEpochSec: Long,
+        today: LocalDate,
+        minuteOfDay: Int,
+        isForegroundTick: Boolean,
+        deltaSec: Int
+    ): Pair<String, AppEvaluation> {
+        val activeScenario = resolveEffectiveScenarioId(today)
+        val rewardOv = getTodayRewardQuotaOverrideSec(today)
+        val effectiveSchedule = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
+        val stateKey = stateKeyFor(rule, category)
+        val targetState = states[stateKey] ?: AppRuntimeState(stateKey, today.toString())
+        val appOwnBonus = states[rule.packageName]?.bonusGraceUntilEpochSec ?: 0L
+
+        val eval = SessionStateMachine.evaluateSchedule(
+            allowedInLauncher = rule.allowedInLauncher,
+            schedule = effectiveSchedule,
+            rawState = targetState,
+            appBonusGraceUntilEpochSec = appOwnBonus,
+            sleepSchedule = getSleepSchedule(),
+            sleepBypassUntilEpochSec = sleepBypassUntilEpochSec,
+            nowEpochSec = nowEpochSec,
+            today = today,
+            minuteOfDay = minuteOfDay,
+            isForegroundTick = isForegroundTick,
+            deltaSec = deltaSec,
+            warningLeadSec = warningLeadSec
+        )
+        return stateKey to eval
+    }
+
     fun grantTemporaryBonus(packageName: String, minutes: Int, nowEpochSec: Long, today: LocalDate) =
         synchronized(lock) {
             val all = getAllStates().toMutableMap()
@@ -283,10 +552,14 @@ class PolicyStore private constructor(appContext: Context) {
 
     fun resetAppTodayState(packageName: String, today: LocalDate) = synchronized(lock) {
         val all = getAllStates().toMutableMap()
-        all[packageName] = AppRuntimeState(
-            packageName = packageName,
-            dateKey = today.toString()
-        )
+        val rule = getAllRules()[packageName]
+        all[packageName] = AppRuntimeState(packageName, today.toString())
+        if (rule != null) {
+            val catKey = AppRuntimeState.categoryStateKey(rule.categoryId)
+            if (all.containsKey(catKey)) {
+                all[catKey] = AppRuntimeState(catKey, today.toString())
+            }
+        }
         saveStates(all)
     }
 
@@ -296,6 +569,8 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_PIN_HASH = "pin_hash"
         private const val KEY_TOTP_SECRET = "totp_secret"
         private const val KEY_CONSUMED_TOTP = "consumed_totp_tokens"
+        private const val KEY_TOTP_FAIL_COUNT = "totp_fail_count"
+        private const val KEY_TOTP_LOCKOUT_UNTIL = "totp_lockout_until"
         private const val KEY_GUARD_MODE = "guard_mode"
         private const val KEY_GUARD_ACTIVE = "guard_active"
         private const val KEY_PERMANENT_FREE_DESKTOP = "permanent_free_desktop"
@@ -304,6 +579,15 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
         private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update_enabled"
         private const val KEY_LAST_UPDATE_CHECK = "last_update_check_epoch_sec"
+        private const val KEY_ACTIVE_SCENARIO = "active_scenario_id"
+        private const val KEY_TODAY_SCENARIO_DATE = "today_scenario_override_date"
+        private const val KEY_TODAY_SCENARIO_ID = "today_scenario_override_id"
+        private const val KEY_TODAY_REWARD_QUOTA_DATE = "today_reward_quota_date"
+        private const val KEY_TODAY_REWARD_QUOTA_SEC = "today_reward_quota_sec"
+        private const val KEY_SPECIAL_SCENARIOS_JSON = "special_scenarios_json"
+        private const val KEY_SLEEP_SCHEDULE_JSON = "sleep_schedule_json"
+        private const val KEY_SLEEP_BYPASS_UNTIL = "sleep_bypass_until_epoch_sec"
+        private const val KEY_TIME_PRESETS_JSON = "time_presets_json"
         private const val KEY_CATEGORIES_JSON = "categories_json"
         private const val KEY_RULES_JSON = "app_rules_json"
         private const val KEY_STATES_JSON = "app_states_json"

@@ -27,6 +27,12 @@ object KioskController {
 
     private val ESSENTIAL_SYSTEM_ALLOWLIST = setOf(
         "com.android.systemui",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.android.documentsui",
+        "com.google.android.documentsui",
+        "com.android.providers.media.module",
+        "com.android.printspooler",
         "com.miui.securitycenter",
         "com.google.android.inputmethod.latin",
         "com.sohu.inputmethod.sogou.xiaomi",
@@ -117,6 +123,7 @@ object KioskController {
         val today = LocalDate.now()
         val nowTime = LocalTime.now()
         val minuteOfDay = nowTime.hour * 60 + nowTime.minute
+        val categoryMap = store.getCategoryMap()
 
         val allowedPackagesForLockTask = mutableSetOf<String>()
         allowedPackagesForLockTask.add(context.packageName)
@@ -127,10 +134,10 @@ object KioskController {
 
         for ((pkg, rule) in rules) {
             if (pkg == context.packageName) continue
-            val st = states[pkg] ?: com.tjz.padguard.policy.AppRuntimeState(pkg, today.toString())
-            val eval = SessionStateMachine.evaluateAndStep(
+            val (_, eval) = store.evaluateApp(
                 rule = rule,
-                rawState = st,
+                category = categoryMap[rule.categoryId],
+                states = states,
                 nowEpochSec = nowEpoch,
                 today = today,
                 minuteOfDay = minuteOfDay,

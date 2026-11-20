@@ -2,10 +2,13 @@ package com.tjz.padguard.engine
 
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.AppRuntimeState
+import com.tjz.padguard.policy.ScheduleRule
+import com.tjz.padguard.policy.SleepScheduleConfig
 import java.time.LocalDate
 
 sealed class BlockReason {
     data object NotAllowlisted : BlockReason()
+    data class SleepTime(val windowDesc: String) : BlockReason()
     data class OutsideTimeWindow(val allowedDesc: String) : BlockReason()
     data class InCooldown(val remainingCooldownSec: Int) : BlockReason()
     data class DailyQuotaExhausted(val quotaSec: Int) : BlockReason()
@@ -17,14 +20,56 @@ data class AppEvaluation(
     val blockReason: BlockReason? = null,
     val effectiveRemainingSec: Int? = null,
     val shouldWarnHeadsUp: Boolean = false,
-    val justTriggeredFuse: Boolean = false
+    val justTriggeredFuse: Boolean = false,
+    val isUnlimitedAndFree: Boolean = false
 )
 
 object SessionStateMachine {
 
+    /** 兼容旧版直接传入 AppRule 的调用（单元测试兼容） */
     fun evaluateAndStep(
         rule: AppRule,
         rawState: AppRuntimeState,
+        nowEpochSec: Long,
+        today: LocalDate,
+        minuteOfDay: Int,
+        isForegroundTick: Boolean,
+        deltaSec: Int = 1,
+        warningLeadSec: Int = 60
+    ): AppEvaluation {
+        val schedule = ScheduleRule(
+            singleSessionLimitSec = rule.singleSessionLimitSec,
+            cooldownSec = rule.cooldownSec,
+            mergeWindowSec = rule.mergeWindowSec,
+            dailyQuotaSec = rule.dailyQuotaFor(today),
+            allowedWindows = rule.allowedWindows
+        )
+        return evaluateSchedule(
+            allowedInLauncher = rule.allowedInLauncher,
+            schedule = schedule,
+            rawState = rawState,
+            appBonusGraceUntilEpochSec = rawState.bonusGraceUntilEpochSec,
+            sleepSchedule = SleepScheduleConfig(enabled = false),
+            sleepBypassUntilEpochSec = 0L,
+            nowEpochSec = nowEpochSec,
+            today = today,
+            minuteOfDay = minuteOfDay,
+            isForegroundTick = isForegroundTick,
+            deltaSec = deltaSec,
+            warningLeadSec = warningLeadSec
+        )
+    }
+
+    /**
+     * 核心控时状态机（统一支持：分类共享状态、单应用特例、睡眠时段、单令牌一键同时绕过所有限制、网课零遮拦）
+     */
+    fun evaluateSchedule(
+        allowedInLauncher: Boolean,
+        schedule: ScheduleRule,
+        rawState: AppRuntimeState,
+        appBonusGraceUntilEpochSec: Long,
+        sleepSchedule: SleepScheduleConfig,
+        sleepBypassUntilEpochSec: Long,
         nowEpochSec: Long,
         today: LocalDate,
         minuteOfDay: Int,
@@ -45,7 +90,7 @@ object SessionStateMachine {
             rawState
         }
 
-        if (!rule.allowedInLauncher) {
+        if (!allowedInLauncher) {
             return AppEvaluation(
                 updatedState = state,
                 isAllowedNow = false,
@@ -53,9 +98,10 @@ object SessionStateMachine {
             )
         }
 
+        // 防切桌面刷零合并窗口：非前台空闲满 mergeWindowSec 才清零本次会话计时
         if (!isForegroundTick && state.currentSessionUsedSec > 0 && state.lastForegroundEpochSec > 0L) {
             val idleSec = nowEpochSec - state.lastForegroundEpochSec
-            if (idleSec >= rule.mergeWindowSec) {
+            if (idleSec >= schedule.mergeWindowSec) {
                 state = state.copy(
                     currentSessionUsedSec = 0,
                     warnedInCurrentSession = false
@@ -63,15 +109,17 @@ object SessionStateMachine {
             }
         }
 
-        if (state.bonusGraceUntilEpochSec > nowEpochSec) {
-            var graceRem = (state.bonusGraceUntilEpochSec - nowEpochSec).toInt()
+        // 1. 最高优先级：临时加时/单次访问令牌（1 个 6 位口令即可同时绕过睡眠时段 + 冷却休息 + 当日上限 + 开放时段！）
+        val effectiveBonusUntil = maxOf(state.bonusGraceUntilEpochSec, appBonusGraceUntilEpochSec)
+        if (effectiveBonusUntil > nowEpochSec) {
+            var graceRem = (effectiveBonusUntil - nowEpochSec).toInt()
             var fireWarn = false
             if (isForegroundTick && deltaSec > 0) {
                 state = state.copy(
                     todayUsedSec = state.todayUsedSec + deltaSec,
                     lastForegroundEpochSec = nowEpochSec
                 )
-                graceRem = (state.bonusGraceUntilEpochSec - nowEpochSec).toInt().coerceAtLeast(0)
+                graceRem = (effectiveBonusUntil - nowEpochSec).toInt().coerceAtLeast(0)
                 if (graceRem in 1..warningLeadSec && !state.warnedInCurrentSession) {
                     fireWarn = true
                     state = state.copy(warnedInCurrentSession = true)
@@ -86,6 +134,40 @@ object SessionStateMachine {
             )
         }
 
+        // 2. 全平板睡眠时段检查（可由家长临时关闭本次睡眠或单次口令绕过）
+        val sleepActiveNow = sleepSchedule.isInSleepWindow(minuteOfDay) &&
+            sleepBypassUntilEpochSec <= nowEpochSec &&
+            (!schedule.isCompletelyUnlimited || sleepSchedule.applyToUnlimitedApps)
+        if (sleepActiveNow) {
+            return AppEvaluation(
+                updatedState = state,
+                isAllowedNow = false,
+                blockReason = BlockReason.SleepTime(sleepSchedule.formatDisplay())
+            )
+        }
+
+        // 3. 网课 / 不限时应用绝对零遮拦快速通道：不触发冷却、不触发提醒、不挂起
+        if (schedule.isCompletelyUnlimited) {
+            if (isForegroundTick && deltaSec > 0) {
+                state = state.copy(
+                    todayUsedSec = state.todayUsedSec + deltaSec,
+                    lastForegroundEpochSec = nowEpochSec,
+                    cooldownUntilEpochSec = 0L,
+                    currentSessionUsedSec = 0,
+                    warnedInCurrentSession = false
+                )
+            }
+            return AppEvaluation(
+                updatedState = state,
+                isAllowedNow = true,
+                effectiveRemainingSec = null,
+                shouldWarnHeadsUp = false,
+                justTriggeredFuse = false,
+                isUnlimitedAndFree = true
+            )
+        }
+
+        // 4. 强制休息冷却检查
         if (state.cooldownUntilEpochSec > nowEpochSec) {
             val cdRem = (state.cooldownUntilEpochSec - nowEpochSec).toInt()
             return AppEvaluation(
@@ -101,7 +183,8 @@ object SessionStateMachine {
             )
         }
 
-        val dailyQuota = rule.dailyQuotaFor(today)
+        // 5. 当日总时长上限检查
+        val dailyQuota = schedule.dailyQuotaSec
         if (dailyQuota > 0 && state.todayUsedSec >= dailyQuota) {
             return AppEvaluation(
                 updatedState = state,
@@ -110,16 +193,18 @@ object SessionStateMachine {
             )
         }
 
-        if (rule.allowedWindows.isNotEmpty() && rule.allowedWindows.none { it.contains(minuteOfDay) }) {
+        // 6. 开放时间窗检查
+        if (schedule.allowedWindows.isNotEmpty() && schedule.allowedWindows.none { it.contains(minuteOfDay) }) {
             return AppEvaluation(
                 updatedState = state,
                 isAllowedNow = false,
-                blockReason = BlockReason.OutsideTimeWindow(rule.formatWindowsInput())
+                blockReason = BlockReason.OutsideTimeWindow(schedule.formatWindowsInput())
             )
         }
 
+        // 非前台查询（用于桌面卡片显示/策略同步）
         if (!isForegroundTick || deltaSec <= 0) {
-            val rem = computeEffectiveRemaining(rule, state, dailyQuota)
+            val rem = computeEffectiveRemaining(schedule, state, dailyQuota)
             return AppEvaluation(
                 updatedState = state,
                 isAllowedNow = true,
@@ -127,9 +212,10 @@ object SessionStateMachine {
             )
         }
 
+        // 前台计时步进
         if (state.currentSessionUsedSec > 0 && state.lastForegroundEpochSec > 0L) {
             val gap = nowEpochSec - state.lastForegroundEpochSec
-            if (gap >= rule.mergeWindowSec) {
+            if (gap >= schedule.mergeWindowSec) {
                 state = state.copy(
                     currentSessionUsedSec = 0,
                     warnedInCurrentSession = false
@@ -146,7 +232,7 @@ object SessionStateMachine {
         )
 
         val hitDaily = dailyQuota > 0 && newTodayUsed >= dailyQuota
-        val hitSession = rule.singleSessionLimitSec > 0 && newSessionUsed >= rule.singleSessionLimitSec
+        val hitSession = schedule.singleSessionLimitSec > 0 && newSessionUsed >= schedule.singleSessionLimitSec
 
         if (hitDaily) {
             return AppEvaluation(
@@ -162,10 +248,10 @@ object SessionStateMachine {
         }
 
         if (hitSession) {
-            val cdUntil = if (rule.cooldownSec > 0) {
-                nowEpochSec + rule.cooldownSec
+            val cdUntil = if (schedule.cooldownSec > 0) {
+                nowEpochSec + schedule.cooldownSec
             } else {
-                nowEpochSec + rule.mergeWindowSec
+                nowEpochSec + schedule.mergeWindowSec
             }
             return AppEvaluation(
                 updatedState = state.copy(
@@ -180,7 +266,7 @@ object SessionStateMachine {
             )
         }
 
-        val effectiveRem = computeEffectiveRemaining(rule, state, dailyQuota)
+        val effectiveRem = computeEffectiveRemaining(schedule, state, dailyQuota)
         var fireWarn = false
         if (effectiveRem != null && effectiveRem in 1..warningLeadSec && !state.warnedInCurrentSession) {
             fireWarn = true
@@ -197,12 +283,12 @@ object SessionStateMachine {
     }
 
     private fun computeEffectiveRemaining(
-        rule: AppRule,
+        schedule: ScheduleRule,
         state: AppRuntimeState,
         dailyQuota: Int
     ): Int? {
-        val remSession = if (rule.singleSessionLimitSec > 0) {
-            (rule.singleSessionLimitSec - state.currentSessionUsedSec).coerceAtLeast(0)
+        val remSession = if (schedule.singleSessionLimitSec > 0) {
+            (schedule.singleSessionLimitSec - state.currentSessionUsedSec).coerceAtLeast(0)
         } else null
 
         val remDaily = if (dailyQuota > 0) {

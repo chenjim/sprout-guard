@@ -4,6 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
 
 enum class CategoryPalette(
     val key: String,
@@ -25,39 +28,86 @@ enum class CategoryPalette(
 }
 
 /**
- * 家长可自由增删改名与选色的动态应用分类
+ * 可自动保存并一键套用的单次/休息时间档位预设
  */
-data class CategoryConfig(
+data class TimePreset(
     val id: String,
     val name: String,
-    val colorKey: String = CategoryPalette.BLUE.key,
-    val sortOrder: Int = 0
+    val singleSessionLimitSec: Int,
+    val cooldownSec: Int,
+    val mergeWindowSec: Int = 300
 ) {
-    val palette: CategoryPalette
-        get() = CategoryPalette.fromKey(colorKey)
+    val isUnlimited: Boolean
+        get() = singleSessionLimitSec <= 0
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
-        put("colorKey", colorKey)
-        put("sortOrder", sortOrder)
+        put("singleSessionLimitSec", singleSessionLimitSec)
+        put("cooldownSec", cooldownSec)
+        put("mergeWindowSec", mergeWindowSec)
     }
 
     companion object {
-        const val ID_STUDY = "STUDY"
-        const val ID_REWARD = "REWARD"
+        const val ID_UNLIMITED = "preset_unlimited"
+        const val ID_10_20 = "preset_10_20"
+        const val ID_15_25 = "preset_15_25"
+        const val ID_20_30 = "preset_20_30"
 
-        fun defaults(): List<CategoryConfig> = listOf(
-            CategoryConfig(ID_STUDY, "学习专注", CategoryPalette.GREEN.key, 0),
-            CategoryConfig(ID_REWARD, "限时娱乐", CategoryPalette.AMBER.key, 1)
+        fun defaults(): List<TimePreset> = listOf(
+            TimePreset(ID_UNLIMITED, "不限时（网课零遮拦）", 0, 0, 300),
+            TimePreset(ID_10_20, "10分 / 休20分", 10 * 60, 20 * 60, 300),
+            TimePreset(ID_15_25, "15分 / 休25分", 15 * 60, 25 * 60, 300),
+            TimePreset(ID_20_30, "20分 / 休30分", 20 * 60, 30 * 60, 300)
         )
 
-        fun fromJson(obj: JSONObject): CategoryConfig = CategoryConfig(
+        fun fromJson(obj: JSONObject): TimePreset = TimePreset(
             id = obj.getString("id"),
-            name = obj.optString("name", "未命名分类"),
-            colorKey = obj.optString("colorKey", CategoryPalette.BLUE.key),
-            sortOrder = obj.optInt("sortOrder", 0)
+            name = obj.optString("name", "自定义档位"),
+            singleSessionLimitSec = obj.optInt("singleSessionLimitSec", 900).coerceAtLeast(0),
+            cooldownSec = obj.optInt("cooldownSec", 1500).coerceAtLeast(0),
+            mergeWindowSec = obj.optInt("mergeWindowSec", 300).coerceAtLeast(60)
         )
+    }
+}
+
+/**
+ * 特殊情景档位（例如：节假日居家、出行旅游等，支持自由增删）
+ */
+data class SpecialScenario(
+    val id: String,
+    val name: String
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+    }
+
+    companion object {
+        const val ACTIVE_AUTO = "AUTO"
+        const val KEY_WEEKDAY = "WEEKDAY"
+        const val KEY_WEEKEND = "WEEKEND"
+        const val ID_HOLIDAY = "SPECIAL_HOLIDAY"
+        const val ID_TRAVEL = "SPECIAL_TRAVEL"
+
+        fun defaults(): List<SpecialScenario> = listOf(
+            SpecialScenario(ID_HOLIDAY, "节假日居家"),
+            SpecialScenario(ID_TRAVEL, "出行旅游")
+        )
+
+        fun fromJson(obj: JSONObject): SpecialScenario = SpecialScenario(
+            id = obj.getString("id"),
+            name = obj.optString("name", "特殊情景")
+        )
+
+        fun resolveScheduleKey(activeScenarioId: String, date: LocalDate): String {
+            return if (activeScenarioId == ACTIVE_AUTO || activeScenarioId.isBlank()) {
+                val isWeekend = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
+                if (isWeekend) KEY_WEEKEND else KEY_WEEKDAY
+            } else {
+                activeScenarioId
+            }
+        }
     }
 }
 
@@ -105,6 +155,8 @@ data class TimeWindow(
                 }
         }
 
+        fun parseSingle(raw: String): TimeWindow? = parseList(raw).firstOrNull()
+
         private fun parseHm(hm: String): Int? {
             val p = hm.split(":", "：")
             if (p.size != 2) return null
@@ -117,16 +169,261 @@ data class TimeWindow(
     }
 }
 
+/**
+ * 某个分类在某个情景（工作日/周末/节假日居家/出行旅游等）下的具体时长规则
+ */
+data class ScheduleRule(
+    val singleSessionLimitSec: Int = 15 * 60,
+    val cooldownSec: Int = 25 * 60,
+    val mergeWindowSec: Int = 5 * 60,
+    val dailyQuotaSec: Int = 30 * 60, // 0 表示当日总时长不限
+    val allowedWindows: List<TimeWindow> = emptyList()
+) {
+    val isCompletelyUnlimited: Boolean
+        get() = singleSessionLimitSec <= 0 && dailyQuotaSec <= 0 && allowedWindows.isEmpty()
+
+    fun formatWindowsInput(): String =
+        allowedWindows.joinToString(", ") { it.formatDisplay() }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("singleSessionLimitSec", singleSessionLimitSec)
+        put("cooldownSec", cooldownSec)
+        put("mergeWindowSec", mergeWindowSec)
+        put("dailyQuotaSec", dailyQuotaSec)
+        val arr = JSONArray()
+        allowedWindows.forEach { arr.put(it.toJson()) }
+        put("allowedWindows", arr)
+    }
+
+    companion object {
+        fun unlimited() = ScheduleRule(
+            singleSessionLimitSec = 0,
+            cooldownSec = 0,
+            mergeWindowSec = 300,
+            dailyQuotaSec = 0,
+            allowedWindows = emptyList()
+        )
+
+        fun fromJson(obj: JSONObject): ScheduleRule {
+            val winArr = obj.optJSONArray("allowedWindows") ?: JSONArray()
+            val windows = buildList {
+                for (i in 0 until winArr.length()) {
+                    winArr.optJSONObject(i)?.let { add(TimeWindow.fromJson(it)) }
+                }
+            }
+            return ScheduleRule(
+                singleSessionLimitSec = obj.optInt("singleSessionLimitSec", 15 * 60).coerceAtLeast(0),
+                cooldownSec = obj.optInt("cooldownSec", 25 * 60).coerceAtLeast(0),
+                mergeWindowSec = obj.optInt("mergeWindowSec", 300).coerceAtLeast(30),
+                dailyQuotaSec = obj.optInt("dailyQuotaSec", 30 * 60).coerceAtLeast(0),
+                allowedWindows = windows
+            )
+        }
+    }
+}
+
+/**
+ * 全平板睡眠时间配置（默认 23:00-09:00，支持临时跳过本次睡眠时段）
+ */
+data class SleepScheduleConfig(
+    val enabled: Boolean = false,
+    val startMinuteOfDay: Int = 23 * 60,
+    val endMinuteOfDay: Int = 9 * 60,
+    val applyToUnlimitedApps: Boolean = true
+) {
+    fun window(): TimeWindow = TimeWindow(startMinuteOfDay, endMinuteOfDay)
+
+    fun formatDisplay(): String = window().formatDisplay()
+
+    fun isInSleepWindow(minuteOfDay: Int): Boolean {
+        if (!enabled) return false
+        return window().contains(minuteOfDay)
+    }
+
+    /**
+     * 计算当前所处睡眠时段的结束时间戳（秒）；若当前不在睡眠时段则返回下一次睡眠结束时间，
+     * 用于“临时关闭本次睡眠限制”在天亮后自动恢复。
+     */
+    fun computeCurrentWindowEndEpochSec(
+        today: LocalDate,
+        nowTime: LocalTime,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Long {
+        val nowMin = nowTime.hour * 60 + nowTime.minute
+        val endTime = LocalTime.of((endMinuteOfDay / 60).coerceIn(0, 23), (endMinuteOfDay % 60).coerceIn(0, 59))
+        val endDate = if (startMinuteOfDay > endMinuteOfDay) {
+            // 跨午夜时段（如 23:00-09:00）：若当前 >= 23:00 则明天 09:00 结束；若当前 < 09:00 则今天 09:00 结束
+            if (nowMin >= startMinuteOfDay) today.plusDays(1) else today
+        } else {
+            if (nowMin < endMinuteOfDay) today else today.plusDays(1)
+        }
+        return LocalDateTime.of(endDate, endTime).atZone(zoneId).toEpochSecond()
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("enabled", enabled)
+        put("startMinuteOfDay", startMinuteOfDay)
+        put("endMinuteOfDay", endMinuteOfDay)
+        put("applyToUnlimitedApps", applyToUnlimitedApps)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): SleepScheduleConfig = SleepScheduleConfig(
+            enabled = obj.optBoolean("enabled", false),
+            startMinuteOfDay = obj.optInt("startMinuteOfDay", 23 * 60).coerceIn(0, 1439),
+            endMinuteOfDay = obj.optInt("endMinuteOfDay", 9 * 60).coerceIn(0, 1439),
+            applyToUnlimitedApps = obj.optBoolean("applyToUnlimitedApps", true)
+        )
+    }
+}
+
+/**
+ * 家长可自由增删改名、选色、配置多情景规则与共享计时的动态应用分类
+ */
+data class CategoryConfig(
+    val id: String,
+    val name: String,
+    val colorKey: String = CategoryPalette.BLUE.key,
+    val sortOrder: Int = 0,
+    val sharedTimingEnabled: Boolean = false,
+    val scenarioRules: Map<String, ScheduleRule> = emptyMap()
+) {
+    val palette: CategoryPalette
+        get() = CategoryPalette.fromKey(colorKey)
+
+    fun ruleForScenario(scenarioKey: String): ScheduleRule {
+        scenarioRules[scenarioKey]?.let { return it }
+        scenarioRules[SpecialScenario.KEY_WEEKEND]?.let {
+            if (scenarioKey.startsWith("SPECIAL")) return it
+        }
+        scenarioRules[SpecialScenario.KEY_WEEKDAY]?.let { return it }
+        return defaultRuleFor(id, scenarioKey)
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("colorKey", colorKey)
+        put("sortOrder", sortOrder)
+        put("sharedTimingEnabled", sharedTimingEnabled)
+        val rulesObj = JSONObject()
+        scenarioRules.forEach { (k, r) -> rulesObj.put(k, r.toJson()) }
+        put("scenarioRules", rulesObj)
+    }
+
+    companion object {
+        const val ID_STUDY = "STUDY"
+        const val ID_REWARD = "REWARD"
+        const val ID_GAMES = "GAMES"
+
+        fun defaultRuleFor(catId: String, scenarioKey: String): ScheduleRule {
+            return when (catId) {
+                ID_STUDY -> ScheduleRule.unlimited()
+                ID_GAMES -> when (scenarioKey) {
+                    SpecialScenario.KEY_WEEKDAY -> ScheduleRule(20 * 60, 30 * 60, 300, 20 * 60)
+                    SpecialScenario.KEY_WEEKEND -> ScheduleRule(20 * 60, 30 * 60, 300, 60 * 60)
+                    SpecialScenario.ID_HOLIDAY -> ScheduleRule(20 * 60, 30 * 60, 300, 120 * 60)
+                    SpecialScenario.ID_TRAVEL -> ScheduleRule(20 * 60, 30 * 60, 300, 0)
+                    else -> ScheduleRule(20 * 60, 30 * 60, 300, 60 * 60)
+                }
+                else -> when (scenarioKey) {
+                    SpecialScenario.KEY_WEEKDAY -> ScheduleRule(15 * 60, 25 * 60, 300, 30 * 60)
+                    SpecialScenario.KEY_WEEKEND -> ScheduleRule(15 * 60, 25 * 60, 300, 60 * 60)
+                    SpecialScenario.ID_HOLIDAY -> ScheduleRule(15 * 60, 25 * 60, 300, 120 * 60)
+                    SpecialScenario.ID_TRAVEL -> ScheduleRule(15 * 60, 25 * 60, 300, 0)
+                    else -> ScheduleRule(15 * 60, 25 * 60, 300, 60 * 60)
+                }
+            }
+        }
+
+        fun defaultScenarioRulesFor(catId: String): Map<String, ScheduleRule> = linkedMapOf(
+            SpecialScenario.KEY_WEEKDAY to defaultRuleFor(catId, SpecialScenario.KEY_WEEKDAY),
+            SpecialScenario.KEY_WEEKEND to defaultRuleFor(catId, SpecialScenario.KEY_WEEKEND),
+            SpecialScenario.ID_HOLIDAY to defaultRuleFor(catId, SpecialScenario.ID_HOLIDAY),
+            SpecialScenario.ID_TRAVEL to defaultRuleFor(catId, SpecialScenario.ID_TRAVEL)
+        )
+
+        fun defaults(): List<CategoryConfig> = listOf(
+            CategoryConfig(
+                id = ID_STUDY,
+                name = "学习网课",
+                colorKey = CategoryPalette.GREEN.key,
+                sortOrder = 0,
+                sharedTimingEnabled = false,
+                scenarioRules = defaultScenarioRulesFor(ID_STUDY)
+            ),
+            CategoryConfig(
+                id = ID_REWARD,
+                name = "限时娱乐",
+                colorKey = CategoryPalette.AMBER.key,
+                sortOrder = 1,
+                sharedTimingEnabled = true,
+                scenarioRules = defaultScenarioRulesFor(ID_REWARD)
+            ),
+            CategoryConfig(
+                id = ID_GAMES,
+                name = "休闲游戏",
+                colorKey = CategoryPalette.PURPLE.key,
+                sortOrder = 2,
+                sharedTimingEnabled = true,
+                scenarioRules = defaultScenarioRulesFor(ID_GAMES)
+            )
+        )
+
+        fun fromJson(obj: JSONObject): CategoryConfig {
+            val id = obj.getString("id")
+            val parsedRules = linkedMapOf<String, ScheduleRule>()
+            val rulesObj = obj.optJSONObject("scenarioRules")
+            if (rulesObj != null) {
+                val keys = rulesObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    rulesObj.optJSONObject(k)?.let { parsedRules[k] = ScheduleRule.fromJson(it) }
+                }
+            }
+            val finalRules = if (parsedRules.isEmpty()) defaultScenarioRulesFor(id) else parsedRules
+            val defaultShared = id != ID_STUDY
+            return CategoryConfig(
+                id = id,
+                name = obj.optString("name", "未命名分类"),
+                colorKey = obj.optString("colorKey", CategoryPalette.BLUE.key),
+                sortOrder = obj.optInt("sortOrder", 0),
+                sharedTimingEnabled = if (obj.has("sharedTimingEnabled")) {
+                    obj.optBoolean("sharedTimingEnabled", defaultShared)
+                } else {
+                    defaultShared
+                },
+                scenarioRules = finalRules
+            )
+        }
+    }
+}
+
+enum class AppPolicyInheritance {
+    /** 完全跟随所属分类当前情景规则（最省心） */
+    FOLLOW_CATEGORY,
+    /** 跟随分类总时长与联动休息，仅单独覆盖本应用的单次/休息档位（适合个别游戏如最低20分钟） */
+    OVERRIDE_SESSION_ONLY,
+    /** 完全独立自定义本应用规则 */
+    CUSTOM_STANDALONE;
+
+    companion object {
+        fun fromName(raw: String?): AppPolicyInheritance =
+            entries.firstOrNull { it.name == raw } ?: FOLLOW_CATEGORY
+    }
+}
+
 data class AppRule(
     val packageName: String,
     val appLabel: String,
     val allowedInLauncher: Boolean = false,
     val categoryId: String = CategoryConfig.ID_REWARD,
-    val singleSessionLimitSec: Int = 900,
-    val cooldownSec: Int = 2700,
+    val policyMode: AppPolicyInheritance = AppPolicyInheritance.FOLLOW_CATEGORY,
+    val singleSessionLimitSec: Int = 15 * 60,
+    val cooldownSec: Int = 25 * 60,
     val mergeWindowSec: Int = 300,
-    val weekdayDailyQuotaSec: Int = 1800,
-    val weekendDailyQuotaSec: Int = 2700,
+    val weekdayDailyQuotaSec: Int = 30 * 60,
+    val weekendDailyQuotaSec: Int = 60 * 60,
     val allowedWindows: List<TimeWindow> = emptyList()
 ) {
     fun dailyQuotaFor(date: LocalDate): Int {
@@ -137,12 +434,52 @@ data class AppRule(
     fun formatWindowsInput(): String =
         allowedWindows.joinToString(", ") { it.formatDisplay() }
 
+    /**
+     * 解析当前生效的最终规则（融合分类当前情景、今日远程娱乐总限覆盖、以及单应用特例覆盖）
+     */
+    fun resolveEffectiveRule(
+        category: CategoryConfig?,
+        activeScenarioId: String,
+        today: LocalDate,
+        todayRewardQuotaOverrideSec: Int? = null
+    ): ScheduleRule {
+        val scheduleKey = SpecialScenario.resolveScheduleKey(activeScenarioId, today)
+        val catRule = category?.ruleForScenario(scheduleKey)
+            ?: CategoryConfig.defaultRuleFor(categoryId, scheduleKey)
+
+        val base = when (policyMode) {
+            AppPolicyInheritance.FOLLOW_CATEGORY -> catRule
+            AppPolicyInheritance.OVERRIDE_SESSION_ONLY -> catRule.copy(
+                singleSessionLimitSec = singleSessionLimitSec,
+                cooldownSec = cooldownSec,
+                mergeWindowSec = mergeWindowSec
+            )
+            AppPolicyInheritance.CUSTOM_STANDALONE -> ScheduleRule(
+                singleSessionLimitSec = singleSessionLimitSec,
+                cooldownSec = cooldownSec,
+                mergeWindowSec = mergeWindowSec,
+                dailyQuotaSec = dailyQuotaFor(today),
+                allowedWindows = allowedWindows
+            )
+        }
+
+        // 若家长通过远程 6 位口令临时修改了今日“娱乐类”总时长（非学习分类），直接应用到当日总限
+        if (todayRewardQuotaOverrideSec != null &&
+            categoryId != CategoryConfig.ID_STUDY &&
+            policyMode != AppPolicyInheritance.CUSTOM_STANDALONE
+        ) {
+            return base.copy(dailyQuotaSec = todayRewardQuotaOverrideSec.coerceAtLeast(0))
+        }
+        return base
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("packageName", packageName)
         put("appLabel", appLabel)
         put("allowedInLauncher", allowedInLauncher)
         put("categoryId", categoryId)
         put("category", categoryId)
+        put("policyMode", policyMode.name)
         put("singleSessionLimitSec", singleSessionLimitSec)
         put("cooldownSec", cooldownSec)
         put("mergeWindowSec", mergeWindowSec)
@@ -164,16 +501,25 @@ data class AppRule(
             val resolvedCatId = obj.optString("categoryId", "").ifBlank {
                 obj.optString("category", CategoryConfig.ID_REWARD)
             }
+            // 老数据若无 policyMode 字段：默认保留老规则（仅针对已开放的旧数据），新建默认 FOLLOW_CATEGORY
+            val mode = if (obj.has("policyMode")) {
+                AppPolicyInheritance.fromName(obj.optString("policyMode"))
+            } else if (obj.optBoolean("allowedInLauncher", false)) {
+                AppPolicyInheritance.CUSTOM_STANDALONE
+            } else {
+                AppPolicyInheritance.FOLLOW_CATEGORY
+            }
             return AppRule(
                 packageName = obj.getString("packageName"),
                 appLabel = obj.optString("appLabel", obj.getString("packageName")),
                 allowedInLauncher = obj.optBoolean("allowedInLauncher", false),
                 categoryId = resolvedCatId,
-                singleSessionLimitSec = obj.optInt("singleSessionLimitSec", 900).coerceAtLeast(0),
-                cooldownSec = obj.optInt("cooldownSec", 2700).coerceAtLeast(0),
+                policyMode = mode,
+                singleSessionLimitSec = obj.optInt("singleSessionLimitSec", 15 * 60).coerceAtLeast(0),
+                cooldownSec = obj.optInt("cooldownSec", 25 * 60).coerceAtLeast(0),
                 mergeWindowSec = obj.optInt("mergeWindowSec", 300).coerceAtLeast(30),
-                weekdayDailyQuotaSec = obj.optInt("weekdayDailyQuotaSec", 1800).coerceAtLeast(0),
-                weekendDailyQuotaSec = obj.optInt("weekendDailyQuotaSec", 2700).coerceAtLeast(0),
+                weekdayDailyQuotaSec = obj.optInt("weekdayDailyQuotaSec", 30 * 60).coerceAtLeast(0),
+                weekendDailyQuotaSec = obj.optInt("weekendDailyQuotaSec", 60 * 60).coerceAtLeast(0),
                 allowedWindows = windows
             )
         }
@@ -183,38 +529,13 @@ data class AppRule(
             appLabel = label,
             allowedInLauncher = true,
             categoryId = categoryId,
+            policyMode = AppPolicyInheritance.FOLLOW_CATEGORY,
             singleSessionLimitSec = 0,
             cooldownSec = 0,
             mergeWindowSec = 300,
             weekdayDailyQuotaSec = 0,
             weekendDailyQuotaSec = 0,
             allowedWindows = emptyList()
-        )
-
-        fun presetEyeCareStudy(pkg: String, label: String, categoryId: String = CategoryConfig.ID_STUDY) = AppRule(
-            packageName = pkg,
-            appLabel = label,
-            allowedInLauncher = true,
-            categoryId = categoryId,
-            singleSessionLimitSec = 40 * 60,
-            cooldownSec = 10 * 60,
-            mergeWindowSec = 5 * 60,
-            weekdayDailyQuotaSec = 0,
-            weekendDailyQuotaSec = 0,
-            allowedWindows = emptyList()
-        )
-
-        fun presetStrictReward(pkg: String, label: String, categoryId: String = CategoryConfig.ID_REWARD) = AppRule(
-            packageName = pkg,
-            appLabel = label,
-            allowedInLauncher = true,
-            categoryId = categoryId,
-            singleSessionLimitSec = 15 * 60,
-            cooldownSec = 45 * 60,
-            mergeWindowSec = 5 * 60,
-            weekdayDailyQuotaSec = 30 * 60,
-            weekendDailyQuotaSec = 45 * 60,
-            allowedWindows = listOf(TimeWindow(18 * 60 + 30, 20 * 60 + 30))
         )
     }
 }
@@ -241,6 +562,10 @@ data class AppRuntimeState(
     }
 
     companion object {
+        const val CATEGORY_STATE_PREFIX = "__cat__:"
+
+        fun categoryStateKey(categoryId: String): String = "$CATEGORY_STATE_PREFIX$categoryId"
+
         fun fromJson(obj: JSONObject): AppRuntimeState = AppRuntimeState(
             packageName = obj.getString("packageName"),
             dateKey = obj.optString("dateKey", ""),
