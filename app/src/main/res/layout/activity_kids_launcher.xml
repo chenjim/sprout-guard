@@ -71,7 +71,7 @@
             android:layout_width="wrap_content"
             android:layout_height="42dp"
             android:layout_marginEnd="4dp"
-            android:text="家长口令"
+            android:text="临时申请"
             android:textSize="14sp" />
 
         <Button
@@ -90,6 +90,58 @@
             android:layout_height="42dp"
             android:text="家长管理"
             android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- 分类下方快捷场景与分类规则触发条（点击均需验证家长密码） -->
+    <LinearLayout
+        android:id="@+id/llCategoryQuickBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#F8FAFC"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="24dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="24dp"
+        android:paddingBottom="6dp">
+
+        <TextView
+            android:id="@+id/tvQuickBarSummary"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="当前情景：日常自动"
+            android:textColor="@color/ink_secondary"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnQuickSwitchScenario"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:minHeight="0dp"
+            android:text="切换情景"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnQuickEditCategoryRule"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:minHeight="0dp"
+            android:text="调整分类规则"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnQuickSingleFocus"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:minHeight="0dp"
+            android:text="单应用锁定"
+            android:textSize="13sp" />
     </LinearLayout>
 
     <TextView

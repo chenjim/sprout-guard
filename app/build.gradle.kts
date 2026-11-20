@@ -11,8 +11,8 @@ android {
         applicationId = "com.tjz.padguard"
         minSdk = 28
         targetSdk = 34
-        versionCode = 103
-        versionName = "1.3.0"
+        versionCode = 104
+        versionName = "1.3.1"
     }
 
     buildTypes {

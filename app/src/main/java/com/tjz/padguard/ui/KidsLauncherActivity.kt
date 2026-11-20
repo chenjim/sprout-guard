@@ -56,6 +56,9 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var tvPermissionBanner: TextView
     private lateinit var llCategoryFilterContainer: LinearLayout
     private lateinit var btnQuickReturnDesktop: Button
+    private lateinit var tvQuickBarSummary: TextView
+    private lateinit var btnQuickEditCategoryRule: Button
+    private lateinit var btnQuickSingleFocus: Button
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var selectedCategoryId: String? = null
@@ -90,6 +93,9 @@ class KidsLauncherActivity : AppCompatActivity() {
         tvPermissionBanner = findViewById(R.id.tvPermissionBanner)
         llCategoryFilterContainer = findViewById(R.id.llCategoryFilterContainer)
         btnQuickReturnDesktop = findViewById(R.id.btnQuickReturnDesktop)
+        tvQuickBarSummary = findViewById(R.id.tvQuickBarSummary)
+        btnQuickEditCategoryRule = findViewById(R.id.btnQuickEditCategoryRule)
+        btnQuickSingleFocus = findViewById(R.id.btnQuickSingleFocus)
 
         rvKidApps.layoutManager = GridLayoutManager(this, 5)
         adapter = KidAppGridAdapter { item -> onAppCardClicked(item) }
@@ -97,6 +103,38 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnParentToken).setOnClickListener {
             showTotpUnlockDialog(targetRule = null)
+        }
+
+        findViewById<Button>(R.id.btnQuickSwitchScenario).setOnClickListener {
+            verifyPinThen("切换情景") {
+                QuickPolicyDialogs.showSwitchScenarioDialog(this) {
+                    rebuildCategoryFilterBar()
+                    refreshCards()
+                }
+            }
+        }
+
+        btnQuickEditCategoryRule.setOnClickListener {
+            val catName = selectedCategoryId?.let { id ->
+                store.getCategoryMap()[id]?.name
+            }
+            val purpose = if (catName != null) "调整「$catName」规则" else "调整分类规则"
+            verifyPinThen(purpose) {
+                QuickPolicyDialogs.showQuickCategoryRulesEntry(this, selectedCategoryId) {
+                    rebuildCategoryFilterBar()
+                    refreshCards()
+                }
+            }
+        }
+
+        btnQuickSingleFocus.setOnClickListener {
+            val purpose = if (store.getSingleAppFocus().active) "结束单应用锁定" else "开启单应用锁定"
+            verifyPinThen(purpose) {
+                QuickPolicyDialogs.showQuickSingleAppFocusDialog(this) {
+                    rebuildCategoryFilterBar()
+                    refreshCards()
+                }
+            }
         }
 
         findViewById<Button>(R.id.btnParentAdmin).setOnClickListener {
@@ -245,10 +283,10 @@ class KidsLauncherActivity : AppCompatActivity() {
         } else if (singleFocus.active && !store.isPermanentUnlocked) {
             tvPermissionBanner.visibility = View.VISIBLE
             val limitDesc = if (singleFocus.unlimitedDuringFocus) "本次不限时零遮拦" else "按原规则计时"
-            tvPermissionBanner.text = "单应用专注锁定中：当前仅开放「${singleFocus.appLabel}」（$limitDesc），其它应用均已禁止。"
+            tvPermissionBanner.text = "单应用专注中：当前仅开放「${singleFocus.appLabel}」（$limitDesc），其它应用已暂停开放。"
         } else if (inSleep && !store.isPermanentUnlocked) {
             tvPermissionBanner.visibility = View.VISIBLE
-            tvPermissionBanner.text = "睡眠休息时段生效中（${sleepCfg.formatDisplay()}）：点右上角「家长口令」或点任意应用输 1 个 6 位码即可临时放行。"
+            tvPermissionBanner.text = "睡眠休息时段（${sleepCfg.formatDisplay()}）：点右上角「临时申请」或点应用输入 6 位口令可临时放行。"
         } else {
             tvPermissionBanner.visibility = View.GONE
         }
@@ -260,20 +298,14 @@ class KidsLauncherActivity : AppCompatActivity() {
             rewardOv == 0 -> " · 今日娱乐总时不限"
             else -> " · 今日娱乐总限${rewardOv / 60}分"
         }
-        val focusSuffix = if (singleFocus.active && !store.isPermanentUnlocked) {
-            " · 仅限「${singleFocus.appLabel}」"
-        } else ""
         val modeLabel = when {
-            store.isPermanentUnlocked ->
-                "管控已永久解开（点右上角可随时重新开启）"
-            KioskController.isDeviceOwner(this) ->
-                "硬件级锁定 · $scenarioDesc$ovSuffix$focusSuffix"
-            else ->
-                "标准守护 · $scenarioDesc$ovSuffix$focusSuffix"
+            store.isPermanentUnlocked -> "已暂停管控（点右上角重新开启）"
+            singleFocus.active -> "单应用专注 · 仅「${singleFocus.appLabel}」"
+            else -> "专注守护中 · $scenarioDesc"
         }
         tvHeaderSubtitle.text = modeLabel
         btnQuickReturnDesktop.text = if (store.isPermanentUnlocked) {
-            "开启管控锁定"
+            "开启管控"
         } else {
             "回原桌面"
         }
@@ -282,6 +314,29 @@ class KidsLauncherActivity : AppCompatActivity() {
         val categoryMap = categoryList.associateBy { it.id }
         val fallbackCategory = categoryList.first()
         val activeScenario = store.resolveEffectiveScenarioId(today)
+
+        // 更新分类下方快捷条文案与按钮
+        val selectedCat = selectedCategoryId?.let { categoryMap[it] }
+        if (selectedCat != null) {
+            val scheduleKey = com.tjz.padguard.policy.SpecialScenario.resolveScheduleKey(activeScenario, today)
+            val catRule = selectedCat.ruleForScenario(scheduleKey)
+            val ruleSummary = if (catRule.isCompletelyUnlimited) {
+                "不限时 · 零遮拦"
+            } else {
+                val single = TimeFormatters.formatMinutesSummary(catRule.singleSessionLimitSec)
+                val cd = if (catRule.singleSessionLimitSec > 0) "/休${catRule.cooldownSec / 60}分" else ""
+                val effectiveDaily = if (rewardOv != null && selectedCat.id != CategoryConfig.ID_STUDY) rewardOv else catRule.dailyQuotaSec
+                val daily = if (effectiveDaily > 0) " · 今日上限${TimeFormatters.formatMinutesSummary(effectiveDaily)}" else " · 日总量不限"
+                "单次$single$cd$daily"
+            }
+            val shareDesc = if (selectedCat.sharedTimingEnabled) "共享计时" else "独立计时"
+            tvQuickBarSummary.text = "【${selectedCat.name}】$scenarioDesc · $ruleSummary（$shareDesc）"
+            btnQuickEditCategoryRule.text = "调整「${selectedCat.name}」规则"
+        } else {
+            tvQuickBarSummary.text = "当前情景：$scenarioDesc$ovSuffix"
+            btnQuickEditCategoryRule.text = "调整分类规则"
+        }
+        btnQuickSingleFocus.text = if (singleFocus.active) "结束单应用锁定" else "单应用锁定"
 
         val pm = packageManager
         val states = store.getAllStates()
@@ -381,14 +436,14 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         val title = if (targetRule != null) {
-            "「${targetRule.appLabel}」当前受限锁定中"
+            "「${targetRule.appLabel}」临时申请"
         } else {
-            "输入家长 6 位离线口令"
+            "临时申请（输入 6 位口令）"
         }
         val msg = if (targetRule != null) {
             "只需 1 个 6 位口令即可解锁：支持单次加时（同时绕过睡眠与冷却）、临时关睡眠或调整今日娱乐时长。"
         } else {
-            "支持单次临时访问（+10/15/20/30分）、临时关闭本次睡眠限制、切换节假日/旅游情景或调整今日娱乐总时长。"
+            "请输入家长提供的 6 位口令：支持单次临时访问（+10/15/20/30分）、临时关闭本次睡眠、切换情景或调整今日娱乐总时长。"
         }
 
         AlertDialog.Builder(this)
@@ -405,7 +460,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                         AuditLogStore.get(this).logEvent(
                             AuditEventType.TOTP_FAIL,
                             "离线口令连续失败已锁定",
-                            "入口：${targetRule?.appLabel ?: "主桌面家长口令"}（剩余冷却 ${outcome.remainingSec} 秒）",
+                            "入口：${targetRule?.appLabel ?: "主桌面临时申请"}（剩余冷却 ${outcome.remainingSec} 秒）",
                             targetRule?.packageName.orEmpty()
                         )
                         Toast.makeText(this, "连续输错次数过多，请 ${outcome.remainingSec} 秒后再试", Toast.LENGTH_LONG).show()
@@ -414,7 +469,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                         AuditLogStore.get(this).logEvent(
                             AuditEventType.TOTP_FAIL,
                             "离线口令验证失败",
-                            "入口：${targetRule?.appLabel ?: "主桌面家长口令"}（输入无效或已重放）",
+                            "入口：${targetRule?.appLabel ?: "主桌面临时申请"}（输入无效或已重放）",
                             targetRule?.packageName.orEmpty()
                         )
                         Toast.makeText(this, "口令无效或已使用过", Toast.LENGTH_SHORT).show()
