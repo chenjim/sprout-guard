@@ -13,6 +13,9 @@ sealed class TotpAction(val actionKey: String, val displayLabel: String) {
     /** 远程临时关闭本次睡眠时间限制（天亮后自动恢复） */
     data object BypassSleepOnce : TotpAction("SLEEP_BYPASS", "临时关闭本次睡眠限制")
 
+    /** 远程结束单应用专注锁定（恢复正常受控桌面） */
+    data object ExitSingleAppFocus : TotpAction("EXIT_SINGLE_FOCUS", "结束单应用专注锁定")
+
     /** 远程切换今日情景 */
     data object ScenarioAuto : TotpAction("SCENARIO_AUTO", "今日恢复「日常自动」")
     data object ScenarioHoliday : TotpAction("SCENARIO_HOLIDAY", "今日切为「节假日居家」")
@@ -39,6 +42,7 @@ object TotpExtensionVerifier {
         TotpAction.AppBonus(20),
         TotpAction.AppBonus(30),
         TotpAction.BypassSleepOnce,
+        TotpAction.ExitSingleAppFocus,
         TotpAction.ScenarioHoliday,
         TotpAction.ScenarioTravel,
         TotpAction.ScenarioAuto,

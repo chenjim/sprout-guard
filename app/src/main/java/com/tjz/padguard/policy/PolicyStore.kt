@@ -145,6 +145,10 @@ class PolicyStore private constructor(appContext: Context) {
                 sleepBypassUntilEpochSec = maxOf(endEpoch, nowEpochSec + 3600L)
                 "验证成功！已临时关闭本次睡眠限制（次日自动恢复）"
             }
+            is TotpAction.ExitSingleAppFocus -> {
+                clearSingleAppFocus()
+                "验证成功！已结束单应用专注锁定，恢复正常受控桌面"
+            }
             is TotpAction.ScenarioAuto -> {
                 setTodayScenarioOverride(today, SpecialScenario.ACTIVE_AUTO)
                 clearTodayRewardQuotaOverride()
@@ -344,6 +348,28 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putLong(KEY_SLEEP_BYPASS_UNTIL, value).apply()
         }
 
+    // ---- 单应用专注锁定（只允许使用这 1 个软件，其它全部禁止） ----
+
+    fun getSingleAppFocus(): SingleAppFocusConfig = synchronized(lock) {
+        val raw = prefs.getString(KEY_SINGLE_APP_FOCUS_JSON, null) ?: return SingleAppFocusConfig()
+        runCatching { SingleAppFocusConfig.fromJson(JSONObject(raw)) }
+            .getOrDefault(SingleAppFocusConfig())
+    }
+
+    fun enableSingleAppFocus(packageName: String, appLabel: String, unlimitedDuringFocus: Boolean) = synchronized(lock) {
+        val cfg = SingleAppFocusConfig(
+            active = true,
+            packageName = packageName,
+            appLabel = appLabel,
+            unlimitedDuringFocus = unlimitedDuringFocus
+        )
+        prefs.edit().putString(KEY_SINGLE_APP_FOCUS_JSON, cfg.toJson().toString()).apply()
+    }
+
+    fun clearSingleAppFocus() = synchronized(lock) {
+        prefs.edit().putString(KEY_SINGLE_APP_FOCUS_JSON, SingleAppFocusConfig().toJson().toString()).apply()
+    }
+
     // ---- 可保存的常用单次/休息时间档位 ----
 
     fun getTimePresets(): List<TimePreset> = synchronized(lock) {
@@ -514,10 +540,42 @@ class PolicyStore private constructor(appContext: Context) {
     ): Pair<String, AppEvaluation> {
         val activeScenario = resolveEffectiveScenarioId(today)
         val rewardOv = getTodayRewardQuotaOverrideSec(today)
-        val effectiveSchedule = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
+        val singleFocus = getSingleAppFocus()
         val stateKey = stateKeyFor(rule, category)
         val targetState = states[stateKey] ?: AppRuntimeState(stateKey, today.toString())
         val appOwnBonus = states[rule.packageName]?.bonusGraceUntilEpochSec ?: 0L
+
+        if (singleFocus.active && singleFocus.packageName.isNotBlank()) {
+            if (rule.packageName != singleFocus.packageName) {
+                return stateKey to AppEvaluation(
+                    updatedState = targetState,
+                    isAllowedNow = false,
+                    blockReason = com.tjz.padguard.engine.BlockReason.SingleAppFocusOnly(singleFocus.appLabel)
+                )
+            }
+            val focusSchedule = if (singleFocus.unlimitedDuringFocus) {
+                ScheduleRule.unlimited()
+            } else {
+                rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
+            }
+            val eval = SessionStateMachine.evaluateSchedule(
+                allowedInLauncher = true,
+                schedule = focusSchedule,
+                rawState = targetState,
+                appBonusGraceUntilEpochSec = appOwnBonus,
+                sleepSchedule = getSleepSchedule(),
+                sleepBypassUntilEpochSec = sleepBypassUntilEpochSec,
+                nowEpochSec = nowEpochSec,
+                today = today,
+                minuteOfDay = minuteOfDay,
+                isForegroundTick = isForegroundTick,
+                deltaSec = deltaSec,
+                warningLeadSec = warningLeadSec
+            )
+            return stateKey to eval
+        }
+
+        val effectiveSchedule = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
 
         val eval = SessionStateMachine.evaluateSchedule(
             allowedInLauncher = rule.allowedInLauncher,
@@ -587,6 +645,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_SPECIAL_SCENARIOS_JSON = "special_scenarios_json"
         private const val KEY_SLEEP_SCHEDULE_JSON = "sleep_schedule_json"
         private const val KEY_SLEEP_BYPASS_UNTIL = "sleep_bypass_until_epoch_sec"
+        private const val KEY_SINGLE_APP_FOCUS_JSON = "single_app_focus_json"
         private const val KEY_TIME_PRESETS_JSON = "time_presets_json"
         private const val KEY_CATEGORIES_JSON = "categories_json"
         private const val KEY_RULES_JSON = "app_rules_json"

@@ -278,6 +278,32 @@ data class SleepScheduleConfig(
 }
 
 /**
+ * 单应用专注锁定配置：开启后仅允许使用这 1 个应用，其它所有应用一律锁定不可打开
+ */
+data class SingleAppFocusConfig(
+    val active: Boolean = false,
+    val packageName: String = "",
+    val appLabel: String = "",
+    val unlimitedDuringFocus: Boolean = true
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("active", active)
+        put("packageName", packageName)
+        put("appLabel", appLabel)
+        put("unlimitedDuringFocus", unlimitedDuringFocus)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): SingleAppFocusConfig = SingleAppFocusConfig(
+            active = obj.optBoolean("active", false),
+            packageName = obj.optString("packageName", ""),
+            appLabel = obj.optString("appLabel", ""),
+            unlimitedDuringFocus = obj.optBoolean("unlimitedDuringFocus", true)
+        )
+    }
+}
+
+/**
  * 家长可自由增删改名、选色、配置多情景规则与共享计时的动态应用分类
  */
 data class CategoryConfig(

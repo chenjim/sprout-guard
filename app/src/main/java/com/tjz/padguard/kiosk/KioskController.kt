@@ -16,7 +16,10 @@ import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import com.tjz.padguard.admin.GuardDeviceAdminReceiver
+import com.tjz.padguard.audit.AuditEventType
+import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.engine.SessionStateMachine
+import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.ui.KidsLauncherActivity
@@ -132,6 +135,8 @@ object KioskController {
         val toSuspend = mutableListOf<String>()
         val toUnsuspend = mutableListOf<String>()
 
+        val singleFocus = store.getSingleAppFocus()
+
         for ((pkg, rule) in rules) {
             if (pkg == context.packageName) continue
             val (_, eval) = store.evaluateApp(
@@ -144,13 +149,38 @@ object KioskController {
                 isForegroundTick = false,
                 deltaSec = 0
             )
-            if (rule.allowedInLauncher && eval.isAllowedNow) {
+            if (eval.isAllowedNow && (rule.allowedInLauncher || (singleFocus.active && pkg == singleFocus.packageName))) {
                 allowedPackagesForLockTask.add(pkg)
                 toUnsuspend.add(pkg)
             } else if (rule.allowedInLauncher && !eval.isAllowedNow) {
                 toSuspend.add(pkg)
             } else {
                 toUnsuspend.add(pkg)
+            }
+        }
+
+        // 若单应用专注目标未事先加入 rules，同样将其加入 LockTask 白名单并解挂
+        if (singleFocus.active && singleFocus.packageName.isNotBlank() && !rules.containsKey(singleFocus.packageName)) {
+            val syntheticRule = AppRule(
+                packageName = singleFocus.packageName,
+                appLabel = singleFocus.appLabel,
+                allowedInLauncher = true
+            )
+            val (_, eval) = store.evaluateApp(
+                rule = syntheticRule,
+                category = null,
+                states = states,
+                nowEpochSec = nowEpoch,
+                today = today,
+                minuteOfDay = minuteOfDay,
+                isForegroundTick = false,
+                deltaSec = 0
+            )
+            if (eval.isAllowedNow) {
+                allowedPackagesForLockTask.add(singleFocus.packageName)
+                toUnsuspend.add(singleFocus.packageName)
+            } else {
+                toSuspend.add(singleFocus.packageName)
             }
         }
 
@@ -204,6 +234,11 @@ object KioskController {
         val store = PolicyStore.get(activity)
         lastExitToDesktopMs = SystemClock.elapsedRealtime()
         store.guardMode = GuardMode.TEMP_DESKTOP_KEEP_GUARD
+        AuditLogStore.get(activity).logEvent(
+            AuditEventType.UNLOCK_MODE,
+            "临时回桌面（保持管控）",
+            "家长密码验证后切回小米原桌面，控时与拦截规则继续生效"
+        )
         releaseLockAndOpenSystemHome(activity)
     }
 
@@ -215,6 +250,11 @@ object KioskController {
         val store = PolicyStore.get(activity)
         lastExitToDesktopMs = SystemClock.elapsedRealtime()
         store.guardMode = GuardMode.TEMP_DESKTOP_UNLOCKED
+        AuditLogStore.get(activity).logEvent(
+            AuditEventType.UNLOCK_MODE,
+            "临时回桌面（一次性解锁）",
+            "已临时解除锁定与拦截，下次进入本软件自动恢复受控锁定"
+        )
         releaseLockAndOpenSystemHome(activity)
     }
 
@@ -228,6 +268,11 @@ object KioskController {
         if (enabled) {
             lastExitToDesktopMs = SystemClock.elapsedRealtime()
             store.guardMode = GuardMode.PERMANENT_UNLOCKED
+            AuditLogStore.get(activity).logEvent(
+                AuditEventType.UNLOCK_MODE,
+                "开启永久解开（暂停管控）",
+                "已交还默认桌面并暂停所有控时与拦截规则"
+            )
             if (launchHomeIfEnabled) {
                 releaseLockAndOpenSystemHome(activity)
             } else {
@@ -239,6 +284,11 @@ object KioskController {
                 }
             }
         } else {
+            AuditLogStore.get(activity).logEvent(
+                AuditEventType.UNLOCK_MODE,
+                "手动恢复受控锁定",
+                "家长关闭永久解开开关，重新激活硬件级桌面锁定"
+            )
             activateChildGuardNow(activity)
         }
     }
@@ -302,6 +352,11 @@ object KioskController {
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
             restoreFullScreenGestureIfNeeded(activity)
+            AuditLogStore.get(activity).logEvent(
+                AuditEventType.PERM_ACTION,
+                "解除 Device Owner 最高权限",
+                "家长主动释放 Device Owner 管控权限并允许卸载本软件"
+            )
             @Suppress("DEPRECATION")
             dpm.clearDeviceOwnerApp(activity.packageName)
             true

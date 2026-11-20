@@ -30,6 +30,8 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tjz.padguard.R
+import com.tjz.padguard.audit.AuditEventType
+import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.policy.AppRule
@@ -98,7 +100,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnParentAdmin).setOnClickListener {
-            verifyPinThen {
+            verifyPinThen("进入家长管理") {
                 startActivity(Intent(this, ParentDashboardActivity::class.java))
             }
         }
@@ -110,7 +112,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                 refreshCards()
                 Toast.makeText(this, "已重新开启受控锁定模式", Toast.LENGTH_SHORT).show()
             } else {
-                verifyPinThen {
+                verifyPinThen("回原桌面") {
                     showReturnDesktopDialog()
                 }
             }
@@ -128,6 +130,11 @@ class KidsLauncherActivity : AppCompatActivity() {
         if (KioskController.shouldAutoRelockOnLauncherResume(this)) {
             val prevMode = store.guardMode
             store.guardMode = GuardMode.LOCKED
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.UNLOCK_MODE,
+                "返回应用自动重锁",
+                "从临时回桌面状态（${prevMode.name}）返回受控桌面，已自动重新开启硬件级锁定"
+            )
             if (prevMode == GuardMode.TEMP_DESKTOP_UNLOCKED) {
                 Toast.makeText(this, "已自动重新开启管控锁定", Toast.LENGTH_SHORT).show()
             }
@@ -230,10 +237,15 @@ class KidsLauncherActivity : AppCompatActivity() {
         val hasUsagePerm = KioskController.hasUsageStatsPermission(this)
         val sleepCfg = store.getSleepSchedule()
         val inSleep = sleepCfg.isInSleepWindow(minuteOfDay) && store.sleepBypassUntilEpochSec <= nowEpoch
+        val singleFocus = store.getSingleAppFocus()
 
         if (!hasUsagePerm) {
             tvPermissionBanner.visibility = View.VISIBLE
             tvPermissionBanner.text = "提示：尚未开启「使用情况访问权限」，点击右上角「家长管理」完成初始化设置。"
+        } else if (singleFocus.active && !store.isPermanentUnlocked) {
+            tvPermissionBanner.visibility = View.VISIBLE
+            val limitDesc = if (singleFocus.unlimitedDuringFocus) "本次不限时零遮拦" else "按原规则计时"
+            tvPermissionBanner.text = "单应用专注锁定中：当前仅开放「${singleFocus.appLabel}」（$limitDesc），其它应用均已禁止。"
         } else if (inSleep && !store.isPermanentUnlocked) {
             tvPermissionBanner.visibility = View.VISIBLE
             tvPermissionBanner.text = "睡眠休息时段生效中（${sleepCfg.formatDisplay()}）：点右上角「家长口令」或点任意应用输 1 个 6 位码即可临时放行。"
@@ -248,13 +260,16 @@ class KidsLauncherActivity : AppCompatActivity() {
             rewardOv == 0 -> " · 今日娱乐总时不限"
             else -> " · 今日娱乐总限${rewardOv / 60}分"
         }
+        val focusSuffix = if (singleFocus.active && !store.isPermanentUnlocked) {
+            " · 仅限「${singleFocus.appLabel}」"
+        } else ""
         val modeLabel = when {
             store.isPermanentUnlocked ->
                 "管控已永久解开（点右上角可随时重新开启）"
             KioskController.isDeviceOwner(this) ->
-                "硬件级锁定 · $scenarioDesc$ovSuffix"
+                "硬件级锁定 · $scenarioDesc$ovSuffix$focusSuffix"
             else ->
-                "标准守护 · $scenarioDesc$ovSuffix"
+                "标准守护 · $scenarioDesc$ovSuffix$focusSuffix"
         }
         tvHeaderSubtitle.text = modeLabel
         btnQuickReturnDesktop.text = if (store.isPermanentUnlocked) {
@@ -270,15 +285,35 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         val pm = packageManager
         val states = store.getAllStates()
-        val items = store.getAllRules().values
-            .filter { it.allowedInLauncher && it.packageName != packageName }
-            .filter { selectedCategoryId == null || it.categoryId == selectedCategoryId }
+        val allRules = store.getAllRules()
+
+        val sourceRules: List<AppRule> = if (singleFocus.active && singleFocus.packageName.isNotBlank() && !store.isPermanentUnlocked) {
+            val existing = allRules[singleFocus.packageName]
+            listOf(
+                existing?.copy(allowedInLauncher = true) ?: AppRule(
+                    packageName = singleFocus.packageName,
+                    appLabel = singleFocus.appLabel,
+                    allowedInLauncher = true,
+                    categoryId = fallbackCategory.id
+                )
+            )
+        } else {
+            allRules.values
+                .filter { it.allowedInLauncher && it.packageName != packageName }
+                .filter { selectedCategoryId == null || it.categoryId == selectedCategoryId }
+        }
+
+        val items = sourceRules
             .mapNotNull { rule ->
                 val launchIntent = pm.getLaunchIntentForPackage(rule.packageName) ?: return@mapNotNull null
                 val appInfo = runCatching { pm.getApplicationInfo(rule.packageName, 0) }.getOrNull()
                     ?: return@mapNotNull null
                 val cat = categoryMap[rule.categoryId] ?: fallbackCategory
-                val effSchedule = rule.resolveEffectiveRule(cat, activeScenario, today, rewardOv)
+                val effSchedule = if (singleFocus.active && rule.packageName == singleFocus.packageName && singleFocus.unlimitedDuringFocus) {
+                    ScheduleRule.unlimited()
+                } else {
+                    rule.resolveEffectiveRule(cat, activeScenario, today, rewardOv)
+                }
                 val (_, eval) = store.evaluateApp(
                     rule = rule,
                     category = cat,
@@ -367,9 +402,21 @@ class KidsLauncherActivity : AppCompatActivity() {
                 val nowTime = LocalTime.now()
                 when (val outcome = store.verifyAndConsumeTotpAction(code, nowEpoch)) {
                     is TotpVerifyOutcome.LockedOut -> {
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.TOTP_FAIL,
+                            "离线口令连续失败已锁定",
+                            "入口：${targetRule?.appLabel ?: "主桌面家长口令"}（剩余冷却 ${outcome.remainingSec} 秒）",
+                            targetRule?.packageName.orEmpty()
+                        )
                         Toast.makeText(this, "连续输错次数过多，请 ${outcome.remainingSec} 秒后再试", Toast.LENGTH_LONG).show()
                     }
                     is TotpVerifyOutcome.Invalid -> {
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.TOTP_FAIL,
+                            "离线口令验证失败",
+                            "入口：${targetRule?.appLabel ?: "主桌面家长口令"}（输入无效或已重放）",
+                            targetRule?.packageName.orEmpty()
+                        )
                         Toast.makeText(this, "口令无效或已使用过", Toast.LENGTH_SHORT).show()
                     }
                     is TotpVerifyOutcome.Success -> {
@@ -377,6 +424,12 @@ class KidsLauncherActivity : AppCompatActivity() {
                         if (action is TotpAction.AppBonus) {
                             if (targetRule != null) {
                                 store.grantTemporaryBonus(targetRule.packageName, action.minutes, nowEpoch, today)
+                                AuditLogStore.get(this).logEvent(
+                                    AuditEventType.TOTP_SUCCESS,
+                                    "口令放行「${targetRule.appLabel}」+${action.minutes}分",
+                                    "通过 6 位离线口令临时放行（同时绕过睡眠/冷却/日限额）",
+                                    targetRule.packageName
+                                )
                                 KioskController.syncEnforcementPolicies(this)
                                 refreshCards()
                                 Toast.makeText(
@@ -389,6 +442,11 @@ class KidsLauncherActivity : AppCompatActivity() {
                             }
                         } else {
                             val resultText = store.applyGlobalTotpAction(action, nowEpoch, today, nowTime)
+                            AuditLogStore.get(this).logEvent(
+                                AuditEventType.TOTP_SUCCESS,
+                                "离线指令生效：${action.displayLabel}",
+                                resultText
+                            )
                             KioskController.syncEnforcementPolicies(this)
                             refreshCards()
                             Toast.makeText(this, resultText, Toast.LENGTH_LONG).show()
@@ -412,6 +470,12 @@ class KidsLauncherActivity : AppCompatActivity() {
             .setItems(labels) { _, which ->
                 val chosen = managed[which]
                 store.grantTemporaryBonus(chosen.packageName, minutes, nowEpoch, today)
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.TOTP_SUCCESS,
+                    "口令放行「${chosen.appLabel}」+${minutes}分",
+                    "从主桌面家长口令选择临时放行",
+                    chosen.packageName
+                )
                 KioskController.syncEnforcementPolicies(this)
                 refreshCards()
                 Toast.makeText(this, "已为「${chosen.appLabel}」临时放行 $minutes 分钟", Toast.LENGTH_LONG).show()
@@ -445,6 +509,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                     Toast.makeText(this, "请输入 4 到 8 位纯数字密码", Toast.LENGTH_SHORT).show()
                 } else {
                     store.setupOrUpdatePin(pin)
+                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_SUCCESS, "首次设置家长密码", "初始化完成并进入家长管理台")
                     dialog.dismiss()
                     startActivity(Intent(this, ParentDashboardActivity::class.java))
                 }
@@ -453,7 +518,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun verifyPinThen(onVerified: () -> Unit) {
+    private fun verifyPinThen(purpose: String, onVerified: () -> Unit) {
         if (!store.isPinConfigured()) {
             promptInitialPinSetup()
             return
@@ -469,13 +534,15 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         AlertDialog.Builder(this)
-            .setTitle("验证家长身份")
+            .setTitle("验证家长身份（$purpose）")
             .setView(container)
             .setPositiveButton("确认") { _, _ ->
                 val pin = input.text?.toString().orEmpty()
                 if (store.verifyPin(pin)) {
+                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_SUCCESS, "家长密码验证通过", "用途：$purpose")
                     onVerified()
                 } else {
+                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "家长密码输入错误", "用途：$purpose（输入长度 ${pin.length} 位）")
                     Toast.makeText(this, "家长密码错误", Toast.LENGTH_SHORT).show()
                 }
             }

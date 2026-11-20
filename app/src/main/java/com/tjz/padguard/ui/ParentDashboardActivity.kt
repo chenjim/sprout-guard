@@ -27,6 +27,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tjz.padguard.R
+import com.tjz.padguard.audit.AuditEventType
+import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.policy.AppPolicyInheritance
 import com.tjz.padguard.policy.AppRule
@@ -75,6 +77,12 @@ class ParentDashboardActivity : AppCompatActivity() {
             onQuickBonus15 = { item ->
                 val now = System.currentTimeMillis() / 1000L
                 store.grantTemporaryBonus(item.packageName, 15, now, LocalDate.now())
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "管理台临时加时「${item.label}」+15分",
+                    "家长在管理台手动临时解封并增加 15 分钟",
+                    item.packageName
+                )
                 KioskController.syncEnforcementPolicies(this)
                 loadInstalledApps()
                 Toast.makeText(this, "已为「${item.label}」临时解封并增加 15 分钟", Toast.LENGTH_SHORT).show()
@@ -90,6 +98,11 @@ class ParentDashboardActivity : AppCompatActivity() {
                 Toast.makeText(this, "已永久解开管控（可随时取消勾选重新开启）", Toast.LENGTH_LONG).show()
             } else {
                 store.guardMode = GuardMode.LOCKED
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.UNLOCK_MODE,
+                    "管理台关闭永久解开开关",
+                    "已恢复受控锁定模式"
+                )
                 KioskController.syncEnforcementPolicies(this)
                 refreshDiagnosticBar()
                 Toast.makeText(this, "已重新开启受控锁定模式", Toast.LENGTH_SHORT).show()
@@ -101,6 +114,10 @@ class ParentDashboardActivity : AppCompatActivity() {
                 KioskController.activateChildGuardNow(this)
             }
             finish()
+        }
+
+        findViewById<Button>(R.id.btnUsageReport).setOnClickListener {
+            startActivity(Intent(this, UsageReportActivity::class.java))
         }
 
         findViewById<Button>(R.id.btnScenarioAndSleep).setOnClickListener {
@@ -128,6 +145,11 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
 
         btnGrantUsagePerm.setOnClickListener {
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.PERM_ACTION,
+                "申请使用情况统计权限",
+                "跳转系统使用情况访问设置页"
+            )
             startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         }
 
@@ -158,14 +180,18 @@ class ParentDashboardActivity : AppCompatActivity() {
         val sleepCfg = store.getSleepSchedule()
         val sleepDesc = when {
             !sleepCfg.enabled -> "未开启"
-            store.sleepBypassUntilEpochSec > nowEpoch -> "${sleepCfg.formatDisplay()}(本次已临时跳过)"
+            store.sleepBypassUntilEpochSec > nowEpoch -> "${sleepCfg.formatDisplay()}(本次已跳过)"
             else -> sleepCfg.formatDisplay()
         }
+        val singleFocus = store.getSingleAppFocus()
 
         tvSystemStatusSummary.text = buildString {
             append("v").append(verName).append("(").append(verCode).append(")")
             append("  |  管控: ").append(guardStatusLabel)
             append("  |  情景: ").append(store.describeActiveScenario(today))
+            if (singleFocus.active) {
+                append("  |  单应用锁定: ").append(singleFocus.appLabel)
+            }
             append("  |  睡眠: ").append(sleepDesc)
             append("  |  DO: ").append(if (isDo) "已激活" else "未激活")
         }
@@ -215,8 +241,17 @@ class ParentDashboardActivity : AppCompatActivity() {
         val today = LocalDate.now()
         val sleepCfg = store.getSleepSchedule()
         val rewardOv = store.getTodayRewardQuotaOverrideSec(today)
+        val singleFocus = store.getSingleAppFocus()
+
+        val focusLabel = if (singleFocus.active) {
+            "单应用专注锁定中：仅「${singleFocus.appLabel}」（点此结束或更换）"
+        } else {
+            "单应用专注锁定（只允许用某 1 个应用，其它全部禁止）"
+        }
+
         val items = mutableListOf(
             "切换当前情景（当前：${store.describeActiveScenario(today)}）",
+            focusLabel,
             "管理特殊情景档位（节假日居家 / 出行旅游 / 自定义）",
             "睡眠时间设置（${if (sleepCfg.enabled) sleepCfg.formatDisplay() else "未开启"}）",
             "管理常用时间档位预设（10/20、15/25、20/30 等）"
@@ -227,15 +262,17 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
 
         AlertDialog.Builder(this)
-            .setTitle("情景模式 · 睡眠时间 · 预设档位")
+            .setTitle("情景模式 · 单应用锁定 · 睡眠时间")
             .setItems(items.toTypedArray()) { _, which ->
                 when (which) {
                     0 -> showSwitchActiveScenarioDialog()
-                    1 -> showManageSpecialScenariosDialog()
-                    2 -> showSleepScheduleDialog()
-                    3 -> showManageTimePresetsDialog()
-                    4 -> {
+                    1 -> showSingleAppFocusDialog()
+                    2 -> showManageSpecialScenariosDialog()
+                    3 -> showSleepScheduleDialog()
+                    4 -> showManageTimePresetsDialog()
+                    5 -> {
                         store.clearTodayRewardQuotaOverride()
+                        AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除今日远程娱乐总限覆盖", "已恢复当前情景默认娱乐总时长")
                         KioskController.syncEnforcementPolicies(this)
                         refreshDiagnosticBar()
                         loadInstalledApps()
@@ -244,6 +281,87 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun showSingleAppFocusDialog() {
+        val current = store.getSingleAppFocus()
+        if (current.active) {
+            val limitDesc = if (current.unlimitedDuringFocus) "专注期间不限时零遮拦" else "按该应用原控时规则计时"
+            AlertDialog.Builder(this)
+                .setTitle("单应用专注锁定中")
+                .setMessage("当前仅允许使用「${current.appLabel}」（$limitDesc），其它所有应用均已禁止。")
+                .setPositiveButton("结束单应用专注（恢复正常桌面）") { _, _ ->
+                    store.clearSingleAppFocus()
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        "结束单应用专注锁定",
+                        "已解除「${current.appLabel}」独享锁定，恢复全部已开放应用",
+                        current.packageName
+                    )
+                    KioskController.syncEnforcementPolicies(this)
+                    refreshDiagnosticBar()
+                    loadInstalledApps()
+                    Toast.makeText(this, "已结束单应用专注，恢复正常受控桌面", Toast.LENGTH_SHORT).show()
+                }
+                .setNeutralButton("更换锁定应用") { _, _ ->
+                    showPickSingleFocusAppDialog()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        } else {
+            showPickSingleFocusAppDialog()
+        }
+    }
+
+    private fun showPickSingleFocusAppDialog() {
+        val pm = packageManager
+        val launcherQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(launcherQuery, PackageManager.MATCH_ALL)
+            .map { it.activityInfo.packageName }
+            .distinct()
+            .filter { it != packageName && it != "com.miui.home" }
+            .mapNotNull { pkg ->
+                val ai = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
+                pkg to ai.loadLabel(pm).toString()
+            }
+            .sortedBy { it.second }
+
+        if (apps.isEmpty()) return
+        val labels = apps.map { it.second }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("选择唯一允许使用的应用（其它全部禁止）")
+            .setItems(labels) { _, which ->
+                val (pkg, label) = apps[which]
+                confirmEnableSingleAppFocus(pkg, label)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmEnableSingleAppFocus(pkg: String, label: String) {
+        val options = arrayOf(
+            "开启单应用锁定（本次不限时 · 零遮拦，适合网课/作业）",
+            "开启单应用锁定（仍按该应用原规则计时与休息）"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("仅允许使用「$label」")
+            .setItems(options) { _, which ->
+                val unlimited = (which == 0)
+                store.enableSingleAppFocus(pkg, label, unlimited)
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "开启单应用专注锁定「$label」",
+                    if (unlimited) "仅开放此应用，本次不限时零遮拦" else "仅开放此应用，按原规则计时",
+                    pkg
+                )
+                KioskController.syncEnforcementPolicies(this)
+                refreshDiagnosticBar()
+                loadInstalledApps()
+                Toast.makeText(this, "已锁定为仅允许「$label」，其它软件全部禁止", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("取消", null)
             .show()
     }
 
@@ -263,6 +381,11 @@ class ParentDashboardActivity : AppCompatActivity() {
             .setSingleChoiceItems(labels.toTypedArray(), checkedIdx) { dialog, which ->
                 store.activeScenarioId = ids[which]
                 store.clearTodayRewardQuotaOverride()
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "切换全局情景：${labels[which]}",
+                    "scenarioId=${ids[which]}"
+                )
                 KioskController.syncEnforcementPolicies(this)
                 refreshDiagnosticBar()
                 loadInstalledApps()
@@ -370,6 +493,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             setOnClickListener {
                 if (store.sleepBypassUntilEpochSec > System.currentTimeMillis() / 1000L) {
                     store.sleepBypassUntilEpochSec = 0L
+                    AuditLogStore.get(ctx).logEvent(AuditEventType.POLICY_CHANGE, "恢复本次睡眠限制", "家长在管理台恢复睡眠时间保护")
                     KioskController.syncEnforcementPolicies(ctx)
                     refreshDiagnosticBar()
                     Toast.makeText(ctx, "已恢复本次睡眠限制", Toast.LENGTH_SHORT).show()
@@ -383,6 +507,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     )
                     val endEpoch = tmpCfg.computeCurrentWindowEndEpochSec(LocalDate.now(), LocalTime.now())
                     store.sleepBypassUntilEpochSec = maxOf(endEpoch, System.currentTimeMillis() / 1000L + 3600L)
+                    AuditLogStore.get(ctx).logEvent(AuditEventType.POLICY_CHANGE, "临时关闭本次睡眠限制", "睡眠时段 ${tmpCfg.formatDisplay()} 本次临时放行，天亮自动恢复")
                     KioskController.syncEnforcementPolicies(ctx)
                     refreshDiagnosticBar()
                     Toast.makeText(ctx, "已临时关闭本次睡眠限制（本次睡眠结束后自动恢复）", Toast.LENGTH_LONG).show()
@@ -408,6 +533,11 @@ class ParentDashboardActivity : AppCompatActivity() {
                     applyToUnlimitedApps = cbApplyUnlimited.isChecked
                 )
                 store.saveSleepSchedule(updated)
+                AuditLogStore.get(ctx).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "更新睡眠时间配置",
+                    "开关=${updated.enabled}，时段=${updated.formatDisplay()}，限制不限时应用=${updated.applyToUnlimitedApps}"
+                )
                 KioskController.syncEnforcementPolicies(ctx)
                 refreshDiagnosticBar()
                 loadInstalledApps()
@@ -890,6 +1020,14 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         rootLayout.addView(cbAllow)
 
+        rootLayout.addView(Button(ctx).apply {
+            text = "仅锁定在这 1 个应用（单应用专注模式，其它全禁）"
+            textSize = 13f
+            setOnClickListener {
+                confirmEnableSingleAppFocus(item.packageName, item.label)
+            }
+        })
+
         rootLayout.addView(TextView(ctx).apply {
             text = "所属分类（分类规则自动保存，在「管理分类」中统一维护）："
             textSize = 13f
@@ -1057,6 +1195,12 @@ class ParentDashboardActivity : AppCompatActivity() {
                     allowedWindows = parsedWindows
                 )
                 store.saveRule(workingRule)
+                AuditLogStore.get(ctx).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "修改应用策略「${item.label}」",
+                    "开放=${workingRule.allowedInLauncher}，模式=${workingRule.policyMode.name}",
+                    item.packageName
+                )
                 KioskController.syncEnforcementPolicies(ctx)
                 loadInstalledApps()
                 Toast.makeText(ctx, "已保存「${item.label}」策略", Toast.LENGTH_SHORT).show()
@@ -1085,6 +1229,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             append("• 单次放行 +20 分钟：").append(code(TotpAction.AppBonus(20))).append("\n")
             append("• 单次放行 +30 分钟：").append(code(TotpAction.AppBonus(30))).append("\n")
             append("• 临时关闭本次睡眠：").append(code(TotpAction.BypassSleepOnce)).append("\n")
+            append("• 结束单应用专注锁定：").append(code(TotpAction.ExitSingleAppFocus)).append("\n")
             append("• 今日切「节假日居家」：").append(code(TotpAction.ScenarioHoliday)).append("\n")
             append("• 今日切「出行旅游」：").append(code(TotpAction.ScenarioTravel)).append("\n")
             append("• 今日娱乐总限 2 小时：").append(code(TotpAction.RewardDailyQuota(120)))
@@ -1100,6 +1245,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             .setNeutralButton("重置新密钥") { _, _ ->
                 store.regenerateTotpSecret()
+                AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "重置离线口令密钥", "旧 16 位共享密钥已作废")
                 Toast.makeText(this, "已生成全新密钥，请同步更新家长手机上的密钥", Toast.LENGTH_LONG).show()
             }
             .setNegativeButton("关闭", null)
@@ -1126,6 +1272,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     Toast.makeText(this, "密码需为 4 到 8 位纯数字", Toast.LENGTH_SHORT).show()
                 } else {
                     store.setupOrUpdatePin(newPin)
+                    AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "修改家长密码", "家长在管理台更新了 PIN 密码")
                     Toast.makeText(this, "家长密码已更新", Toast.LENGTH_SHORT).show()
                 }
             }

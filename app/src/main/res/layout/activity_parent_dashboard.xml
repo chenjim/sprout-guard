@@ -38,6 +38,14 @@
             android:textStyle="bold" />
 
         <Button
+            android:id="@+id/btnUsageReport"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:text="报表/日志"
+            android:textSize="13sp" />
+
+        <Button
             android:id="@+id/btnScenarioAndSleep"
             style="@style/Widget.MaterialComponents.Button.TextButton"
             android:layout_width="wrap_content"

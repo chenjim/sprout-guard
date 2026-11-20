@@ -1,0 +1,332 @@
+package com.tjz.padguard.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.os.Environment
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.tjz.padguard.R
+import com.tjz.padguard.audit.AuditEvent
+import com.tjz.padguard.audit.AuditEventType
+import com.tjz.padguard.audit.AuditLogStore
+import java.io.File
+import java.time.LocalDate
+
+class UsageReportActivity : AppCompatActivity() {
+
+    private lateinit var auditStore: AuditLogStore
+    private lateinit var btnPickDate: Button
+    private lateinit var tvSummaryMetrics: TextView
+    private lateinit var llCategoryBreakdown: LinearLayout
+    private lateinit var llAppBreakdown: LinearLayout
+    private lateinit var llSessionTimeline: LinearLayout
+    private lateinit var tvLogSectionTitle: TextView
+    private lateinit var llLogFilterChips: LinearLayout
+    private lateinit var tvEmptyLogs: TextView
+    private lateinit var rvAuditEvents: RecyclerView
+    private lateinit var eventAdapter: AuditEventAdapter
+
+    private var currentDate: LocalDate = LocalDate.now()
+    private var selectedFilterGroup: String = "ALL"
+    private var allDayEvents: List<AuditEvent> = emptyList()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_usage_report)
+
+        auditStore = AuditLogStore.get(this)
+
+        btnPickDate = findViewById(R.id.btnPickDate)
+        tvSummaryMetrics = findViewById(R.id.tvSummaryMetrics)
+        llCategoryBreakdown = findViewById(R.id.llCategoryBreakdown)
+        llAppBreakdown = findViewById(R.id.llAppBreakdown)
+        llSessionTimeline = findViewById(R.id.llSessionTimeline)
+        tvLogSectionTitle = findViewById(R.id.tvLogSectionTitle)
+        llLogFilterChips = findViewById(R.id.llLogFilterChips)
+        tvEmptyLogs = findViewById(R.id.tvEmptyLogs)
+        rvAuditEvents = findViewById(R.id.rvAuditEvents)
+
+        rvAuditEvents.layoutManager = LinearLayoutManager(this)
+        eventAdapter = AuditEventAdapter()
+        rvAuditEvents.adapter = eventAdapter
+
+        findViewById<Button>(R.id.btnReportBack).setOnClickListener { finish() }
+
+        findViewById<Button>(R.id.btnPrevDate).setOnClickListener {
+            currentDate = currentDate.minusDays(1)
+            loadDate(currentDate)
+        }
+
+        findViewById<Button>(R.id.btnNextDate).setOnClickListener {
+            if (currentDate.isBefore(LocalDate.now())) {
+                currentDate = currentDate.plusDays(1)
+                loadDate(currentDate)
+            } else {
+                Toast.makeText(this, "已经是今天了", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        btnPickDate.setOnClickListener { showDatePickerList() }
+
+        findViewById<Button>(R.id.btnExportReport).setOnClickListener {
+            exportCurrentDayReport()
+        }
+
+        rebuildFilterChips()
+        loadDate(currentDate)
+    }
+
+    private fun showDatePickerList() {
+        val dates = auditStore.getAvailableDateKeys()
+        val todayStr = LocalDate.now().toString()
+        val labels = dates.map { if (it == todayStr) "$it（今天）" else it }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择查看日期（自动保留最近 60 天）")
+            .setItems(labels) { _, which ->
+                runCatching { LocalDate.parse(dates[which]) }.getOrNull()?.let {
+                    currentDate = it
+                    loadDate(currentDate)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun rebuildFilterChips() {
+        llLogFilterChips.removeAllViews()
+        val filters = listOf(
+            "ALL" to "全部日志",
+            "APP" to "启动/退出",
+            "BLOCK" to "拦截/提醒",
+            "AUTH" to "密码/口令",
+            "SYSTEM" to "解锁/权限/变更"
+        )
+        filters.forEach { (key, label) ->
+            val active = selectedFilterGroup == key
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 13f
+                setPadding(24, 10, 24, 10)
+                setTextColor(if (active) Color.parseColor("#1D4ED8") else Color.parseColor("#475569"))
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(if (active) Color.parseColor("#DBEAFE") else Color.parseColor("#F1F5F9"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = 8 }
+                setOnClickListener {
+                    selectedFilterGroup = key
+                    rebuildFilterChips()
+                    applyLogFilter()
+                }
+            }
+            llLogFilterChips.addView(chip)
+        }
+    }
+
+    private fun loadDate(date: LocalDate) {
+        val dateKey = date.toString()
+        val todayStr = LocalDate.now().toString()
+        btnPickDate.text = if (dateKey == todayStr) "$dateKey（今天）" else dateKey
+
+        val report = auditStore.getDailyReport(dateKey)
+        allDayEvents = auditStore.getEventsForDate(dateKey).reversed()
+
+        val pinFails = allDayEvents.count { it.type == AuditEventType.PIN_FAIL }
+        val totpFails = allDayEvents.count { it.type == AuditEventType.TOTP_FAIL }
+        val totpOk = allDayEvents.count { it.type == AuditEventType.TOTP_SUCCESS }
+        val unlocks = allDayEvents.count { it.type == AuditEventType.UNLOCK_MODE }
+
+        tvSummaryMetrics.text = buildString {
+            append("• 总计使用时长：").append(auditStore.formatDurationDetail(report.totalUsageSec)).append("\n")
+            append("• 应用启动次数：").append(report.totalLaunches).append(" 次    |    拦截/休息：").append(report.totalBlocks).append(" 次\n")
+            append("• 密码输错：").append(pinFails).append(" 次    |    口令失败：").append(totpFails).append(" 次    |    口令通过：").append(totpOk).append(" 次\n")
+            append("• 桌面解锁/重锁操作：").append(unlocks).append(" 次    |    当日日志总计：").append(allDayEvents.size).append(" 条")
+        }
+
+        // 分类占比分布
+        llCategoryBreakdown.removeAllViews()
+        val cats = report.categoryBreakdown()
+        if (cats.isEmpty()) {
+            llCategoryBreakdown.addView(emptyLine("当日暂无分类时长记录"))
+        } else {
+            val total = report.totalUsageSec.coerceAtLeast(1)
+            cats.forEach { (catName, sec) ->
+                val pct = (sec * 100) / total
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, 6, 0, 8)
+                }
+                row.addView(TextView(this).apply {
+                    text = "$catName：${auditStore.formatDurationDetail(sec)}（$pct%）"
+                    textSize = 13.5f
+                    setTextColor(Color.parseColor("#1E293B"))
+                })
+                row.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 100
+                    progress = pct.coerceIn(1, 100)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        18
+                    ).apply { topMargin = 4 }
+                })
+                llCategoryBreakdown.addView(row)
+            }
+        }
+
+        // 各应用明细排行
+        llAppBreakdown.removeAllViews()
+        val sortedApps = report.apps.values.sortedByDescending { it.totalSec }
+        if (sortedApps.isEmpty()) {
+            llAppBreakdown.addView(emptyLine("当日暂无应用使用明细"))
+        } else {
+            sortedApps.forEachIndexed { idx, app ->
+                val tv = TextView(this).apply {
+                    text = "${idx + 1}. ${app.appLabel} [${app.categoryName}] — ${auditStore.formatDurationDetail(app.totalSec)}（启动 ${app.launchCount} 次 · 拦截 ${app.blockCount} 次）"
+                    textSize = 13f
+                    setTextColor(Color.parseColor("#334155"))
+                    setPadding(0, 5, 0, 5)
+                }
+                llAppBreakdown.addView(tv)
+            }
+        }
+
+        // 当日会话时间轴（最新在上）
+        llSessionTimeline.removeAllViews()
+        val sessions = report.sessions.reversed()
+        if (sessions.isEmpty()) {
+            llSessionTimeline.addView(emptyLine("当日暂无完整时段记录"))
+        } else {
+            sessions.take(100).forEach { s ->
+                val startStr = auditStore.formatClock(s.startEpochSec)
+                val endStr = auditStore.formatClock(s.endEpochSec)
+                val tv = TextView(this).apply {
+                    text = "$startStr - $endStr   ${s.appLabel}（${auditStore.formatDurationDetail(s.durationSec)}）"
+                    textSize = 12.5f
+                    setTextColor(Color.parseColor("#475569"))
+                    setPadding(0, 3, 0, 3)
+                }
+                llSessionTimeline.addView(tv)
+            }
+        }
+
+        applyLogFilter()
+    }
+
+    private fun applyLogFilter() {
+        val filtered = if (selectedFilterGroup == "ALL") {
+            allDayEvents
+        } else {
+            allDayEvents.filter { it.type.filterGroup == selectedFilterGroup }
+        }
+        tvLogSectionTitle.text = "完整操作与安全审计日志（共 ${filtered.size} 条）"
+        eventAdapter.submitList(filtered)
+        tvEmptyLogs.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
+        rvAuditEvents.visibility = if (filtered.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun exportCurrentDayReport() {
+        val dateKey = currentDate.toString()
+        val content = auditStore.buildPlainTextExport(dateKey)
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm?.setPrimaryClip(ClipData.newPlainText("PadTimeGuardReport_$dateKey", content))
+
+        val savedPath = runCatching {
+            val dir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: filesDir
+            dir.mkdirs()
+            val outFile = File(dir, "PadTimeGuard_Report_$dateKey.txt")
+            outFile.writeText(content, Charsets.UTF_8)
+            outFile.absolutePath
+        }.getOrNull()
+
+        val msg = if (savedPath != null) {
+            "日报已复制到剪贴板，并保存至：$savedPath"
+        } else {
+            "日报已复制到剪贴板，可直接粘贴到微信/备忘录查看"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
+
+    private fun emptyLine(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(Color.parseColor("#94A3B8"))
+        setPadding(0, 4, 0, 4)
+    }
+
+    private class AuditEventAdapter : RecyclerView.Adapter<AuditEventAdapter.VH>() {
+
+        private val items = mutableListOf<AuditEvent>()
+
+        fun submitList(list: List<AuditEvent>) {
+            items.clear()
+            items.addAll(list)
+            notifyDataSetChanged()
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val v = LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_audit_event_row, parent, false)
+            return VH(v)
+        }
+
+        override fun getItemCount(): Int = items.size
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val e = items[position]
+            holder.tvEventTime.text = e.timeText
+            holder.tvEventTitle.text = e.title
+            holder.tvEventDetail.text = e.detail
+            holder.tvEventDetail.visibility = if (e.detail.isBlank()) View.GONE else View.VISIBLE
+
+            val (badgeBg, badgeFg, rowBg) = when (e.type) {
+                AuditEventType.PIN_FAIL, AuditEventType.TOTP_FAIL ->
+                    Triple("#FEE2E2", "#B91C1C", "#FEF2F2")
+                AuditEventType.APP_BLOCKED ->
+                    Triple("#FEF3C7", "#B45309", "#FFFBEB")
+                AuditEventType.UNLOCK_MODE ->
+                    Triple("#EDE9FE", "#6D28D9", "#F5F3FF")
+                AuditEventType.PIN_SUCCESS, AuditEventType.TOTP_SUCCESS ->
+                    Triple("#DCFCE7", "#15803D", "#F8FAFC")
+                AuditEventType.PERM_ACTION, AuditEventType.POLICY_CHANGE ->
+                    Triple("#DBEAFE", "#1D4ED8", "#F8FAFC")
+                else ->
+                    Triple("#E2E8F0", "#334155", "#F8FAFC")
+            }
+
+            holder.rowRoot.background = GradientDrawable().apply {
+                cornerRadius = 16f
+                setColor(Color.parseColor(rowBg))
+            }
+            holder.tvEventTypeBadge.text = e.type.label
+            holder.tvEventTypeBadge.setTextColor(Color.parseColor(badgeFg))
+            holder.tvEventTypeBadge.background = GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(Color.parseColor(badgeBg))
+            }
+        }
+
+        class VH(v: View) : RecyclerView.ViewHolder(v) {
+            val rowRoot: View = v.findViewById(R.id.auditRowRoot)
+            val tvEventTime: TextView = v.findViewById(R.id.tvEventTime)
+            val tvEventTypeBadge: TextView = v.findViewById(R.id.tvEventTypeBadge)
+            val tvEventTitle: TextView = v.findViewById(R.id.tvEventTitle)
+            val tvEventDetail: TextView = v.findViewById(R.id.tvEventDetail)
+        }
+    }
+}

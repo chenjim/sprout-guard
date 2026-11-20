@@ -20,9 +20,12 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.tjz.padguard.PadGuardApp
 import com.tjz.padguard.R
+import com.tjz.padguard.audit.AuditEventType
+import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.ui.BlockOverlayActivity
@@ -41,10 +44,21 @@ class UsageMonitorService : Service() {
     private var lastPolicySyncEpochSec: Long = 0L
     private val updateCheckInFlight = AtomicBoolean(false)
 
+    // 详尽会话追踪状态（用于每日报表与时间轴审计）
+    private var trackedSessionPkg: String? = null
+    private var trackedSessionLabel: String = ""
+    private var trackedSessionCatId: String = ""
+    private var trackedSessionCatName: String = "未分类"
+    private var trackedSessionStartEpochSec: Long = 0L
+    private var trackedSessionDurationSec: Int = 0
+    private var lastBlockedLogKey: String = ""
+    private var lastBlockedLogEpochSec: Long = 0L
+
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    flushTrackedSession(System.currentTimeMillis() / 1000L)
                     activeForegroundPkg = null
                     stopTickLoop()
                 }
@@ -78,6 +92,7 @@ class UsageMonitorService : Service() {
         } else {
             registerReceiver(screenReceiver, filter)
         }
+        AuditLogStore.get(this).pruneOldLogs(60L)
         startTickLoop()
     }
 
@@ -88,6 +103,7 @@ class UsageMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        flushTrackedSession(System.currentTimeMillis() / 1000L)
         stopTickLoop()
         runCatching { unregisterReceiver(screenReceiver) }
         super.onDestroy()
@@ -136,6 +152,16 @@ class UsageMonitorService : Service() {
         val nowMs = System.currentTimeMillis()
         val nowEpochSec = nowMs / 1000L
 
+        val hasUsagePerm = KioskController.hasUsageStatsPermission(this)
+        val fgPkg = if (hasUsagePerm) resolveCurrentForegroundPackage(nowMs) else null
+        val rules = store.getAllRules()
+        val categoryMap = store.getCategoryMap()
+
+        // 即使处于解锁状态也持续记录每日使用时长与启动/退出日志，确保家长报表完整不漏记
+        if (hasUsagePerm) {
+            updateAuditSessionTracking(fgPkg, rules, categoryMap, nowEpochSec)
+        }
+
         if (!store.isGuardActive) {
             return
         }
@@ -143,22 +169,24 @@ class UsageMonitorService : Service() {
         // 每 12 小时静默检查一次自动更新（仅在停留在主桌面时触发，避免打断学习）
         maybeRunBackgroundSilentUpdate(store, nowEpochSec)
 
-        if (!KioskController.hasUsageStatsPermission(this)) return
+        if (!hasUsagePerm) return
 
         val today = LocalDate.now()
         val nowTime = LocalTime.now()
         val minuteOfDay = nowTime.hour * 60 + nowTime.minute
 
-        val fgPkg = resolveCurrentForegroundPackage(nowMs)
-        val rules = store.getAllRules()
-        val categoryMap = store.getCategoryMap()
         val states = store.getAllStates().toMutableMap()
         var stateMutated = false
         var needPolicyResync = (nowEpochSec - lastPolicySyncEpochSec) >= 5L
         val tickedStateKeys = mutableSetOf<String>()
+        val singleFocus = store.getSingleAppFocus()
 
-        // 1. 先处理当前前台受控应用（确保共享分类计时键先以 isFg=true 步进，不被同分类其它后台应用覆盖）
-        val fgRule = fgPkg?.let { rules[it] }
+        // 1. 先处理当前前台受控应用（包含单应用专注目标即使未事先加入 rules）
+        val fgRule = fgPkg?.let { pkg ->
+            rules[pkg] ?: if (singleFocus.active && pkg == singleFocus.packageName) {
+                AppRule(packageName = pkg, appLabel = singleFocus.appLabel, allowedInLauncher = true)
+            } else null
+        }
         if (fgPkg != null && fgPkg != packageName && fgRule != null) {
             val (stateKey, eval) = store.evaluateApp(
                 rule = fgRule,
@@ -185,7 +213,7 @@ class UsageMonitorService : Service() {
             }
             if (!eval.isAllowedNow || eval.justTriggeredFuse) {
                 needPolicyResync = true
-                enforceImmediateBlock(fgPkg, fgRule.appLabel, eval.blockReason)
+                enforceImmediateBlock(fgPkg, fgRule.appLabel, fgRule.categoryId, categoryMap[fgRule.categoryId]?.name ?: "未分类", eval.blockReason)
             }
         }
 
@@ -220,13 +248,21 @@ class UsageMonitorService : Service() {
         val allowSystemHomeNow = store.guardMode == GuardMode.TEMP_DESKTOP_KEEP_GUARD &&
             (fgPkg == "com.miui.home" || (systemHomePkg != null && fgPkg == systemHomePkg))
 
+        val isSingleFocusTarget = singleFocus.active && fgPkg == singleFocus.packageName
         if (fgPkg != null &&
             fgPkg != packageName &&
             !allowSystemHomeNow &&
             !isSystemEssentialPackage(fgPkg) &&
-            rules[fgPkg]?.allowedInLauncher != true
+            !isSingleFocusTarget &&
+            (singleFocus.active || rules[fgPkg]?.allowedInLauncher != true)
         ) {
-            enforceImmediateBlock(fgPkg, fgPkg, BlockReason.NotAllowlisted)
+            val label = resolveAppLabel(fgPkg, rules)
+            val reason = if (singleFocus.active) {
+                BlockReason.SingleAppFocusOnly(singleFocus.appLabel)
+            } else {
+                BlockReason.NotAllowlisted
+            }
+            enforceImmediateBlock(fgPkg, label, rules[fgPkg]?.categoryId ?: "", categoryMap[rules[fgPkg]?.categoryId]?.name ?: "未开放", reason)
         }
 
         if (stateMutated) {
@@ -297,6 +333,11 @@ class UsageMonitorService : Service() {
     private fun issueHeadsUpWarning(appLabel: String, remainingSec: Int) {
         val msg = "「$appLabel」本次还剩 ${TimeFormatters.formatRemainShort(remainingSec)}，请提前保存进度"
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        AuditLogStore.get(this).logEvent(
+            AuditEventType.WARNING_SHOWN,
+            "到期前提醒「$appLabel」",
+            msg
+        )
 
         val nm = getSystemService(NotificationManager::class.java) ?: return
         val notif = NotificationCompat.Builder(this, PadGuardApp.CHANNEL_HEADS_UP)
@@ -309,11 +350,21 @@ class UsageMonitorService : Service() {
         nm.notify(NOTIFICATION_ID_HEADS_UP, notif)
     }
 
-    private fun enforceImmediateBlock(pkg: String, appLabel: String, reason: BlockReason?) {
+    private fun enforceImmediateBlock(
+        pkg: String,
+        appLabel: String,
+        categoryId: String,
+        categoryName: String,
+        reason: BlockReason?
+    ) {
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        flushTrackedSession(nowEpoch)
         activeForegroundPkg = null
         KioskController.syncEnforcementPolicies(this)
 
         val reasonText = when (reason) {
+            is BlockReason.SingleAppFocusOnly ->
+                "当前处于「单应用专注锁定」模式，仅允许使用「${reason.focusAppLabel}」"
             is BlockReason.SleepTime ->
                 "当前为睡眠休息时间（${reason.windowDesc}），早点休息吧；如需紧急使用可输入 1 个家长 6 位口令临时放行"
             is BlockReason.InCooldown ->
@@ -326,6 +377,13 @@ class UsageMonitorService : Service() {
                 "该应用当前未开放使用"
         }
 
+        val dedupKey = "$pkg:${reason?.javaClass?.simpleName}"
+        if (dedupKey != lastBlockedLogKey || (nowEpoch - lastBlockedLogEpochSec) >= 5L) {
+            lastBlockedLogKey = dedupKey
+            lastBlockedLogEpochSec = nowEpoch
+            AuditLogStore.get(this).recordAppBlocked(pkg, appLabel, categoryId, categoryName, reasonText, nowEpoch)
+        }
+
         val blockIntent = Intent(this, BlockOverlayActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(BlockOverlayActivity.EXTRA_PACKAGE_NAME, pkg)
@@ -333,6 +391,77 @@ class UsageMonitorService : Service() {
             putExtra(BlockOverlayActivity.EXTRA_REASON_TEXT, reasonText)
         }
         startActivity(blockIntent)
+    }
+
+    private fun updateAuditSessionTracking(
+        fgPkg: String?,
+        rules: Map<String, AppRule>,
+        categoryMap: Map<String, com.tjz.padguard.policy.CategoryConfig>,
+        nowEpochSec: Long
+    ) {
+        val isTrackableApp = fgPkg != null &&
+            fgPkg != packageName &&
+            fgPkg != "com.miui.home" &&
+            !isSystemEssentialPackage(fgPkg)
+
+        if (!isTrackableApp) {
+            flushTrackedSession(nowEpochSec)
+            return
+        }
+
+        if (fgPkg == trackedSessionPkg) {
+            trackedSessionDurationSec += 1
+            return
+        }
+
+        // 前台应用切换：先结算上一段，再记录新应用启动
+        flushTrackedSession(nowEpochSec)
+        val pkg = fgPkg!!
+        val label = resolveAppLabel(pkg, rules)
+        val catId = rules[pkg]?.categoryId.orEmpty()
+        val catName = categoryMap[catId]?.name ?: if (rules[pkg]?.allowedInLauncher == true) "未分类" else "系统/未分组"
+
+        trackedSessionPkg = pkg
+        trackedSessionLabel = label
+        trackedSessionCatId = catId
+        trackedSessionCatName = catName
+        trackedSessionStartEpochSec = nowEpochSec
+        trackedSessionDurationSec = 1
+
+        AuditLogStore.get(this).recordAppLaunch(pkg, label, catId, catName, nowEpochSec)
+    }
+
+    private fun flushTrackedSession(endEpochSec: Long) {
+        val pkg = trackedSessionPkg ?: return
+        val dur = trackedSessionDurationSec
+        val start = trackedSessionStartEpochSec
+        val label = trackedSessionLabel
+        val catId = trackedSessionCatId
+        val catName = trackedSessionCatName
+
+        trackedSessionPkg = null
+        trackedSessionDurationSec = 0
+        trackedSessionStartEpochSec = 0L
+
+        if (dur > 0) {
+            AuditLogStore.get(this).recordAppSessionEnd(
+                packageName = pkg,
+                appLabel = label,
+                categoryId = catId,
+                categoryName = catName,
+                startEpochSec = start,
+                endEpochSec = maxOf(endEpochSec, start + dur),
+                durationSec = dur
+            )
+        }
+    }
+
+    private fun resolveAppLabel(pkg: String, rules: Map<String, AppRule>): String {
+        rules[pkg]?.appLabel?.takeIf { it.isNotBlank() }?.let { return it }
+        return runCatching {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            ai.loadLabel(packageManager).toString()
+        }.getOrDefault(pkg)
     }
 
     private fun isSystemEssentialPackage(pkg: String): Boolean {

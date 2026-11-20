@@ -8,6 +8,7 @@ import java.time.LocalDate
 
 sealed class BlockReason {
     data object NotAllowlisted : BlockReason()
+    data class SingleAppFocusOnly(val focusAppLabel: String) : BlockReason()
     data class SleepTime(val windowDesc: String) : BlockReason()
     data class OutsideTimeWindow(val allowedDesc: String) : BlockReason()
     data class InCooldown(val remainingCooldownSec: Int) : BlockReason()

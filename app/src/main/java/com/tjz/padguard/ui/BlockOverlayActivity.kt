@@ -13,6 +13,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.tjz.padguard.R
+import com.tjz.padguard.audit.AuditEventType
+import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.TotpVerifyOutcome
@@ -91,20 +93,44 @@ class BlockOverlayActivity : AppCompatActivity() {
                 val nowTime = LocalTime.now()
                 when (val outcome = store.verifyAndConsumeTotpAction(code, now)) {
                     is TotpVerifyOutcome.LockedOut -> {
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.TOTP_FAIL,
+                            "拦截页口令连错已锁定",
+                            "应用：「$targetLabel」（剩余冷却 ${outcome.remainingSec} 秒）",
+                            targetPkg
+                        )
                         Toast.makeText(this, "连续输错次数过多，请 ${outcome.remainingSec} 秒后再试", Toast.LENGTH_LONG).show()
                     }
                     is TotpVerifyOutcome.Invalid -> {
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.TOTP_FAIL,
+                            "拦截页口令验证失败",
+                            "应用：「$targetLabel」（无效或已重放）",
+                            targetPkg
+                        )
                         Toast.makeText(this, "口令无效或已使用过", Toast.LENGTH_SHORT).show()
                     }
                     is TotpVerifyOutcome.Success -> {
                         val action = outcome.action
                         if (action is TotpAction.AppBonus && targetPkg.isNotBlank()) {
                             store.grantTemporaryBonus(targetPkg, action.minutes, now, today)
+                            AuditLogStore.get(this).logEvent(
+                                AuditEventType.TOTP_SUCCESS,
+                                "拦截页口令放行「$targetLabel」+${action.minutes}分",
+                                "单口令临时放行并自动返回应用",
+                                targetPkg
+                            )
                             KioskController.syncEnforcementPolicies(this)
                             Toast.makeText(this, "验证成功！已为「$targetLabel」临时放行 ${action.minutes} 分钟", Toast.LENGTH_LONG).show()
                             relaunchTargetOrHome()
                         } else {
                             val msg = store.applyGlobalTotpAction(action, now, today, nowTime)
+                            AuditLogStore.get(this).logEvent(
+                                AuditEventType.TOTP_SUCCESS,
+                                "拦截页离线指令生效：${action.displayLabel}",
+                                msg,
+                                targetPkg
+                            )
                             KioskController.syncEnforcementPolicies(this)
                             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                             // 若当前目标应用已因策略调整而允许使用，直接拉回目标应用

@@ -212,5 +212,9 @@ class SessionStateMachineTest {
         val quota120Code = TotpExtensionVerifier.generateCodeForAction(secret, TotpAction.RewardDailyQuota(120), now)
         val quotaRes = TotpExtensionVerifier.verifyActionCode(secret, quota120Code, now + 40, consumed)
         assertEquals(TotpAction.RewardDailyQuota(120), quotaRes?.first)
+
+        val exitFocusCode = TotpExtensionVerifier.generateCodeForAction(secret, TotpAction.ExitSingleAppFocus, now)
+        val exitFocusRes = TotpExtensionVerifier.verifyActionCode(secret, exitFocusCode, now + 45, consumed)
+        assertEquals(TotpAction.ExitSingleAppFocus, exitFocusRes?.first)
     }
 }
