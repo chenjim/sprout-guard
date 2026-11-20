@@ -22,6 +22,7 @@ import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.service.GuardAccessibilityService
 import com.tjz.padguard.ui.KidsLauncherActivity
 import java.time.LocalDate
 import java.time.LocalTime
@@ -94,6 +95,7 @@ object KioskController {
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
             }
+            GuardAccessibilityService.refreshOverlayState()
             restoreFullScreenGestureIfNeeded(context)
             return
         }
@@ -120,14 +122,7 @@ object KioskController {
             dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
         }
-        // 关键修复：小米澎湃 OS 第三方桌面无法运行系统全面屏手势。
-        // - 受控第三方桌面 (LOCKED)：必须启用三键导航 (force_fsg_nav_bar=0)，LockTask 下自动只露出「返回」与「主页」键，防止进子应用退不出来；
-        // - 交还小米原桌面时：自动恢复全面屏手势 (force_fsg_nav_bar=1)。
-        if (mode == GuardMode.LOCKED) {
-            ensureNavigationButtonsForThirdPartyLauncher(context)
-        } else {
-            restoreFullScreenGestureIfNeeded(context)
-        }
+        syncNavigationMode(context)
 
         val nowEpoch = System.currentTimeMillis() / 1000L
         val today = LocalDate.now()
@@ -371,8 +366,49 @@ object KioskController {
     }
 
     /**
-     * 受控第三方桌面 (LOCKED) 专用：确保显示底部导航键（force_fsg_nav_bar = 0）。
-     * 原因：澎湃 OS 将全面屏手势硬绑定在 com.miui.home，第三方桌面强写 1 会导致“无手势 + 无返回键”卡死在子应用内。
+     * 统一同步导航模式与内置边缘手势（既要 LockTask 绝对锁死又要全面屏手势 + 防卡死自动兜底）：
+     * - 受控锁定 (LOCKED) 且内置无障碍边缘手势已就绪：隐藏底部导航栏 (force_fsg_nav_bar=1) 并挂载左右/底部边缘手势条；
+     * - 受控锁定 (LOCKED) 但无障碍未开启或重启掉线：立刻自动切回底部导航键 (force_fsg_nav_bar=0)，LockTask 下露出「返回+主页」安全两键，绝不卡死；
+     * - 非锁定模式（交还小米原桌面）：卸载边缘手势条并恢复小米原生全面屏手势 (force_fsg_nav_bar=1)。
+     */
+    fun syncNavigationMode(context: Context) {
+        val mode = PolicyStore.get(context).guardMode
+        GuardAccessibilityService.refreshOverlayState()
+        if (mode == GuardMode.LOCKED) {
+            if (GuardAccessibilityService.isEdgeGestureReady(context)) {
+                hideNavigationBarForEdgeGesture(context)
+            } else {
+                ensureNavigationButtonsForThirdPartyLauncher(context)
+            }
+        } else {
+            restoreFullScreenGestureIfNeeded(context)
+        }
+    }
+
+    /**
+     * 仅在内置边缘手势服务已连接且启用时隐藏底部导航键，确保手势完全接管。
+     */
+    private fun hideNavigationBarForEdgeGesture(context: Context) {
+        val appCtx = context.applicationContext
+        val applyNow = Runnable {
+            if (PolicyStore.get(appCtx).guardMode == GuardMode.LOCKED &&
+                GuardAccessibilityService.isEdgeGestureReady(appCtx)
+            ) {
+                runCatching {
+                    val cur = Settings.Global.getInt(appCtx.contentResolver, "force_fsg_nav_bar", 0)
+                    if (cur != 1) {
+                        Settings.Global.putInt(appCtx.contentResolver, "force_fsg_nav_bar", 1)
+                    }
+                }
+            }
+        }
+        applyNow.run()
+        mainHandler.postDelayed(applyNow, 350L)
+    }
+
+    /**
+     * 受控第三方桌面 (LOCKED) 兜底：确保显示底部导航键（force_fsg_nav_bar = 0）。
+     * 原因：澎湃 OS 将全面屏手势硬绑定在 com.miui.home，第三方桌面无边缘手势接管时强写 1 会导致“无手势 + 无返回键”卡死在子应用内。
      * 启用三键后，LockTaskMode 会自动只保留「返回」与「主页（回受控桌面）」两枚安全按键，隐藏多任务键。
      */
     fun ensureNavigationButtonsForThirdPartyLauncher(context: Context) {

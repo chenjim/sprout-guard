@@ -209,6 +209,12 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putBoolean(KEY_PRESERVE_FSG, value).apply()
         }
 
+    var edgeGestureInLockedMode: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_EDGE_GESTURE_LOCKED, true) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putBoolean(KEY_EDGE_GESTURE_LOCKED, value).apply()
+        }
+
     var warningLeadSec: Int
         get() = synchronized(lock) { prefs.getInt(KEY_WARNING_LEAD_SEC, 60) }
         set(value) = synchronized(lock) {
@@ -637,6 +643,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_GUARD_ACTIVE = "guard_active"
         private const val KEY_PERMANENT_FREE_DESKTOP = "permanent_free_desktop"
         private const val KEY_PRESERVE_FSG = "preserve_full_screen_gesture"
+        private const val KEY_EDGE_GESTURE_LOCKED = "edge_gesture_in_locked_mode"
         private const val KEY_WARNING_LEAD_SEC = "warning_lead_sec"
         private const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
         private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update_enabled"

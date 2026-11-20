@@ -50,6 +50,7 @@ import com.tjz.padguard.policy.TimeWindow
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.security.TotpExtensionVerifier
+import com.tjz.padguard.service.GuardAccessibilityService
 import com.tjz.padguard.updater.SilentApkUpdater
 import com.tjz.padguard.util.TimeFormatters
 import java.time.LocalDate
@@ -766,6 +767,61 @@ class ParentDashboardActivity : AppCompatActivity() {
                 AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除家长人脸数据", "已删除本地人脸特征向量")
                 renderCurrentSection()
                 Toast.makeText(this, "已清除家长人脸数据", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        addSectionHeader("受控模式全面屏手势（LockTask 锁死 + 边缘手势）")
+        val gestureCard = createGroupedCard()
+        val a11yRunning = GuardAccessibilityService.isServiceConnected
+        addCardSwitchRow(
+            gestureCard,
+            title = "受控桌面启用内置边缘手势",
+            subtitle = "开启后隐藏底部导航键，支持左右侧滑返回与底部上滑回专注桌面；若无障碍掉线自动回退底部安全两键",
+            checked = store.edgeGestureInLockedMode
+        ) { checked ->
+            store.edgeGestureInLockedMode = checked
+            KioskController.syncNavigationMode(this)
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.POLICY_CHANGE,
+                if (checked) "开启受控内置边缘手势" else "关闭受控内置边缘手势",
+                if (checked) "LockTask 锁定下启用左右侧滑返回与底部上滑回桌面" else "恢复底部返回+主页两键导航"
+            )
+            val tip = when {
+                !checked -> "已切回底部「返回 + 主页」安全两键"
+                a11yRunning -> "已开启全屏边缘手势（左右侧滑返回，底部上滑回桌面）"
+                else -> "开关已开，请点击下方「去开启」授权无障碍后即生效"
+            }
+            Toast.makeText(this, tip, Toast.LENGTH_LONG).show()
+            renderCurrentSection()
+        }
+        addCardActionRow(
+            gestureCard,
+            title = "内置边缘手势引擎（无障碍服务）",
+            subtitle = if (a11yRunning) {
+                "运行中：左右向内滑=返回，底部小白条上滑=回专注桌面（不读取任何屏幕内容）"
+            } else {
+                "未开启：点击将临时放行系统设置，请在「无障碍」中开启「平板专注守护」"
+            },
+            trailingText = if (a11yRunning) "运行中" else "去开启",
+            showChevron = !a11yRunning,
+            addTopDivider = true
+        ) {
+            if (!a11yRunning) {
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.PERM_ACTION,
+                    "申请开启内置边缘手势无障碍服务",
+                    "临时放行并跳转系统无障碍设置页"
+                )
+                // 若处于 LockTask 锁定，先临时切出锁定避免系统设置页被拦截，开启后点回本软件即自动恢复锁定
+                if (KioskController.isInLockTaskMode(this)) {
+                    KioskController.switchToDesktopUnlockOnce(this)
+                }
+                Toast.makeText(
+                    this,
+                    "请在无障碍里开启「平板专注守护」，完成后点回本软件即自动恢复锁定",
+                    Toast.LENGTH_LONG
+                ).show()
+                runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             }
         }
 
