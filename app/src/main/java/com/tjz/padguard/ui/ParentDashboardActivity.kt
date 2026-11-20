@@ -1224,7 +1224,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             setPadding(0, 16, 0, 4)
         })
         val etUrl = EditText(ctx).apply {
-            hint = "https://你的域名/pad-time-guard/version.json"
+            hint = PolicyStore.DEFAULT_UPDATE_MANIFEST_URL
             setText(store.updateManifestUrl)
             textSize = 13f
         }

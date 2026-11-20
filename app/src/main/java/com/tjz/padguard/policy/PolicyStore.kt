@@ -216,7 +216,11 @@ class PolicyStore private constructor(appContext: Context) {
         }
 
     var updateManifestUrl: String
-        get() = synchronized(lock) { prefs.getString(KEY_UPDATE_MANIFEST_URL, "") ?: "" }
+        get() = synchronized(lock) {
+            prefs.getString(KEY_UPDATE_MANIFEST_URL, null)
+                ?.takeIf { it.isNotBlank() }
+                ?: DEFAULT_UPDATE_MANIFEST_URL
+        }
         set(value) = synchronized(lock) {
             prefs.edit().putString(KEY_UPDATE_MANIFEST_URL, value.trim()).apply()
         }
@@ -637,6 +641,8 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
         private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update_enabled"
         private const val KEY_LAST_UPDATE_CHECK = "last_update_check_epoch_sec"
+        const val DEFAULT_UPDATE_MANIFEST_URL =
+            "https://gitlab.com/altjz/apk-dist/-/raw/main/pad-time-guard/version.json"
         private const val KEY_ACTIVE_SCENARIO = "active_scenario_id"
         private const val KEY_TODAY_SCENARIO_DATE = "today_scenario_override_date"
         private const val KEY_TODAY_SCENARIO_ID = "today_scenario_override_id"
