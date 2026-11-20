@@ -640,6 +640,58 @@ class PolicyStore private constructor(appContext: Context) {
         saveStates(all)
     }
 
+    /**
+     * 调试测试专用：将指定应用（或其共享分类）已用时长拨至距离超时仅剩 reserveSec 秒（如 30 秒或 60 秒），
+     * 便于家长快速实测到期提醒、自动踢回桌面遮罩与强制冷却倒计时。
+     */
+    fun simulateNearTimeout(
+        packageName: String,
+        reserveSec: Int,
+        nowEpochSec: Long,
+        today: LocalDate
+    ): String = synchronized(lock) {
+        val rule = getAllRules()[packageName] ?: return "未找到该应用的受控规则"
+        val category = getCategoryMap()[rule.categoryId]
+        val activeScenario = resolveEffectiveScenarioId(today)
+        val rewardOv = getTodayRewardQuotaOverrideSec(today)
+        val eff = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
+        if (eff.singleSessionLimitSec <= 0 && eff.dailyQuotaSec <= 0) {
+            return "「${rule.appLabel}」当前为不限时规则，无需模拟超时"
+        }
+
+        val stateKey = stateKeyFor(rule, category)
+        val all = getAllStates().toMutableMap()
+        val cur = all[stateKey]?.takeIf { it.dateKey == today.toString() }
+            ?: AppRuntimeState(stateKey, today.toString())
+        val safeReserve = reserveSec.coerceIn(10, 300)
+
+        val nextSessionUsed = if (eff.singleSessionLimitSec > 0) {
+            (eff.singleSessionLimitSec - safeReserve).coerceAtLeast(1)
+        } else {
+            cur.currentSessionUsedSec
+        }
+        val nextTodayUsed = if (eff.dailyQuotaSec > 0 && eff.singleSessionLimitSec <= 0) {
+            (eff.dailyQuotaSec - safeReserve).coerceAtLeast(1)
+        } else {
+            maxOf(cur.todayUsedSec, nextSessionUsed)
+        }
+
+        all[stateKey] = cur.copy(
+            dateKey = today.toString(),
+            todayUsedSec = nextTodayUsed,
+            currentSessionUsedSec = nextSessionUsed,
+            lastForegroundEpochSec = nowEpochSec,
+            cooldownUntilEpochSec = 0L,
+            bonusGraceUntilEpochSec = 0L,
+            warnedInCurrentSession = false
+        )
+        if (stateKey != packageName && all.containsKey(packageName)) {
+            all[packageName] = all[packageName]!!.copy(bonusGraceUntilEpochSec = 0L)
+        }
+        saveStates(all)
+        return "已将「${rule.appLabel}」模拟为仅剩 ${safeReserve} 秒到期，打开即可实测提醒与遮罩"
+    }
+
     companion object {
         private const val PREF_NAME = "pad_time_guard_store"
         private const val KEY_PIN_SALT = "pin_salt"

@@ -51,6 +51,7 @@ import com.tjz.padguard.policy.CategoryConfig
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.ScheduleRule
+import com.tjz.padguard.policy.SpecialScenario
 import com.tjz.padguard.policy.TotpVerifyOutcome
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
@@ -75,17 +76,34 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var tvPermissionBanner: TextView
     private lateinit var btnBannerAction: TextView
     private lateinit var llCategoryFilterContainer: LinearLayout
-    private lateinit var tvParentHubLabel: TextView
     private lateinit var llNowPlayingBar: LinearLayout
     private lateinit var viewMediaPulseDot: View
     private lateinit var tvNowPlayingTitle: TextView
     private lateinit var tvNowPlayingArtist: TextView
     private lateinit var btnMediaPlayPause: TextView
 
+    // 主页 Apple 风格限制遮罩层
+    private lateinit var flBlockMaskOverlay: FrameLayout
+    private lateinit var ivMaskIcon: ImageView
+    private lateinit var tvMaskBadge: TextView
+    private lateinit var tvMaskTitle: TextView
+    private lateinit var tvMaskCountdown: TextView
+    private lateinit var llMaskInfoBox: LinearLayout
+    private lateinit var tvMaskScenario: TextView
+    private lateinit var tvMaskCategoryQuota: TextView
+    private lateinit var tvMaskStatusDetail: TextView
+    private lateinit var btnMaskEnterPin: TextView
+    private lateinit var btnMaskDismiss: TextView
+
     private val uiHandler = Handler(Looper.getMainLooper())
     private var selectedCategoryId: String? = null
     private lateinit var gridLayoutManager: GridLayoutManager
     private lateinit var adapter: KidAppGridAdapter
+
+    // 当前遮罩绑定的受限应用
+    private var activeMaskPkg: String? = null
+    private var activeMaskFallbackLabel: String = ""
+    private var activeMaskFallbackReason: String = ""
 
     private var pendingAuthPurpose: String = ""
     private var pendingAuthCallback: (() -> Unit)? = null
@@ -128,7 +146,11 @@ class KidsLauncherActivity : AppCompatActivity() {
         store = PolicyStore.get(this)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() = Unit
+            override fun handleOnBackPressed() {
+                if (flBlockMaskOverlay.visibility == View.VISIBLE) {
+                    hideBlockMask()
+                }
+            }
         })
 
         rvKidApps = findViewById(R.id.rvKidApps)
@@ -142,12 +164,32 @@ class KidsLauncherActivity : AppCompatActivity() {
         tvPermissionBanner = findViewById(R.id.tvPermissionBanner)
         btnBannerAction = findViewById(R.id.btnBannerAction)
         llCategoryFilterContainer = findViewById(R.id.llCategoryFilterContainer)
-        tvParentHubLabel = findViewById(R.id.tvParentHubLabel)
         llNowPlayingBar = findViewById(R.id.llNowPlayingBar)
         viewMediaPulseDot = findViewById(R.id.viewMediaPulseDot)
         tvNowPlayingTitle = findViewById(R.id.tvNowPlayingTitle)
         tvNowPlayingArtist = findViewById(R.id.tvNowPlayingArtist)
         btnMediaPlayPause = findViewById(R.id.btnMediaPlayPause)
+
+        flBlockMaskOverlay = findViewById(R.id.flBlockMaskOverlay)
+        ivMaskIcon = findViewById(R.id.ivMaskIcon)
+        tvMaskBadge = findViewById(R.id.tvMaskBadge)
+        tvMaskTitle = findViewById(R.id.tvMaskTitle)
+        tvMaskCountdown = findViewById(R.id.tvMaskCountdown)
+        llMaskInfoBox = findViewById(R.id.llMaskInfoBox)
+        tvMaskScenario = findViewById(R.id.tvMaskScenario)
+        tvMaskCategoryQuota = findViewById(R.id.tvMaskCategoryQuota)
+        tvMaskStatusDetail = findViewById(R.id.tvMaskStatusDetail)
+        btnMaskEnterPin = findViewById(R.id.btnMaskEnterPin)
+        btnMaskDismiss = findViewById(R.id.btnMaskDismiss)
+
+        styleMaskViews()
+
+        flBlockMaskOverlay.setOnClickListener { hideBlockMask() }
+        btnMaskDismiss.setOnClickListener { hideBlockMask() }
+        btnMaskEnterPin.setOnClickListener {
+            val targetRule = activeMaskPkg?.let { store.getAllRules()[it] }
+            showTotpUnlockDialog(targetRule)
+        }
 
         findViewById<View>(R.id.btnMediaPrev).setOnClickListener {
             MediaControlNotificationListener.dispatchCommand(this, MediaControlNotificationListener.MediaCommand.PREVIOUS)
@@ -173,18 +215,8 @@ class KidsLauncherActivity : AppCompatActivity() {
         adapter = KidAppGridAdapter { item -> onAppCardClicked(item) }
         rvKidApps.adapter = adapter
 
-        findViewById<View>(R.id.btnParentToken).setOnClickListener {
-            showTotpUnlockDialog(targetRule = null)
-        }
-
         findViewById<View>(R.id.btnQuickHub).setOnClickListener {
             showParentQuickHubDialog()
-        }
-
-        findViewById<View>(R.id.btnParentHub).setOnClickListener {
-            verifyPinThen("进入家长设置") {
-                startActivity(Intent(this, ParentDashboardActivity::class.java))
-            }
         }
 
         btnBannerAction.setOnClickListener {
@@ -205,6 +237,200 @@ class KidsLauncherActivity : AppCompatActivity() {
         if (!store.isPinConfigured()) {
             promptInitialPinSetup()
         }
+
+        handleMaskIntentIfPresent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleMaskIntentIfPresent(intent)
+    }
+
+    private fun handleMaskIntentIfPresent(intent: Intent?) {
+        val pkg = intent?.getStringExtra(EXTRA_MASK_PACKAGE)?.takeIf { it.isNotBlank() } ?: return
+        val label = intent.getStringExtra(EXTRA_MASK_LABEL).orEmpty()
+        val reason = intent.getStringExtra(EXTRA_MASK_REASON).orEmpty()
+        intent.removeExtra(EXTRA_MASK_PACKAGE)
+        intent.removeExtra(EXTRA_MASK_LABEL)
+        intent.removeExtra(EXTRA_MASK_REASON)
+        openBlockMask(pkg, label, reason)
+    }
+
+    private fun styleMaskViews() {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+        llMaskInfoBox.background = GradientDrawable().apply {
+            cornerRadius = dp(16).toFloat()
+            setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.bg_canvas))
+        }
+        btnMaskEnterPin.background = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.bg_segment_track))
+        }
+        btnMaskDismiss.background = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.brand_primary))
+        }
+    }
+
+    private fun openBlockMask(pkg: String, fallbackLabel: String, fallbackReason: String) {
+        activeMaskPkg = pkg
+        activeMaskFallbackLabel = fallbackLabel
+        activeMaskFallbackReason = fallbackReason
+        flBlockMaskOverlay.visibility = View.VISIBLE
+        refreshBlockMaskIfVisible()
+    }
+
+    private fun hideBlockMask() {
+        activeMaskPkg = null
+        flBlockMaskOverlay.visibility = View.GONE
+    }
+
+    private fun refreshBlockMaskIfVisible() {
+        val pkg = activeMaskPkg
+        if (pkg == null || flBlockMaskOverlay.visibility != View.VISIBLE) return
+
+        val today = LocalDate.now()
+        val nowTime = LocalTime.now()
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        val minuteOfDay = nowTime.hour * 60 + nowTime.minute
+
+        val allRules = store.getAllRules()
+        val states = store.getAllStates()
+        val categoryMap = store.getCategoryMap()
+        val activeScenario = store.resolveEffectiveScenarioId(today)
+        val rewardOv = store.getTodayRewardQuotaOverrideSec(today)
+
+        val rule = allRules[pkg]
+        val cat = rule?.let { categoryMap[it.categoryId] }
+        val appLabel = rule?.appLabel?.ifBlank { activeMaskFallbackLabel }
+            ?: activeMaskFallbackLabel.ifBlank { pkg }
+
+        val iconDrawable = runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
+        if (iconDrawable != null) {
+            ivMaskIcon.setImageDrawable(iconDrawable)
+        } else {
+            ivMaskIcon.setImageResource(R.drawable.ic_shield_logo)
+        }
+
+        val evalPair = if (rule != null) {
+            store.evaluateApp(
+                rule = rule,
+                category = cat,
+                states = states,
+                nowEpochSec = nowEpoch,
+                today = today,
+                minuteOfDay = minuteOfDay,
+                isForegroundTick = false,
+                deltaSec = 0
+            )
+        } else null
+
+        if (evalPair != null && evalPair.second.isAllowedNow) {
+            hideBlockMask()
+            return
+        }
+
+        val reason = evalPair?.second?.blockReason
+        val effSchedule = rule?.resolveEffectiveRule(cat, activeScenario, today, rewardOv)
+        val state = evalPair?.second?.updatedState
+
+        val badgeText: String
+        val badgeColorRes: Int
+        val badgeBgColor: Int
+        val countdownText: String?
+        val statusDetail: String
+
+        when (reason) {
+            is BlockReason.InCooldown -> {
+                badgeText = "冷却休息中"
+                badgeColorRes = R.color.apple_orange
+                badgeBgColor = Color.parseColor("#FFF3E0")
+                countdownText = formatClockCountdown(reason.remainingCooldownSec)
+                statusDetail = if (effSchedule != null && effSchedule.singleSessionLimitSec > 0) {
+                    "休息结束后可再使用 ${effSchedule.singleSessionLimitSec / 60} 分钟"
+                } else {
+                    "休息倒计时结束后自动恢复"
+                }
+            }
+            is BlockReason.DailyQuotaExhausted -> {
+                badgeText = "今日额度已用完"
+                badgeColorRes = R.color.apple_red
+                badgeBgColor = Color.parseColor("#FDECEB")
+                countdownText = null
+                statusDetail = "今日累计已满 ${reason.quotaSec / 60} 分钟，明天 00:00 重置"
+            }
+            is BlockReason.SleepTime -> {
+                badgeText = "睡眠保护时段"
+                badgeColorRes = R.color.apple_indigo
+                badgeBgColor = Color.parseColor("#EEF0FF")
+                countdownText = null
+                statusDetail = "睡眠时段 ${reason.windowDesc}，早点休息吧"
+            }
+            is BlockReason.OutsideTimeWindow -> {
+                badgeText = "非开放时段"
+                badgeColorRes = R.color.brand_primary
+                badgeBgColor = Color.parseColor("#E5F1FF")
+                countdownText = null
+                statusDetail = "允许开放时段：${reason.allowedDesc}"
+            }
+            is BlockReason.SingleAppFocusOnly -> {
+                badgeText = "单应用专注锁定"
+                badgeColorRes = R.color.apple_green
+                badgeBgColor = Color.parseColor("#E8F8ED")
+                countdownText = null
+                statusDetail = "当前仅开放「${reason.focusAppLabel}」"
+            }
+            else -> {
+                badgeText = "暂未开放"
+                badgeColorRes = R.color.ink_secondary
+                badgeBgColor = Color.parseColor("#E5E5EA")
+                countdownText = null
+                statusDetail = activeMaskFallbackReason.ifBlank { "当前应用暂不可用" }
+            }
+        }
+
+        val density = resources.displayMetrics.density
+        tvMaskBadge.text = badgeText
+        tvMaskBadge.setTextColor(ContextCompat.getColor(this, badgeColorRes))
+        tvMaskBadge.background = GradientDrawable().apply {
+            cornerRadius = 999f
+            setColor(badgeBgColor)
+        }
+        tvMaskTitle.text = "「$appLabel」暂不可用"
+
+        if (countdownText != null) {
+            tvMaskCountdown.visibility = View.VISIBLE
+            tvMaskCountdown.text = countdownText
+            tvMaskCountdown.setTextColor(ContextCompat.getColor(this, badgeColorRes))
+        } else {
+            tvMaskCountdown.visibility = View.GONE
+        }
+
+        tvMaskScenario.text = store.describeActiveScenario(today)
+        tvMaskStatusDetail.text = statusDetail
+
+        val catName = cat?.name ?: "未分组"
+        val usedMin = (state?.todayUsedSec ?: 0) / 60
+        val quotaSec = effSchedule?.dailyQuotaSec ?: 0
+        tvMaskCategoryQuota.text = when {
+            effSchedule == null -> catName
+            effSchedule.isCompletelyUnlimited -> "$catName · 无限制"
+            quotaSec > 0 -> {
+                val remainMin = ((quotaSec - (state?.todayUsedSec ?: 0)).coerceAtLeast(0)) / 60
+                "$catName · 已用 ${usedMin}分 / 剩 ${remainMin}分"
+            }
+            else -> "$catName · 今日已用 ${usedMin}分"
+        }
+    }
+
+    private fun formatClockCountdown(sec: Int): String {
+        val safe = sec.coerceAtLeast(0)
+        val h = safe / 3600
+        val m = (safe % 3600) / 60
+        val s = safe % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
     }
 
     override fun onResume() {
@@ -292,7 +518,6 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
         tvHeaderDate.text = "${today.monthValue}月${today.dayOfMonth}日 $weekday"
 
-        // Wi-Fi 状态
         val wifiConnected = runCatching {
             val cm = getSystemService(ConnectivityManager::class.java)
             val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
@@ -306,7 +531,6 @@ class KidsLauncherActivity : AppCompatActivity() {
         )
         ivStatusWifi.alpha = if (wifiConnected) 1.0f else 0.45f
 
-        // 电池电量与充电状态
         val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
@@ -329,6 +553,8 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     private data class AppleMenuAction(
         val title: String,
+        val iconRes: Int,
+        val iconBgColorRes: Int,
         val valueText: String? = null,
         val subtitle: String? = null,
         val valueColorRes: Int = R.color.ink_muted,
@@ -353,11 +579,10 @@ class KidsLauncherActivity : AppCompatActivity() {
             .setView(card)
             .create()
 
-        // 顶部标题栏 + 右上角极简关闭按钮
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(22), dp(2), dp(16), dp(12))
+            setPadding(dp(20), dp(2), dp(16), dp(12))
         }
         header.addView(TextView(this).apply {
             text = title
@@ -381,7 +606,6 @@ class KidsLauncherActivity : AppCompatActivity() {
         })
         card.addView(header)
 
-        // 顶部分割线
         card.addView(View(this).apply {
             setBackgroundColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.divider_line))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
@@ -392,14 +616,14 @@ class KidsLauncherActivity : AppCompatActivity() {
                 card.addView(View(this).apply {
                     setBackgroundColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.divider_line))
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
-                        marginStart = dp(22)
+                        marginStart = dp(60)
                     }
                 })
             }
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(22), dp(15), dp(18), dp(15))
+                setPadding(dp(18), dp(13), dp(16), dp(13))
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
@@ -407,6 +631,24 @@ class KidsLauncherActivity : AppCompatActivity() {
                     act.onClick()
                 }
             }
+
+            // Apple iOS/iPadOS Settings 风格圆角图标徽章
+            val iconBox = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply {
+                    marginEnd = dp(12)
+                }
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(ContextCompat.getColor(this@KidsLauncherActivity, act.iconBgColorRes))
+                }
+            }
+            iconBox.addView(ImageView(this).apply {
+                setImageResource(act.iconRes)
+                setColorFilter(Color.WHITE)
+                layoutParams = FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER)
+            })
+            row.addView(iconBox)
+
             val leftCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -429,9 +671,9 @@ class KidsLauncherActivity : AppCompatActivity() {
             if (!act.valueText.isNullOrBlank()) {
                 row.addView(TextView(this).apply {
                     text = act.valueText
-                    textSize = 14f
+                    textSize = 13.5f
                     setTextColor(ContextCompat.getColor(this@KidsLauncherActivity, act.valueColorRes))
-                    setPadding(dp(10), 0, dp(4), 0)
+                    setPadding(dp(8), 0, dp(4), 0)
                 })
             }
             row.addView(ImageView(this).apply {
@@ -442,7 +684,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         dialog.show()
-        val maxMenuWidth = minOf(dp(380), (resources.displayMetrics.widthPixels * 0.90f).toInt())
+        val maxMenuWidth = minOf(dp(390), (resources.displayMetrics.widthPixels * 0.90f).toInt())
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setDimAmount(0.28f)
@@ -458,7 +700,19 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         val actions = listOf(
             AppleMenuAction(
+                title = "家长设置",
+                iconRes = R.drawable.ic_parent_lock,
+                iconBgColorRes = R.color.brand_primary,
+                valueText = "完整配置"
+            ) {
+                verifyPinThen("进入家长设置") {
+                    startActivity(Intent(this, ParentDashboardActivity::class.java))
+                }
+            },
+            AppleMenuAction(
                 title = "切换情景",
+                iconRes = R.drawable.ic_menu_scenario,
+                iconBgColorRes = R.color.apple_indigo,
                 valueText = scenarioShort,
                 valueColorRes = R.color.brand_primary
             ) {
@@ -471,6 +725,8 @@ class KidsLauncherActivity : AppCompatActivity() {
             },
             AppleMenuAction(
                 title = "分类时长",
+                iconRes = R.drawable.ic_menu_timer,
+                iconBgColorRes = R.color.apple_orange,
                 valueText = selectedCatName
             ) {
                 verifyPinThen("调整分类时长") {
@@ -482,6 +738,8 @@ class KidsLauncherActivity : AppCompatActivity() {
             },
             AppleMenuAction(
                 title = "单应用专注",
+                iconRes = R.drawable.ic_menu_focus,
+                iconBgColorRes = R.color.apple_green,
                 valueText = if (singleFocus.active) singleFocus.appLabel else "未开启",
                 valueColorRes = if (singleFocus.active) R.color.apple_green else R.color.ink_muted
             ) {
@@ -495,6 +753,8 @@ class KidsLauncherActivity : AppCompatActivity() {
             if (store.isPermanentUnlocked) {
                 AppleMenuAction(
                     title = "恢复桌面锁定",
+                    iconRes = R.drawable.ic_menu_home,
+                    iconBgColorRes = R.color.apple_orange,
                     valueText = "已解锁",
                     valueColorRes = R.color.apple_orange,
                     titleColorRes = R.color.brand_primary
@@ -509,6 +769,8 @@ class KidsLauncherActivity : AppCompatActivity() {
             } else {
                 AppleMenuAction(
                     title = "返回原桌面",
+                    iconRes = R.drawable.ic_menu_home,
+                    iconBgColorRes = R.color.ink_secondary,
                     valueText = "2 种模式"
                 ) {
                     showReturnDesktopDialog()
@@ -516,7 +778,7 @@ class KidsLauncherActivity : AppCompatActivity() {
             }
         )
 
-        showAppleMenuDialog("快捷控制", actions)
+        showAppleMenuDialog("控制中心", actions)
     }
 
     private fun rebuildCategoryFilterBar() {
@@ -565,6 +827,8 @@ class KidsLauncherActivity : AppCompatActivity() {
             actions = listOf(
                 AppleMenuAction(
                     title = "临时解锁",
+                    iconRes = R.drawable.ic_menu_home,
+                    iconBgColorRes = R.color.brand_primary,
                     subtitle = "下次打开本应用自动重锁"
                 ) {
                     verifyPinThen("临时解锁回桌面") {
@@ -574,6 +838,8 @@ class KidsLauncherActivity : AppCompatActivity() {
                 },
                 AppleMenuAction(
                     title = "永久解开",
+                    iconRes = R.drawable.ic_parent_lock,
+                    iconBgColorRes = R.color.apple_red,
                     subtitle = "暂停全部管控，可随时恢复",
                     titleColorRes = R.color.apple_red
                 ) {
@@ -612,10 +878,60 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
     }
 
+    private fun buildCategoryUsageSummary(
+        cat: CategoryConfig,
+        catItems: List<KidCardUiModel>,
+        states: Map<String, AppRuntimeState>,
+        activeScenario: String,
+        today: LocalDate,
+        nowEpoch: Long,
+        rewardOv: Int?
+    ): Pair<String, Int> {
+        val scheduleKey = SpecialScenario.resolveScheduleKey(activeScenario, today)
+        val baseRule = cat.ruleForScenario(scheduleKey)
+        val effQuotaSec = if (rewardOv != null && cat.id != CategoryConfig.ID_STUDY && cat.id != CategoryConfig.ID_AUDIO) {
+            rewardOv.coerceAtLeast(0)
+        } else {
+            baseRule.dailyQuotaSec
+        }
+
+        if (baseRule.singleSessionLimitSec <= 0 && effQuotaSec <= 0 && baseRule.allowedWindows.isEmpty()) {
+            val usedMin = catItems.sumOf { it.state.todayUsedSec } / 60
+            return (if (usedMin > 0) "已用 ${usedMin}分 · 无限制" else "无限制") to R.color.apple_green
+        }
+
+        val todayKey = today.toString()
+        val catState = if (cat.sharedTimingEnabled) {
+            states[AppRuntimeState.categoryStateKey(cat.id)]?.takeIf { it.dateKey == todayKey }
+        } else null
+
+        val usedSec = catState?.todayUsedSec ?: catItems.sumOf { it.state.todayUsedSec }
+        val usedMin = usedSec / 60
+
+        val cdUntil = catState?.cooldownUntilEpochSec ?: 0L
+        if (cdUntil > nowEpoch) {
+            val cdRemain = TimeFormatters.formatRemainShort((cdUntil - nowEpoch).toInt())
+            return "冷却中 剩 $cdRemain" to R.color.apple_orange
+        }
+
+        if (effQuotaSec > 0) {
+            val remainSec = (effQuotaSec - usedSec).coerceAtLeast(0)
+            if (remainSec <= 0) {
+                return "已用 ${usedMin}分 · 今日已用完" to R.color.apple_red
+            }
+            val remainMin = (remainSec + 59) / 60
+            return "已用 ${usedMin}分 · 剩 ${remainMin}分" to R.color.ink_secondary
+        }
+
+        return "已用 ${usedMin}分 · 单次 ${baseRule.singleSessionLimitSec / 60}分" to R.color.ink_secondary
+    }
+
     private fun refreshCards() {
         val today = LocalDate.now()
         refreshIntegratedStatusHeader(today)
         refreshNowPlayingBar()
+        refreshBlockMaskIfVisible()
+
         val nowEpoch = System.currentTimeMillis() / 1000L
         val nowTime = LocalTime.now()
         val minuteOfDay = nowTime.hour * 60 + nowTime.minute
@@ -636,7 +952,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                 llStatusBanner.visibility = View.VISIBLE
                 tvPermissionBanner.text = "当前处于「永久解开」状态，应用不限时且不锁桌面。"
                 btnBannerAction.visibility = View.VISIBLE
-                btnBannerAction.text = "重新开启管控"
+                btnBannerAction.text = "恢复管控"
             }
             singleFocus.active -> {
                 llStatusBanner.visibility = View.VISIBLE
@@ -646,7 +962,7 @@ class KidsLauncherActivity : AppCompatActivity() {
             }
             inSleep -> {
                 llStatusBanner.visibility = View.VISIBLE
-                tvPermissionBanner.text = "睡眠休息时段（${sleepCfg.formatDisplay()}）· 如需临时使用请点右上角「输入口令」"
+                tvPermissionBanner.text = "睡眠休息时段（${sleepCfg.formatDisplay()}）· 点应用可输入 6 位口令临时放行"
                 btnBannerAction.visibility = View.GONE
             }
             else -> {
@@ -656,11 +972,10 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         val scenarioDesc = store.describeActiveScenario(today)
         tvHeaderSubtitle.text = when {
-            store.isPermanentUnlocked -> "已暂停管控"
-            singleFocus.active -> "单应用专注 · ${singleFocus.appLabel}"
+            store.isPermanentUnlocked -> "已解锁"
+            singleFocus.active -> "专注 · ${singleFocus.appLabel}"
             else -> scenarioDesc
         }
-        tvParentHubLabel.text = if (store.isPermanentUnlocked) "已解锁" else "家长"
 
         val categoryList = store.getCategories()
         val categoryMap = categoryList.associateBy { it.id }
@@ -726,19 +1041,30 @@ class KidsLauncherActivity : AppCompatActivity() {
             )
 
         val displayRows = buildList<LauncherRow> {
-            val useCategorySections = selectedCategoryId == null &&
-                !(singleFocus.active && !store.isPermanentUnlocked)
-            if (useCategorySections) {
+            val showSections = !(singleFocus.active && !store.isPermanentUnlocked)
+            if (showSections) {
                 val grouped = items.groupBy { it.category.id }
-                categoryList.forEach { cat ->
+                val targetCats = if (selectedCategoryId == null) {
+                    categoryList
+                } else {
+                    categoryList.filter { it.id == selectedCategoryId }
+                }
+                targetCats.forEach { cat ->
                     val catItems = grouped[cat.id].orEmpty()
                     if (catItems.isNotEmpty()) {
-                        add(LauncherRow.CategoryHeader(cat, catItems.size))
+                        val (usageText, usageColorRes) = buildCategoryUsageSummary(
+                            cat = cat,
+                            catItems = catItems,
+                            states = states,
+                            activeScenario = activeScenario,
+                            today = today,
+                            nowEpoch = nowEpoch,
+                            rewardOv = rewardOv
+                        )
+                        add(LauncherRow.CategoryHeader(cat, catItems.size, usageText, usageColorRes))
                         catItems.forEach { add(LauncherRow.AppCard(it)) }
                     }
                 }
-                val knownCatIds = categoryList.map { it.id }.toSet()
-                items.filter { it.category.id !in knownCatIds }.forEach { add(LauncherRow.AppCard(it)) }
             } else {
                 items.forEach { add(LauncherRow.AppCard(it)) }
             }
@@ -751,7 +1077,7 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     private fun onAppCardClicked(item: KidCardUiModel) {
         if (!item.isAllowedNow && !store.isPermanentUnlocked) {
-            showTotpUnlockDialog(item.rule)
+            openBlockMask(item.rule.packageName, item.rule.appLabel, "")
             return
         }
 
@@ -772,81 +1098,72 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun showTotpUnlockDialog(targetRule: AppRule?) {
-        val input = EditText(this).apply {
-            hint = "输入 6 位离线口令"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            textSize = 18f
-        }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(56, 24, 56, 12)
-            addView(input)
-        }
+        val title = if (targetRule != null) "「${targetRule.appLabel}」输入口令" else "输入 6 位口令"
+        val subtitle = "支持 +10/15/20/30 分放行、跳过睡眠或切换情景"
 
-        val title = if (targetRule != null) "「${targetRule.appLabel}」临时申请" else "输入 6 位临时口令"
-        val msg = "支持单次放行（+10/15/20/30分）、临时跳过睡眠、切换情景或调整今日娱乐时长。"
-
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(msg)
-            .setView(container)
-            .setPositiveButton("验证执行") { _, _ ->
-                val code = input.text?.toString()?.trim().orEmpty()
-                val nowEpoch = System.currentTimeMillis() / 1000L
-                val today = LocalDate.now()
-                val nowTime = LocalTime.now()
-                when (val outcome = store.verifyAndConsumeTotpAction(code, nowEpoch)) {
-                    is TotpVerifyOutcome.LockedOut -> {
-                        AuditLogStore.get(this).logEvent(
-                            AuditEventType.TOTP_FAIL,
-                            "离线口令连续失败已锁定",
-                            "入口：${targetRule?.appLabel ?: "主桌面临时申请"}（剩余冷却 ${outcome.remainingSec} 秒）",
-                            targetRule?.packageName.orEmpty()
-                        )
-                        Toast.makeText(this, "连续输错次数过多，请 ${outcome.remainingSec} 秒后再试", Toast.LENGTH_LONG).show()
-                    }
-                    is TotpVerifyOutcome.Invalid -> {
-                        AuditLogStore.get(this).logEvent(
-                            AuditEventType.TOTP_FAIL,
-                            "离线口令验证失败",
-                            "入口：${targetRule?.appLabel ?: "主桌面临时申请"}（输入无效或已重放）",
-                            targetRule?.packageName.orEmpty()
-                        )
-                        Toast.makeText(this, "口令无效或已使用过", Toast.LENGTH_SHORT).show()
-                    }
-                    is TotpVerifyOutcome.Success -> {
-                        val action = outcome.action
-                        if (action is TotpAction.AppBonus) {
-                            if (targetRule != null) {
-                                store.grantTemporaryBonus(targetRule.packageName, action.minutes, nowEpoch, today)
-                                AuditLogStore.get(this).logEvent(
-                                    AuditEventType.TOTP_SUCCESS,
-                                    "口令放行「${targetRule.appLabel}」+${action.minutes}分",
-                                    "通过 6 位离线口令临时放行（同时绕过睡眠/冷却/日限额）",
-                                    targetRule.packageName
-                                )
-                                KioskController.syncEnforcementPolicies(this)
-                                refreshCards()
-                                Toast.makeText(this, "已为「${targetRule.appLabel}」临时放行 ${action.minutes} 分钟", Toast.LENGTH_LONG).show()
-                            } else {
-                                showPickAppForBonusDialog(action.minutes, nowEpoch, today)
-                            }
-                        } else {
-                            val resultText = store.applyGlobalTotpAction(action, nowEpoch, today, nowTime)
+        ApplePinDialog.show(
+            context = this,
+            title = title,
+            subtitle = subtitle,
+            fixedLength = 6,
+            maskDigits = false
+        ) { code, dismiss, showError ->
+            val nowEpoch = System.currentTimeMillis() / 1000L
+            val today = LocalDate.now()
+            val nowTime = LocalTime.now()
+            when (val outcome = store.verifyAndConsumeTotpAction(code, nowEpoch)) {
+                is TotpVerifyOutcome.LockedOut -> {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.TOTP_FAIL,
+                        "离线口令连续失败已锁定",
+                        "入口：${targetRule?.appLabel ?: "限制遮罩"}（剩余冷却 ${outcome.remainingSec} 秒）",
+                        targetRule?.packageName.orEmpty()
+                    )
+                    showError("连续输错过多，请 ${outcome.remainingSec} 秒后再试")
+                }
+                is TotpVerifyOutcome.Invalid -> {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.TOTP_FAIL,
+                        "离线口令验证失败",
+                        "入口：${targetRule?.appLabel ?: "限制遮罩"}（输入无效或已使用）",
+                        targetRule?.packageName.orEmpty()
+                    )
+                    showError("口令无效或已使用过")
+                }
+                is TotpVerifyOutcome.Success -> {
+                    dismiss()
+                    val action = outcome.action
+                    if (action is TotpAction.AppBonus) {
+                        if (targetRule != null) {
+                            store.grantTemporaryBonus(targetRule.packageName, action.minutes, nowEpoch, today)
                             AuditLogStore.get(this).logEvent(
                                 AuditEventType.TOTP_SUCCESS,
-                                "离线指令生效：${action.displayLabel}",
-                                resultText
+                                "口令放行「${targetRule.appLabel}」+${action.minutes}分",
+                                "通过 6 位离线口令临时放行（同时绕过睡眠/冷却/日限额）",
+                                targetRule.packageName
                             )
                             KioskController.syncEnforcementPolicies(this)
+                            hideBlockMask()
                             refreshCards()
-                            Toast.makeText(this, resultText, Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, "已为「${targetRule.appLabel}」临时放行 ${action.minutes} 分钟", Toast.LENGTH_LONG).show()
+                        } else {
+                            showPickAppForBonusDialog(action.minutes, nowEpoch, today)
                         }
+                    } else {
+                        val resultText = store.applyGlobalTotpAction(action, nowEpoch, today, nowTime)
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.TOTP_SUCCESS,
+                            "离线指令生效：${action.displayLabel}",
+                            resultText
+                        )
+                        KioskController.syncEnforcementPolicies(this)
+                        hideBlockMask()
+                        refreshCards()
+                        Toast.makeText(this, resultText, Toast.LENGTH_LONG).show()
                     }
                 }
             }
-            .setNegativeButton("取消", null)
-            .show()
+        }
     }
 
     private fun showPickAppForBonusDialog(minutes: Int, nowEpoch: Long, today: LocalDate) {
@@ -864,10 +1181,11 @@ class KidsLauncherActivity : AppCompatActivity() {
                 AuditLogStore.get(this).logEvent(
                     AuditEventType.TOTP_SUCCESS,
                     "口令放行「${chosen.appLabel}」+${minutes}分",
-                    "从主桌面家长口令选择临时放行",
+                    "从限制遮罩口令选择临时放行",
                     chosen.packageName
                 )
                 KioskController.syncEnforcementPolicies(this)
+                hideBlockMask()
                 refreshCards()
                 Toast.makeText(this, "已为「${chosen.appLabel}」临时放行 $minutes 分钟", Toast.LENGTH_LONG).show()
             }
@@ -887,7 +1205,7 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("欢迎使用 · 设置家长密码")
-            .setMessage("请设置一个 4-8 位数字密码，用于管理应用时长与切回原桌面（进入设置后还可录入家长专属刷脸）。")
+            .setMessage("请设置一个 4-8 位数字密码，用于进入家长设置与解锁（进入设置后可录入多位家长离线刷脸）。")
             .setView(container)
             .setCancelable(false)
             .setPositiveButton("保存并开始配置", null)
@@ -909,9 +1227,6 @@ class KidsLauncherActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    /**
-     * 若家长已录入离线人脸并开启刷脸，则优先唤起刷脸认证页（随时可点「改用密码验证」兜底）
-     */
     private fun verifyPinThen(purpose: String, onVerified: () -> Unit) {
         if (!store.isPinConfigured()) {
             promptInitialPinSetup()
@@ -931,32 +1246,24 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun showPinInputDialog(purpose: String, onVerified: () -> Unit) {
-        val input = EditText(this).apply {
-            hint = "输入家长数字密码"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-        }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(56, 24, 56, 12)
-            addView(input)
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("验证家长身份")
-            .setMessage("操作：$purpose")
-            .setView(container)
-            .setPositiveButton("确认") { _, _ ->
-                val pin = input.text?.toString().orEmpty()
-                if (store.verifyPin(pin)) {
-                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_SUCCESS, "家长密码验证通过", "用途：$purpose")
-                    onVerified()
-                } else {
-                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "家长密码输入错误", "用途：$purpose（输入长度 ${pin.length} 位）")
-                    Toast.makeText(this, "家长密码错误", Toast.LENGTH_SHORT).show()
-                }
+        ApplePinDialog.show(
+            context = this,
+            title = "验证家长身份",
+            subtitle = "操作：$purpose",
+            fixedLength = 6,
+            maskDigits = true,
+            minLength = 4,
+            maxLength = 8
+        ) { pin, dismiss, showError ->
+            if (store.verifyPin(pin)) {
+                AuditLogStore.get(this).logEvent(AuditEventType.PIN_SUCCESS, "家长密码验证通过", "用途：$purpose")
+                dismiss()
+                onVerified()
+            } else {
+                AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "家长密码输入错误", "用途：$purpose（输入长度 ${pin.length} 位）")
+                showError("家长密码错误，请重试")
             }
-            .setNegativeButton("取消", null)
-            .show()
+        }
     }
 
     private data class KidCardUiModel(
@@ -972,7 +1279,13 @@ class KidsLauncherActivity : AppCompatActivity() {
     )
 
     private sealed class LauncherRow {
-        data class CategoryHeader(val category: CategoryConfig, val count: Int) : LauncherRow()
+        data class CategoryHeader(
+            val category: CategoryConfig,
+            val count: Int,
+            val usageSummary: String,
+            val usageColorRes: Int
+        ) : LauncherRow()
+
         data class AppCard(val model: KidCardUiModel) : LauncherRow()
     }
 
@@ -1024,12 +1337,19 @@ class KidsLauncherActivity : AppCompatActivity() {
                 val tvCount = TextView(parent.context).apply {
                     textSize = 12.5f
                     setTextColor(ContextCompat.getColor(parent.context, R.color.ink_muted))
-                    setPadding(dp(8), 0, 0, 0)
+                    setPadding(dp(6), 0, 0, 0)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val tvUsage = TextView(parent.context).apply {
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
                 }
                 headerRow.addView(dot)
                 headerRow.addView(tvTitle)
                 headerRow.addView(tvCount)
-                return HeaderVH(headerRow, dot, tvTitle, tvCount)
+                headerRow.addView(tvUsage)
+                return HeaderVH(headerRow, dot, tvTitle, tvCount, tvUsage)
             }
             val view = LayoutInflater.from(parent.context)
                 .inflate(R.layout.item_kid_app_card, parent, false)
@@ -1048,7 +1368,14 @@ class KidsLauncherActivity : AppCompatActivity() {
                         setColor(Color.parseColor(palette.textHex))
                     }
                     h.tvTitle.text = row.category.name
-                    h.tvCount.text = "${row.count} 个应用"
+                    h.tvCount.text = "${row.count}"
+                    h.tvUsage.text = row.usageSummary
+                    val usageColor = ContextCompat.getColor(this@KidsLauncherActivity, row.usageColorRes)
+                    h.tvUsage.setTextColor(usageColor)
+                    h.tvUsage.background = GradientDrawable().apply {
+                        cornerRadius = 999f
+                        setColor(Color.WHITE)
+                    }
                 }
                 is LauncherRow.AppCard -> bindCard(holder as VH, row.model)
             }
@@ -1152,11 +1479,16 @@ class KidsLauncherActivity : AppCompatActivity() {
             view: View,
             val dot: View,
             val tvTitle: TextView,
-            val tvCount: TextView
+            val tvCount: TextView,
+            val tvUsage: TextView
         ) : RecyclerView.ViewHolder(view)
     }
 
     companion object {
+        const val EXTRA_MASK_PACKAGE = "extra_mask_package"
+        const val EXTRA_MASK_LABEL = "extra_mask_label"
+        const val EXTRA_MASK_REASON = "extra_mask_reason"
+
         private const val VIEW_TYPE_HEADER = 0
         private const val VIEW_TYPE_CARD = 1
     }

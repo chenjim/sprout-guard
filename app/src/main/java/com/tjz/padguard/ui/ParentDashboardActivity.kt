@@ -879,6 +879,17 @@ class ParentDashboardActivity : AppCompatActivity() {
             showAutoUpdateDialog()
         }
 
+        addSectionHeader("开发与测试调试")
+        val debugCard = createGroupedCard()
+        addCardActionRow(
+            debugCard,
+            title = "模拟应用临近超时（快速实测提醒与遮罩）",
+            subtitle = "将指定限时应用的已用时长拨至仅剩 30 秒或 1 分钟，无需苦等 15 分钟即可测试全流程",
+            trailingText = "模拟测试"
+        ) {
+            showSimulateNearTimeoutDialog()
+        }
+
         addSectionHeader("设备底层权限与退出")
         val sysCard = createGroupedCard()
         addCardActionRow(
@@ -1774,6 +1785,69 @@ class ParentDashboardActivity : AppCompatActivity() {
                 Toast.makeText(this, "已生成全新密钥，请同步更新手机端", Toast.LENGTH_LONG).show()
             }
             .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun showSimulateNearTimeoutDialog() {
+        val today = LocalDate.now()
+        val activeScenario = store.resolveEffectiveScenarioId(today)
+        val rewardOv = store.getTodayRewardQuotaOverrideSec(today)
+        val catMap = store.getCategoryMap()
+
+        val timedRules = store.getAllRules().values
+            .filter { it.allowedInLauncher && it.packageName != packageName }
+            .filter { rule ->
+                val eff = rule.resolveEffectiveRule(catMap[rule.categoryId], activeScenario, today, rewardOv)
+                eff.singleSessionLimitSec > 0 || eff.dailyQuotaSec > 0
+            }
+            .sortedBy { it.appLabel }
+
+        if (timedRules.isEmpty()) {
+            Toast.makeText(this, "当前没有已开放的限时应用可供模拟", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val labels = timedRules.map { rule ->
+            val eff = rule.resolveEffectiveRule(catMap[rule.categoryId], activeScenario, today, rewardOv)
+            val capDesc = if (eff.singleSessionLimitSec > 0) {
+                "单次 ${eff.singleSessionLimitSec / 60} 分"
+            } else {
+                "日限 ${eff.dailyQuotaSec / 60} 分"
+            }
+            "${rule.appLabel}（$capDesc）"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("选择要模拟临近超时的应用")
+            .setItems(labels) { _, which ->
+                val target = timedRules[which]
+                val presets = arrayOf(
+                    "预留 30 秒（如 15 分 → 已用 14分30秒）",
+                    "预留 1 分钟（如 15 分 → 已用 14分00秒）"
+                )
+                AlertDialog.Builder(this)
+                    .setTitle("模拟「${target.appLabel}」剩余时间")
+                    .setItems(presets) { _, idx ->
+                        val reserve = if (idx == 0) 30 else 60
+                        val msg = store.simulateNearTimeout(
+                            packageName = target.packageName,
+                            reserveSec = reserve,
+                            nowEpochSec = System.currentTimeMillis() / 1000L,
+                            today = LocalDate.now()
+                        )
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "调试模拟临近超时「${target.appLabel}」",
+                            msg,
+                            target.packageName
+                        )
+                        KioskController.syncEnforcementPolicies(this)
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+            .setNegativeButton("取消", null)
             .show()
     }
 
