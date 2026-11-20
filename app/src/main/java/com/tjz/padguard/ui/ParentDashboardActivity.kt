@@ -701,22 +701,31 @@ class ParentDashboardActivity : AppCompatActivity() {
         val hasUsage = KioskController.hasUsageStatsPermission(this)
         val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
         val faceStore = ParentFaceStore.get(this)
-        val enrolledCount = faceStore.enrolledSampleCount()
+        val profiles = faceStore.getProfiles()
 
-        addSectionHeader("家长专属刷脸解锁（离线本地识别，支持密码兜底）")
+        addSectionHeader("多家长专属刷脸解锁（离线本地识别，支持爸爸/妈妈多位家长）")
         val faceCard = createGroupedCard()
+        profiles.forEachIndexed { idx, profile ->
+            addCardActionRow(
+                faceCard,
+                title = profile.name,
+                subtitle = "已录 ${profile.templates.size} 帧离线特征 · 点击重新录入、改名或删除",
+                trailingText = "管理",
+                addTopDivider = idx > 0
+            ) {
+                showManageFaceProfileDialog(profile)
+            }
+        }
         addCardActionRow(
             faceCard,
-            title = if (enrolledCount > 0) "重新录入家长人脸" else "录入家长人脸（免输密码）",
-            subtitle = "仅存离线特征向量、不传云端；验证时只认家长本人，不怕孩子偷看密码",
-            trailingText = if (enrolledCount > 0) "已录 $enrolledCount 组" else "未录入"
+            title = if (profiles.isEmpty()) "录入家长人脸（免输密码）" else "+ 添加其他家长人脸（如爸爸 / 妈妈）",
+            subtitle = "仅存离线特征向量、不传云端；验证时任意一位已录入家长刷脸即可通过",
+            trailingText = if (profiles.isEmpty()) "未录入" else "共 ${profiles.size} 位",
+            addTopDivider = profiles.isNotEmpty()
         ) {
-            val intent = Intent(this, FaceAuthActivity::class.java).apply {
-                putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_ENROLL)
-            }
-            startActivity(intent)
+            showAddParentFaceDialog()
         }
-        if (enrolledCount > 0) {
+        if (profiles.isNotEmpty()) {
             addCardSwitchRow(
                 faceCard,
                 title = "优先使用家长刷脸验证",
@@ -759,15 +768,15 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 faceCard,
-                title = "清除已录入的家长人脸数据",
+                title = "清除全部已录入的家长人脸数据",
                 destructive = true,
                 showChevron = false,
                 addTopDivider = true
             ) {
                 faceStore.clearTemplates()
-                AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除家长人脸数据", "已删除本地人脸特征向量")
+                AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除全部家长人脸数据", "已删除所有本地人脸特征向量")
                 renderCurrentSection()
-                Toast.makeText(this, "已清除家长人脸数据", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已清除全部家长人脸数据", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -1420,11 +1429,27 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
 
         val cbAllow = CheckBox(ctx).apply {
-            text = "允许显示在受控桌面上（白名单）"
+            text = "允许运行此应用（加入白名单）"
             isChecked = workingRule.allowedInLauncher
             textSize = 15f
         }
         rootLayout.addView(cbAllow)
+
+        val cbHiddenFromLauncher = CheckBox(ctx).apply {
+            text = "不在儿童桌面显示图标（仅允许后台/分享调用，如佳能打印）"
+            isChecked = workingRule.allowedInLauncher && workingRule.hiddenFromLauncher
+            textSize = 13.5f
+            setPadding(0, 4, 0, 8)
+            setOnCheckedChangeListener { _, isChecked ->
+                if (isChecked && !cbAllow.isChecked) {
+                    cbAllow.isChecked = true
+                }
+            }
+        }
+        cbAllow.setOnCheckedChangeListener { _, isChecked ->
+            if (!isChecked) cbHiddenFromLauncher.isChecked = false
+        }
+        rootLayout.addView(cbHiddenFromLauncher)
 
         rootLayout.addView(Button(ctx).apply {
             text = "仅锁定在这 1 个应用（单应用专注）"
@@ -1557,6 +1582,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     packageName = item.packageName,
                     appLabel = item.label,
                     allowedInLauncher = cbAllow.isChecked,
+                    hiddenFromLauncher = cbAllow.isChecked && cbHiddenFromLauncher.isChecked,
                     categoryId = chosenCatId,
                     policyMode = chosenMode,
                     singleSessionLimitSec = (etSingleMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
@@ -1619,6 +1645,96 @@ class ParentDashboardActivity : AppCompatActivity() {
                 store.regenerateTotpSecret()
                 AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "重置离线口令密钥", "旧 16 位共享密钥已作废")
                 Toast.makeText(this, "已生成全新密钥，请同步更新手机端", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun showAddParentFaceDialog() {
+        val faceStore = ParentFaceStore.get(this)
+        val defaultName = when (faceStore.enrolledProfileCount()) {
+            0 -> "爸爸"
+            1 -> "妈妈"
+            else -> "家长 ${faceStore.enrolledProfileCount() + 1}"
+        }
+        val input = EditText(this).apply {
+            hint = "输入家长称呼，如 爸爸 / 妈妈 / 爷爷"
+            setText(defaultName)
+            setSelection(text.length)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(56, 24, 56, 12)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("添加家长人脸")
+            .setMessage("输入称呼后将打开前置摄像头采集 4 帧离线特征，支持多位家长共同刷脸。")
+            .setView(box)
+            .setPositiveButton("开始录入") { _, _ ->
+                val name = input.text?.toString()?.trim().orEmpty().ifBlank { defaultName }
+                val intent = Intent(this, FaceAuthActivity::class.java).apply {
+                    putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_ENROLL)
+                    putExtra(FaceAuthActivity.EXTRA_PROFILE_NAME, name)
+                }
+                startActivity(intent)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showManageFaceProfileDialog(profile: com.tjz.padguard.security.ParentFaceProfile) {
+        val options = arrayOf(
+            "重新录入「${profile.name}」人脸",
+            "修改家长称呼",
+            "删除「${profile.name}」"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("管理家长人脸：${profile.name}")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        val intent = Intent(this, FaceAuthActivity::class.java).apply {
+                            putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_ENROLL)
+                            putExtra(FaceAuthActivity.EXTRA_PROFILE_ID, profile.id)
+                            putExtra(FaceAuthActivity.EXTRA_PROFILE_NAME, profile.name)
+                        }
+                        startActivity(intent)
+                    }
+                    1 -> {
+                        val input = EditText(this).apply {
+                            setText(profile.name)
+                            setSelection(text.length)
+                        }
+                        val box = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(56, 24, 56, 12)
+                            addView(input)
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("修改家长称呼")
+                            .setView(box)
+                            .setPositiveButton("保存") { _, _ ->
+                                val newName = input.text?.toString()?.trim().orEmpty()
+                                if (ParentFaceStore.get(this).renameProfile(profile.id, newName)) {
+                                    renderCurrentSection()
+                                    Toast.makeText(this, "已改名为「$newName」", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            .setNegativeButton("取消", null)
+                            .show()
+                    }
+                    2 -> {
+                        ParentFaceStore.get(this).deleteProfile(profile.id)
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "删除家长人脸（${profile.name}）",
+                            "已从本地移除该家长人脸特征"
+                        )
+                        renderCurrentSection()
+                        Toast.makeText(this, "已删除「${profile.name}」的人脸", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
             .setNegativeButton("关闭", null)
             .show()
@@ -1713,6 +1829,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                 "未开放（受控桌面隐藏）"
             } else {
                 buildString {
+                    if (r.hiddenFromLauncher) {
+                        append("仅后台/分享可用（桌面隐藏） · ")
+                    }
                     append(item.categoryName).append(" · ")
                     if (eff.isCompletelyUnlimited) {
                         append("自由不限时")

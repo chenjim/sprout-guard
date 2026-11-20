@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -119,7 +120,14 @@ class KidsLauncherActivity : AppCompatActivity() {
         llCategoryFilterContainer = findViewById(R.id.llCategoryFilterContainer)
         tvParentHubLabel = findViewById(R.id.tvParentHubLabel)
 
-        rvKidApps.layoutManager = GridLayoutManager(this, 4)
+        val gridLm = GridLayoutManager(this, 4).apply {
+            spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                override fun getSpanSize(position: Int): Int {
+                    return if (adapter.isHeaderPosition(position)) 4 else 1
+                }
+            }
+        }
+        rvKidApps.layoutManager = gridLm
         adapter = KidAppGridAdapter { item -> onAppCardClicked(item) }
         rvKidApps.adapter = adapter
 
@@ -374,7 +382,7 @@ class KidsLauncherActivity : AppCompatActivity() {
             )
         } else {
             allRules.values
-                .filter { it.allowedInLauncher && it.packageName != packageName }
+                .filter { it.allowedInLauncher && !it.hiddenFromLauncher && it.packageName != packageName }
                 .filter { selectedCategoryId == null || it.categoryId == selectedCategoryId }
         }
 
@@ -415,7 +423,26 @@ class KidsLauncherActivity : AppCompatActivity() {
                 compareBy<KidCardUiModel>({ it.category.sortOrder }, { !it.isAllowedNow }, { it.rule.appLabel })
             )
 
-        adapter.submitList(items)
+        val displayRows = buildList<LauncherRow> {
+            val useCategorySections = selectedCategoryId == null &&
+                !(singleFocus.active && !store.isPermanentUnlocked)
+            if (useCategorySections) {
+                val grouped = items.groupBy { it.category.id }
+                categoryList.forEach { cat ->
+                    val catItems = grouped[cat.id].orEmpty()
+                    if (catItems.isNotEmpty()) {
+                        add(LauncherRow.CategoryHeader(cat, catItems.size))
+                        catItems.forEach { add(LauncherRow.AppCard(it)) }
+                    }
+                }
+                val knownCatIds = categoryList.map { it.id }.toSet()
+                items.filter { it.category.id !in knownCatIds }.forEach { add(LauncherRow.AppCard(it)) }
+            } else {
+                items.forEach { add(LauncherRow.AppCard(it)) }
+            }
+        }
+
+        adapter.submitRows(displayRows)
         tvEmptyHint.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         rvKidApps.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
     }
@@ -642,29 +669,90 @@ class KidsLauncherActivity : AppCompatActivity() {
         val launchIntent: Intent
     )
 
+    private sealed class LauncherRow {
+        data class CategoryHeader(val category: CategoryConfig, val count: Int) : LauncherRow()
+        data class AppCard(val model: KidCardUiModel) : LauncherRow()
+    }
+
     private inner class KidAppGridAdapter(
         private val onClick: (KidCardUiModel) -> Unit
-    ) : RecyclerView.Adapter<KidAppGridAdapter.VH>() {
+    ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
-        private val data = mutableListOf<KidCardUiModel>()
+        private val rows = mutableListOf<LauncherRow>()
         private val grayFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
 
-        fun submitList(newItems: List<KidCardUiModel>) {
-            data.clear()
-            data.addAll(newItems)
+        fun submitRows(newRows: List<LauncherRow>) {
+            rows.clear()
+            rows.addAll(newRows)
             notifyDataSetChanged()
         }
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        fun isHeaderPosition(position: Int): Boolean {
+            return position in rows.indices && rows[position] is LauncherRow.CategoryHeader
+        }
+
+        override fun getItemViewType(position: Int): Int {
+            return when (rows[position]) {
+                is LauncherRow.CategoryHeader -> VIEW_TYPE_HEADER
+                is LauncherRow.AppCard -> VIEW_TYPE_CARD
+            }
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            if (viewType == VIEW_TYPE_HEADER) {
+                val density = parent.context.resources.displayMetrics.density
+                fun dp(v: Int) = (v * density).toInt()
+                val headerRow = LinearLayout(parent.context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    setPadding(dp(10), dp(18), dp(10), dp(8))
+                }
+                val dot = View(parent.context).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(8) }
+                }
+                val tvTitle = TextView(parent.context).apply {
+                    textSize = 15.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(ContextCompat.getColor(parent.context, R.color.ink_primary))
+                }
+                val tvCount = TextView(parent.context).apply {
+                    textSize = 12.5f
+                    setTextColor(ContextCompat.getColor(parent.context, R.color.ink_muted))
+                    setPadding(dp(8), 0, 0, 0)
+                }
+                headerRow.addView(dot)
+                headerRow.addView(tvTitle)
+                headerRow.addView(tvCount)
+                return HeaderVH(headerRow, dot, tvTitle, tvCount)
+            }
             val view = LayoutInflater.from(parent.context)
                 .inflate(R.layout.item_kid_app_card, parent, false)
             return VH(view)
         }
 
-        override fun getItemCount(): Int = data.size
+        override fun getItemCount(): Int = rows.size
 
-        override fun onBindViewHolder(holder: VH, position: Int) {
-            val item = data[position]
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            when (val row = rows[position]) {
+                is LauncherRow.CategoryHeader -> {
+                    val h = holder as HeaderVH
+                    val palette = row.category.palette
+                    h.dot.background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor(palette.textHex))
+                    }
+                    h.tvTitle.text = row.category.name
+                    h.tvCount.text = "${row.count} 个应用"
+                }
+                is LauncherRow.AppCard -> bindCard(holder as VH, row.model)
+            }
+        }
+
+        private fun bindCard(holder: VH, item: KidCardUiModel) {
             holder.tvAppName.text = item.rule.appLabel
             holder.ivAppIcon.setImageDrawable(item.icon)
 
@@ -757,5 +845,17 @@ class KidsLauncherActivity : AppCompatActivity() {
             val viewProgressFill: View = view.findViewById(R.id.viewProgressFill)
             val tvPrimaryStatus: TextView = view.findViewById(R.id.tvPrimaryStatus)
         }
+
+        inner class HeaderVH(
+            view: View,
+            val dot: View,
+            val tvTitle: TextView,
+            val tvCount: TextView
+        ) : RecyclerView.ViewHolder(view)
+    }
+
+    companion object {
+        private const val VIEW_TYPE_HEADER = 0
+        private const val VIEW_TYPE_CARD = 1
     }
 }

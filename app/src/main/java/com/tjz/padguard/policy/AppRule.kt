@@ -443,6 +443,7 @@ data class AppRule(
     val packageName: String,
     val appLabel: String,
     val allowedInLauncher: Boolean = false,
+    val hiddenFromLauncher: Boolean = false,
     val categoryId: String = CategoryConfig.ID_REWARD,
     val policyMode: AppPolicyInheritance = AppPolicyInheritance.FOLLOW_CATEGORY,
     val singleSessionLimitSec: Int = 15 * 60,
@@ -503,6 +504,7 @@ data class AppRule(
         put("packageName", packageName)
         put("appLabel", appLabel)
         put("allowedInLauncher", allowedInLauncher)
+        put("hiddenFromLauncher", hiddenFromLauncher)
         put("categoryId", categoryId)
         put("category", categoryId)
         put("policyMode", policyMode.name)
@@ -539,6 +541,7 @@ data class AppRule(
                 packageName = obj.getString("packageName"),
                 appLabel = obj.optString("appLabel", obj.getString("packageName")),
                 allowedInLauncher = obj.optBoolean("allowedInLauncher", false),
+                hiddenFromLauncher = obj.optBoolean("hiddenFromLauncher", false),
                 categoryId = resolvedCatId,
                 policyMode = mode,
                 singleSessionLimitSec = obj.optInt("singleSessionLimitSec", 15 * 60).coerceAtLeast(0),

@@ -54,6 +54,8 @@ class FaceAuthActivity : AppCompatActivity() {
 
     private var mode: String = MODE_VERIFY
     private var purpose: String = "家长身份验证"
+    private var targetProfileId: String? = null
+    private var targetProfileName: String = "家长"
     private val finished = AtomicBoolean(false)
     private val processingFrame = AtomicBoolean(false)
 
@@ -90,6 +92,11 @@ class FaceAuthActivity : AppCompatActivity() {
         faceStore = ParentFaceStore.get(this)
         mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_VERIFY
         purpose = intent.getStringExtra(EXTRA_PURPOSE) ?: "家长身份验证"
+        targetProfileId = intent.getStringExtra(EXTRA_PROFILE_ID)
+        targetProfileName = intent.getStringExtra(EXTRA_PROFILE_NAME)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: "家长 ${faceStore.enrolledProfileCount() + 1}"
 
         previewView = findViewById(R.id.previewView)
         flCameraRing = findViewById(R.id.flCameraRing)
@@ -101,7 +108,7 @@ class FaceAuthActivity : AppCompatActivity() {
         setRingColor(ContextCompat.getColor(this, R.color.brand_primary))
 
         if (mode == MODE_ENROLL) {
-            tvFaceTitle.text = "录入家长人脸"
+            tvFaceTitle.text = "录入「$targetProfileName」人脸"
             tvFaceSubtitle.text = "仅在本地保存特征向量，请正对前置镜头（自动采集 4 帧）"
             btnFallbackPin.visibility = View.GONE
         } else {
@@ -249,16 +256,16 @@ class FaceAuthActivity : AppCompatActivity() {
         if (count < REQUIRED_ENROLL_SAMPLES) {
             updateStatus("已采集 $count/$REQUIRED_ENROLL_SAMPLES 帧，请稍微换个角度", R.color.brand_primary)
         } else if (finished.compareAndSet(false, true)) {
-            faceStore.saveTemplates(collectedSamples)
+            val saved = faceStore.upsertProfile(targetProfileId, targetProfileName, collectedSamples)
             AuditLogStore.get(this).logEvent(
                 AuditEventType.POLICY_CHANGE,
-                "录入家长专属人脸",
-                "已在本地采集 $count 组离线人脸特征向量并开启刷脸验证"
+                "录入家长人脸（${saved.name}）",
+                "已在本地采集 $count 组离线人脸特征向量，当前共 ${faceStore.enrolledProfileCount()} 位家长"
             )
             runOnUiThread {
                 setRingColor(ContextCompat.getColor(this, R.color.apple_green))
-                tvFaceStatus.text = "家长人脸录入成功！"
-                Toast.makeText(this, "家长人脸录入完成，下次点「家长」即可直接刷脸", Toast.LENGTH_LONG).show()
+                tvFaceStatus.text = "「${saved.name}」人脸录入成功！"
+                Toast.makeText(this, "「${saved.name}」录入完成，可直接刷脸进入家长模式", Toast.LENGTH_LONG).show()
                 setResult(RESULT_OK)
                 finish()
             }
@@ -284,23 +291,29 @@ class FaceAuthActivity : AppCompatActivity() {
             }
         }
 
-        // 2. 提取特征并与已录入家长人脸比对（需连续 2 帧达标）
+        // 2. 提取特征并与已录入的所有家长人脸比对（需连续 2 帧达标）
         val probe = FaceDescriptorEngine.extractDescriptor(bitmap, face) ?: return
-        val (matched, score) = faceStore.matchAgainstEnrolled(probe)
+        val match = faceStore.matchAgainstProfiles(probe)
 
-        if (matched) {
+        if (match.matched) {
             consecutiveMatchFrames++
             if (consecutiveMatchFrames >= 2 && finished.compareAndSet(false, true)) {
-                val pct = (score * 100f).toInt().coerceIn(0, 100)
+                val pct = (match.score * 100f).toInt().coerceIn(0, 100)
+                val who = match.matchedProfile?.name ?: "家长"
                 AuditLogStore.get(this).logEvent(
                     AuditEventType.PIN_SUCCESS,
-                    "家长刷脸验证通过",
+                    "家长刷脸验证通过（$who）",
                     "用途：$purpose（离线匹配度 $pct%）"
                 )
                 runOnUiThread {
                     setRingColor(ContextCompat.getColor(this, R.color.apple_green))
-                    tvFaceStatus.text = "验证通过"
-                    setResult(RESULT_OK, Intent().putExtra(EXTRA_MATCH_SCORE, score))
+                    tvFaceStatus.text = "欢迎$who，验证通过"
+                    setResult(
+                        RESULT_OK,
+                        Intent()
+                            .putExtra(EXTRA_MATCH_SCORE, match.score)
+                            .putExtra(EXTRA_MATCHED_NAME, who)
+                    )
                     finish()
                 }
             } else {
@@ -332,7 +345,10 @@ class FaceAuthActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_MODE = "extra_mode"
         const val EXTRA_PURPOSE = "extra_purpose"
+        const val EXTRA_PROFILE_ID = "extra_profile_id"
+        const val EXTRA_PROFILE_NAME = "extra_profile_name"
         const val EXTRA_MATCH_SCORE = "extra_match_score"
+        const val EXTRA_MATCHED_NAME = "extra_matched_name"
 
         const val MODE_ENROLL = "enroll"
         const val MODE_VERIFY = "verify"
