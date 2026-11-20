@@ -10,11 +10,13 @@
 
 workflow:
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH'
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_PIPELINE_SOURCE == "web"'
     - if: '$CI_PIPELINE_SOURCE == "api"'
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - when: never
 
 stages:
@@ -24,10 +26,44 @@ variables:
   # 与平板当前已安装版本（PC debug.keystore）一致的证书 SHA-256 指纹，防止误发签名不一致的包
   PADGUARD_EXPECTED_CERT_SHA256: "8813d6cac38b80ef359b1a69c3300256410cbf45bced2d922d67b28016eef171"
 
+# 非 main 分支 / MR 轻量快速校验：仅跑 Kotlin 编译与单元测试，不触发 R8 打包与 OTA，零影响 main 极速流水线
+branch-verify:
+  tags: [home]
+  stage: build
+  interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != "main"'
+    - when: never
+  before_script:
+    - export JAVA_HOME=/srv/sites/android-toolchain/jdk17
+    - export ANDROID_HOME=/srv/sites/android-toolchain/sdk
+    - export GRADLE_USER_HOME="$HOME/.gradle"
+    - export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+    - export GRADLE=/srv/sites/android-toolchain/gradle/bin/gradle
+  script:
+    - |
+      set -euo pipefail
+      T_START=$(date +%s)
+      $GRADLE --no-daemon --build-cache testDebugUnitTest compileDebugKotlin
+      T_END=$(date +%s)
+      echo "⏱️ 分支快速校验 (Kotlin 编译 + 单元测试) 耗时: $((T_END - T_START))s"
+  artifacts:
+    when: always
+    reports:
+      junit: app/build/test-results/testDebugUnitTest/TEST-*.xml
+    expire_in: 7 days
+
 test-build-publish:
   tags: [home]
   stage: build
   interruptible: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "api"'
+    - when: never
   before_script:
     - export JAVA_HOME=/srv/sites/android-toolchain/jdk17
     - export ANDROID_HOME=/srv/sites/android-toolchain/sdk

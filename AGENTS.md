@@ -3,7 +3,8 @@
 ## 1. 项目概览
 - **工作目录**：`/home/tjz/projects/pad-time-guard`
 - **远程仓库**：`https://gitlab.com/tjz-cqw-group/pad-time-guard.git`
-- **包名与环境**：`com.tjz.padguard`，`minSdk = 28`，`targetSdk = 34`，`compileSdk = 34`，Kotlin + JVM 17
+- **包名与环境**：`com.tjz.padguard`，`minSdk = 28`，`targetSdk = 34`，`compileSdk = 34`，**Kotlin `1.9.24` + AGP `8.5.2` + JVM 17**
+  - **Kotlin 1.9.24 语法红线**：严禁使用 Kotlin 2.x 才引入的新语法（例如在 `inline` lambda 如 `ifBlank { ... }` / `let { ... }` 中写 non-local `continue` / `break`、guard conditions、multi-dollar interpolation 等）；循环跳过必须用常规 `if (...) continue`。
 - **目标设备**：小米平板 5（澎湃 OS 1 / Android 13，`2560×1600` 横屏）为主，兼容 Android 9–16
 - **核心架构**：
   - `Device Owner` + `LockTaskMode`（`KioskController.kt`、`GuardDeviceAdminReceiver.kt`）
@@ -18,6 +19,8 @@
   - `ANDROID_HOME=/home/tjz/android/sdk`（或 `/home/tjz/Android/Sdk`）
   - Gradle：`/home/tjz/android/gradle/bin/gradle`
 - **GitLab CI Runner**：`home-runner-jarvis-group`（tag: `home`），只读工具链位于 `/srv/sites/android-toolchain/{jdk17,sdk,gradle}`。
+  - **`main` / Tag 流水线（`test-build-publish`）**：单 Job 极速完成单测 + R8 Release 签名打包 + 指纹校验 + 自动发布 OTA，切勿拆分或拖慢。
+  - **非 `main` 分支 / MR 流水线（`branch-verify`）**：仅跑 `testDebugUnitTest compileDebugKotlin`（不跑 R8、不签名、不发 OTA），无本地 Gradle 的云端 Agent 改代码时建议先推特性分支验证全绿，再合并进 `main` 发布。
 - **常用命令**：
   ```bash
   export JAVA_HOME=/home/tjz/android/jdk17 ANDROID_HOME=/home/tjz/android/sdk
