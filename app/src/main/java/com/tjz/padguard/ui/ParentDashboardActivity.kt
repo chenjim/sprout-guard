@@ -413,7 +413,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         addCardActionRow(
             quickCard,
             title = "返回小米原桌面",
-            subtitle = "支持保持后台管控、临时解锁一次或永久解开三种模式",
+            subtitle = "支持临时解锁一次或永久解开两种模式",
             trailingText = when (store.guardMode) {
                 GuardMode.LOCKED -> "锁定中"
                 GuardMode.TEMP_DESKTOP_KEEP_GUARD -> "原桌面管控中"
@@ -903,7 +903,6 @@ class ParentDashboardActivity : AppCompatActivity() {
 
     private fun showReturnDesktopDialog() {
         val options = arrayOf(
-            "临时回桌面（保持后台控时与拦截）",
             "临时解锁回桌面（下次进入本应用自动重锁）",
             "永久解开管控（可随时通过开关重新开启）"
         )
@@ -912,11 +911,6 @@ class ParentDashboardActivity : AppCompatActivity() {
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
-                        KioskController.switchToDesktopKeepGuard(this)
-                        Toast.makeText(this, "已切回原桌面（控时与拦截继续生效）", Toast.LENGTH_LONG).show()
-                        finish()
-                    }
-                    1 -> {
                         KioskController.switchToDesktopUnlockOnce(this)
                         Toast.makeText(this, "已临时解锁回桌面（下次进入自动重锁）", Toast.LENGTH_LONG).show()
                         finish()
