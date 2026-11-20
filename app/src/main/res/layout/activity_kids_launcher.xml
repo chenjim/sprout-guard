@@ -67,7 +67,7 @@
             </HorizontalScrollView>
         </LinearLayout>
 
-        <!-- 右侧极简双胶囊：孩子口令申请 + 单点家长锁 -->
+        <!-- 右侧极简三胶囊：输入口令 + 快捷控制中心 + 家长设置直达 -->
         <TextView
             android:id="@+id/btnParentToken"
             android:layout_width="wrap_content"
@@ -81,6 +81,22 @@
             android:paddingEnd="16dp"
             android:text="输入口令"
             android:textColor="@color/ink_secondary"
+            android:textSize="13.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnQuickHub"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginEnd="10dp"
+            android:background="@drawable/bg_surface_card"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:text="快捷"
+            android:textColor="@color/brand_primary"
             android:textSize="13.5sp"
             android:textStyle="bold" />
 

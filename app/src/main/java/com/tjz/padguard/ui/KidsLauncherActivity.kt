@@ -135,9 +135,15 @@ class KidsLauncherActivity : AppCompatActivity() {
             showTotpUnlockDialog(targetRule = null)
         }
 
-        findViewById<View>(R.id.btnParentHub).setOnClickListener {
-            verifyPinThen("打开家长控制") {
+        findViewById<View>(R.id.btnQuickHub).setOnClickListener {
+            verifyPinThen("打开快捷控制") {
                 showParentQuickHubDialog()
+            }
+        }
+
+        findViewById<View>(R.id.btnParentHub).setOnClickListener {
+            verifyPinThen("进入家长设置") {
+                startActivity(Intent(this, ParentDashboardActivity::class.java))
             }
         }
 
@@ -204,31 +210,29 @@ class KidsLauncherActivity : AppCompatActivity() {
         val selectedCatName = selectedCategoryId?.let { store.getCategoryMap()[it]?.name }
 
         val items = mutableListOf(
-            "进入完整家长设置（分栏管理台）",
             "切换情景模式（当前：${store.describeActiveScenario(today)}）",
             if (selectedCatName != null) "调整「$selectedCatName」分类规则" else "快速调整分类时长规则",
             if (singleFocus.active) "结束单应用专注（仅「${singleFocus.appLabel}」）" else "开启单应用专注锁定",
-            if (store.isPermanentUnlocked) "重新开启桌面锁定管控" else "返回小米原桌面（3 种模式）"
+            if (store.isPermanentUnlocked) "重新开启桌面锁定管控" else "返回小米原桌面（2 种模式）"
         )
 
         AlertDialog.Builder(this)
-            .setTitle("家长控制中心")
+            .setTitle("快捷控制中心")
             .setItems(items.toTypedArray()) { _, which ->
                 when (which) {
-                    0 -> startActivity(Intent(this, ParentDashboardActivity::class.java))
-                    1 -> QuickPolicyDialogs.showSwitchScenarioDialog(this) {
+                    0 -> QuickPolicyDialogs.showSwitchScenarioDialog(this) {
                         rebuildCategoryFilterBar()
                         refreshCards()
                     }
-                    2 -> QuickPolicyDialogs.showQuickCategoryRulesEntry(this, selectedCategoryId) {
+                    1 -> QuickPolicyDialogs.showQuickCategoryRulesEntry(this, selectedCategoryId) {
                         rebuildCategoryFilterBar()
                         refreshCards()
                     }
-                    3 -> QuickPolicyDialogs.showQuickSingleAppFocusDialog(this) {
+                    2 -> QuickPolicyDialogs.showQuickSingleAppFocusDialog(this) {
                         rebuildCategoryFilterBar()
                         refreshCards()
                     }
-                    4 -> {
+                    3 -> {
                         if (store.isPermanentUnlocked) {
                             KioskController.setPermanentUnlocked(this, enabled = false)
                             KioskController.ensureActivityLockedIfGuardActive(this)
@@ -286,7 +290,6 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     private fun showReturnDesktopDialog() {
         val options = arrayOf(
-            "临时回桌面（保持后台控时与拦截）",
             "临时解锁回桌面（下次打开本应用自动重锁）",
             "永久解开管控（可随时在家长设置重新开启）"
         )
@@ -295,10 +298,6 @@ class KidsLauncherActivity : AppCompatActivity() {
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
-                        KioskController.switchToDesktopKeepGuard(this)
-                        Toast.makeText(this, "已切回原桌面（控时与拦截继续生效）", Toast.LENGTH_LONG).show()
-                    }
-                    1 -> {
                         KioskController.switchToDesktopUnlockOnce(this)
                         Toast.makeText(this, "已临时解锁回桌面（下次进入自动重锁）", Toast.LENGTH_LONG).show()
                     }
