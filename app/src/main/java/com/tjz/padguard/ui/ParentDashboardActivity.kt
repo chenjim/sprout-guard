@@ -37,6 +37,7 @@ import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.AppPolicyInheritance
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.CategoryConfig
@@ -183,23 +184,35 @@ class ParentDashboardActivity : AppCompatActivity() {
         val activeBg = ContextCompat.getColor(this, R.color.brand_primary_soft)
         val activeText = ContextCompat.getColor(this, R.color.brand_primary)
         val normalText = ContextCompat.getColor(this, R.color.ink_primary)
+        val isTablet = OemCompatibility.isTablet(this)
 
         NavSection.entries.forEach { section ->
             val selected = section == currentSection
             val item = TextView(this).apply {
                 text = section.title
-                textSize = 15f
+                textSize = if (isTablet) 15f else 13.5f
                 typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setTextColor(if (selected) activeText else normalText)
-                setPadding(dp(14), dp(12), dp(14), dp(12))
+                if (isTablet) {
+                    setPadding(dp(14), dp(12), dp(14), dp(12))
+                } else {
+                    setPadding(dp(14), dp(8), dp(14), dp(8))
+                }
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(12).toFloat()
+                    cornerRadius = if (isTablet) dp(12).toFloat() else 999f
                     setColor(if (selected) activeBg else Color.TRANSPARENT)
                 }
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(4) }
+                layoutParams = if (isTablet) {
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(4) }
+                } else {
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                }
                 setOnClickListener {
                     if (currentSection != section) {
                         currentSection = section
@@ -414,7 +427,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             quickCard,
-            title = "返回小米原桌面",
+            title = "返回系统原桌面",
             subtitle = "支持临时解锁一次或永久解开两种模式",
             trailingText = when (store.guardMode) {
                 GuardMode.LOCKED -> "锁定中"
@@ -525,7 +538,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         val items = resolves
             .map { it.activityInfo.packageName }
             .distinct()
-            .filter { it != packageName && it != "com.miui.home" }
+            .filter { it != packageName && !OemCompatibility.isSystemHomePackage(this, it) }
             .mapNotNull { pkg ->
                 val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
                 val label = appInfo.loadLabel(pm).toString()
@@ -931,7 +944,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             "永久解开管控（可随时通过开关重新开启）"
         )
         AlertDialog.Builder(this)
-            .setTitle("返回小米原桌面")
+            .setTitle("返回系统原桌面")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
@@ -983,7 +996,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         val apps = pm.queryIntentActivities(launcherQuery, PackageManager.MATCH_ALL)
             .map { it.activityInfo.packageName }
             .distinct()
-            .filter { it != packageName && it != "com.miui.home" }
+            .filter { it != packageName && !OemCompatibility.isSystemHomePackage(this, it) }
             .mapNotNull { pkg ->
                 val ai = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
                 pkg to ai.loadLabel(pm).toString()

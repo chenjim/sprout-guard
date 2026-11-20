@@ -41,12 +41,11 @@
 
         <activity
             android:name=".ui.KidsLauncherActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:directBootAware="true"
             android:exported="true"
             android:launchMode="singleTask"
             android:lockTaskMode="if_whitelisted"
-            android:screenOrientation="sensorLandscape"
             android:stateNotNeeded="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -58,37 +57,33 @@
 
         <activity
             android:name=".ui.ParentDashboardActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="false"
             android:launchMode="singleTop"
-            android:lockTaskMode="if_whitelisted"
-            android:screenOrientation="sensorLandscape" />
+            android:lockTaskMode="if_whitelisted" />
 
         <activity
             android:name=".ui.FaceAuthActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTop"
-            android:lockTaskMode="if_whitelisted"
-            android:screenOrientation="sensorLandscape" />
+            android:lockTaskMode="if_whitelisted" />
 
         <activity
             android:name=".ui.UsageReportActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="false"
             android:launchMode="singleTop"
-            android:lockTaskMode="if_whitelisted"
-            android:screenOrientation="sensorLandscape" />
+            android:lockTaskMode="if_whitelisted" />
 
         <activity
             android:name=".ui.BlockOverlayActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleInstance"
-            android:lockTaskMode="if_whitelisted"
-            android:screenOrientation="sensorLandscape" />
+            android:lockTaskMode="if_whitelisted" />
 
         <service
             android:name=".service.UsageMonitorService"

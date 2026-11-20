@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.view.accessibility.AccessibilityEvent
 import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.ui.BlockOverlayActivity
 
@@ -59,7 +60,7 @@ class GuardAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (pkg in SENSITIVE_SETTINGS_PACKAGES) {
+        if (OemCompatibility.isSensitiveSettingsOrInstaller(this, pkg)) {
             performGlobalAction(GLOBAL_ACTION_HOME)
             val intercept = Intent(this, BlockOverlayActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
