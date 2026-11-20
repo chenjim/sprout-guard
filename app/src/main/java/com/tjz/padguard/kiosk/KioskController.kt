@@ -120,7 +120,14 @@ object KioskController {
             dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
         }
-        restoreFullScreenGestureIfNeeded(context)
+        // 关键修复：小米澎湃 OS 第三方桌面无法运行系统全面屏手势。
+        // - 受控第三方桌面 (LOCKED)：必须启用三键导航 (force_fsg_nav_bar=0)，LockTask 下自动只露出「返回」与「主页」键，防止进子应用退不出来；
+        // - 交还小米原桌面时：自动恢复全面屏手势 (force_fsg_nav_bar=1)。
+        if (mode == GuardMode.LOCKED) {
+            ensureNavigationButtonsForThirdPartyLauncher(context)
+        } else {
+            restoreFullScreenGestureIfNeeded(context)
+        }
 
         val nowEpoch = System.currentTimeMillis() / 1000L
         val today = LocalDate.now()
@@ -364,8 +371,26 @@ object KioskController {
     }
 
     /**
-     * 澎湃 OS 在默认桌面变更瞬间会自动把 force_fsg_nav_bar 重置为 0（退回三键导航）。
-     * 若本机已授予 WRITE_SECURE_SETTINGS 且启用了手势保留，则立即及延迟补回全面屏手势。
+     * 受控第三方桌面 (LOCKED) 专用：确保显示底部导航键（force_fsg_nav_bar = 0）。
+     * 原因：澎湃 OS 将全面屏手势硬绑定在 com.miui.home，第三方桌面强写 1 会导致“无手势 + 无返回键”卡死在子应用内。
+     * 启用三键后，LockTaskMode 会自动只保留「返回」与「主页（回受控桌面）」两枚安全按键，隐藏多任务键。
+     */
+    fun ensureNavigationButtonsForThirdPartyLauncher(context: Context) {
+        val appCtx = context.applicationContext
+        val applyNow = Runnable {
+            runCatching {
+                val cur = Settings.Global.getInt(appCtx.contentResolver, "force_fsg_nav_bar", 0)
+                if (cur != 0) {
+                    Settings.Global.putInt(appCtx.contentResolver, "force_fsg_nav_bar", 0)
+                }
+            }
+        }
+        applyNow.run()
+        mainHandler.postDelayed(applyNow, 350L)
+    }
+
+    /**
+     * 仅在默认桌面交还给小米系统桌面 (com.miui.home) 后，自动补回原生全面屏手势 (force_fsg_nav_bar = 1)。
      */
     fun restoreFullScreenGestureIfNeeded(context: Context) {
         val appCtx = context.applicationContext
