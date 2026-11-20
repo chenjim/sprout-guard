@@ -1,33 +1,52 @@
-# 平板专注守护 CI 构建配置（在 Settings -> CI/CD -> Runners 关联本机 Runner 后即可手动或推送触发）
+# 平板专注守护 (PadTimeGuard) CI
+# Runner: 本机组 Runner "home-runner-jarvis-group"（tag: home，shell 执行器）
+# Android 工具链: /srv/sites/android-toolchain/{jdk17, sdk, gradle}
+
 workflow:
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
+    # push 到 main、打 tag、手动/API 触发、以及合并请求时创建流水线；其余情况不创建
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "api"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - when: never
 
 stages:
+  - test
   - build
 
+.android:
+  tags: [home]
+  interruptible: true
+  variables:
+    JAVA_HOME: /srv/sites/android-toolchain/jdk17
+    ANDROID_HOME: /srv/sites/android-toolchain/sdk
+    GRADLE_USER_HOME: "$HOME/.gradle"
+  before_script:
+    - export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+    - GRADLE=/srv/sites/android-toolchain/gradle/bin/gradle
+
+unit-test:
+  extends: .android
+  stage: test
+  script:
+    - $GRADLE --no-daemon testDebugUnitTest
+  artifacts:
+    when: always
+    reports:
+      junit: app/build/test-results/testDebugUnitTest/TEST-*.xml
+
 build-apk:
+  extends: .android
   stage: build
   script:
-    - |
-      if [ -d "/srv/sites/android-toolchain/jdk17" ]; then
-        export JAVA_HOME=/srv/sites/android-toolchain/jdk17
-        export ANDROID_HOME=/srv/sites/android-toolchain/sdk
-        GRADLE_CMD="/srv/sites/android-toolchain/gradle/bin/gradle"
-      elif [ -d "/home/tjz/.local/lib/jdk-17" ]; then
-        export JAVA_HOME=/home/tjz/.local/lib/jdk-17
-        export ANDROID_HOME=/home/tjz/Android/Sdk
-        GRADLE_CMD="gradle"
-      else
-        GRADLE_CMD="gradle"
-      fi
-      export GRADLE_USER_HOME="$HOME/.gradle"
-      export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
-      "$GRADLE_CMD" --no-daemon testDebugUnitTest assembleDebug
-      cp app/build/outputs/apk/debug/app-debug.apk pad-time-guard-debug.apk
+    - $GRADLE --no-daemon assembleDebug assembleRelease
+    - cp app/build/outputs/apk/debug/app-debug.apk "pad-time-guard-debug-$CI_COMMIT_SHORT_SHA.apk"
+    - cp app/build/outputs/apk/release/app-release-unsigned.apk "pad-time-guard-release-unsigned-$CI_COMMIT_SHORT_SHA.apk"
   artifacts:
     name: "pad-time-guard-$CI_COMMIT_SHORT_SHA"
     paths:
-      - pad-time-guard-debug.apk
+      - pad-time-guard-debug-$CI_COMMIT_SHORT_SHA.apk
+      - pad-time-guard-release-unsigned-$CI_COMMIT_SHORT_SHA.apk
     expire_in: 30 days

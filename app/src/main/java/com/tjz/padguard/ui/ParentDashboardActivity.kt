@@ -109,7 +109,7 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         btnBackToKidsHome.background = GradientDrawable().apply {
             cornerRadius = dp(12).toFloat()
-            setColor(ContextCompat.getColor(this, R.color.brand_primary))
+            setColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary))
         }
         btnBackToKidsHome.setOnClickListener {
             if (!store.isPermanentUnlocked) {

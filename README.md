@@ -19,7 +19,7 @@
 ## 编译与小米平板 5 激活步骤
 
 ### 1. 自动构建或本地编译 APK
-推送 `main` 分支后 GitLab Runner (`[home]`) 会自动运行单元测试并产出 `pad-time-guard-debug.apk` 构建产物；也可在本地执行：
+推送到 `main` 分支（或打 tag、在 GitLab 页面手动触发）后，组 Runner `home-runner-jarvis-group` 会自动运行单元测试并产出构建产物 `pad-time-guard-debug-<sha>.apk`（可直接安装）与 `pad-time-guard-release-unsigned-<sha>.apk`（未签名 Release 包），30 天内可在流水线页面下载；也可在本地执行：
 ```bash
 gradle assembleDebug
 ```
