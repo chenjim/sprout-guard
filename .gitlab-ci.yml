@@ -54,7 +54,9 @@ build-apk:
       set -euo pipefail
       TMP_KS=""
       cleanup() {
-        [ -n "$TMP_KS" ] && rm -f "$TMP_KS"
+        if [ -n "$TMP_KS" ]; then
+          rm -f "$TMP_KS"
+        fi
       }
       trap cleanup EXIT
 
