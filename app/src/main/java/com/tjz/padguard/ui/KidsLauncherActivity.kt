@@ -46,6 +46,7 @@ import com.tjz.padguard.policy.ScheduleRule
 import com.tjz.padguard.policy.TotpVerifyOutcome
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
+import com.tjz.padguard.service.MediaControlNotificationListener
 import com.tjz.padguard.service.UsageMonitorService
 import com.tjz.padguard.util.TimeFormatters
 import java.time.LocalDate
@@ -62,6 +63,11 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var btnBannerAction: TextView
     private lateinit var llCategoryFilterContainer: LinearLayout
     private lateinit var tvParentHubLabel: TextView
+    private lateinit var llNowPlayingBar: LinearLayout
+    private lateinit var viewMediaPulseDot: View
+    private lateinit var tvNowPlayingTitle: TextView
+    private lateinit var tvNowPlayingArtist: TextView
+    private lateinit var btnMediaPlayPause: TextView
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var selectedCategoryId: String? = null
@@ -119,6 +125,24 @@ class KidsLauncherActivity : AppCompatActivity() {
         btnBannerAction = findViewById(R.id.btnBannerAction)
         llCategoryFilterContainer = findViewById(R.id.llCategoryFilterContainer)
         tvParentHubLabel = findViewById(R.id.tvParentHubLabel)
+        llNowPlayingBar = findViewById(R.id.llNowPlayingBar)
+        viewMediaPulseDot = findViewById(R.id.viewMediaPulseDot)
+        tvNowPlayingTitle = findViewById(R.id.tvNowPlayingTitle)
+        tvNowPlayingArtist = findViewById(R.id.tvNowPlayingArtist)
+        btnMediaPlayPause = findViewById(R.id.btnMediaPlayPause)
+
+        findViewById<View>(R.id.btnMediaPrev).setOnClickListener {
+            MediaControlNotificationListener.dispatchCommand(this, MediaControlNotificationListener.MediaCommand.PREVIOUS)
+            uiHandler.postDelayed({ refreshNowPlayingBar() }, 250L)
+        }
+        btnMediaPlayPause.setOnClickListener {
+            MediaControlNotificationListener.dispatchCommand(this, MediaControlNotificationListener.MediaCommand.PLAY_PAUSE)
+            uiHandler.postDelayed({ refreshNowPlayingBar() }, 250L)
+        }
+        findViewById<View>(R.id.btnMediaNext).setOnClickListener {
+            MediaControlNotificationListener.dispatchCommand(this, MediaControlNotificationListener.MediaCommand.NEXT)
+            uiHandler.postDelayed({ refreshNowPlayingBar() }, 250L)
+        }
 
         val gridLm = GridLayoutManager(this, 4).apply {
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
@@ -311,7 +335,34 @@ class KidsLauncherActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun refreshNowPlayingBar() {
+        val snap = MediaControlNotificationListener.getActiveMediaSnapshot(this)
+        if (snap == null) {
+            llNowPlayingBar.visibility = View.GONE
+            return
+        }
+        llNowPlayingBar.visibility = View.VISIBLE
+        tvNowPlayingTitle.text = snap.title
+        val statusPrefix = if (snap.isPlaying) "正在播放" else "已暂停"
+        tvNowPlayingArtist.text = if (snap.artist.isNotBlank()) {
+            "$statusPrefix · ${snap.artist}"
+        } else {
+            statusPrefix
+        }
+        btnMediaPlayPause.text = if (snap.isPlaying) "暂停" else "播放"
+        viewMediaPulseDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(
+                ContextCompat.getColor(
+                    this@KidsLauncherActivity,
+                    if (snap.isPlaying) R.color.apple_green else R.color.ink_muted
+                )
+            )
+        }
+    }
+
     private fun refreshCards() {
+        refreshNowPlayingBar()
         val nowEpoch = System.currentTimeMillis() / 1000L
         val today = LocalDate.now()
         val nowTime = LocalTime.now()

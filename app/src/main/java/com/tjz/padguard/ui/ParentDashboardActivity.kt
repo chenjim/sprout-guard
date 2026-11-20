@@ -51,6 +51,7 @@ import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.security.TotpExtensionVerifier
 import com.tjz.padguard.service.GuardAccessibilityService
+import com.tjz.padguard.service.MediaControlNotificationListener
 import com.tjz.padguard.updater.SilentApkUpdater
 import com.tjz.padguard.util.TimeFormatters
 import java.time.LocalDate
@@ -886,6 +887,28 @@ class ParentDashboardActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             }
         }
+        val hasMediaAccess = MediaControlNotificationListener.isNotificationAccessEnabled(this)
+        addCardActionRow(
+            sysCard,
+            title = "后台播放歌名显示（通知使用权）",
+            subtitle = if (hasMediaAccess) {
+                "已开启：儿童桌面迷你播控条将实时显示当前歌曲名与歌手"
+            } else {
+                "未开启：开启后可在桌面播控条显示歌名（仅读媒体信息，不读聊天通知）"
+            },
+            trailingText = if (hasMediaAccess) "已开启" else "去开启",
+            showChevron = !hasMediaAccess,
+            addTopDivider = true
+        ) {
+            if (!hasMediaAccess) {
+                AuditLogStore.get(this).logEvent(AuditEventType.PERM_ACTION, "申请通知使用权", "跳转系统通知使用权页以启用歌名显示")
+                if (KioskController.isInLockTaskMode(this)) {
+                    KioskController.switchToDesktopUnlockOnce(this)
+                }
+                Toast.makeText(this, "请勾选「平板专注守护（后台歌名与播控）」，完成后点回本软件", Toast.LENGTH_LONG).show()
+                runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            }
+        }
         if (isDo) {
             addCardActionRow(
                 sysCard,
@@ -1433,7 +1456,18 @@ class ParentDashboardActivity : AppCompatActivity() {
             text = "不在儿童桌面显示图标（仅允许后台/分享调用，如佳能打印）"
             isChecked = workingRule.allowedInLauncher && workingRule.hiddenFromLauncher
             textSize = 13.5f
-            setPadding(0, 4, 0, 8)
+            setPadding(0, 4, 0, 4)
+            setOnCheckedChangeListener { _, isChecked ->
+                if (isChecked && !cbAllow.isChecked) {
+                    cbAllow.isChecked = true
+                }
+            }
+        }
+        val cbAllowBgAudio = CheckBox(ctx).apply {
+            text = "允许后台播放（超时仅拦前台不冻结，适合 QQ 音乐/听书）"
+            isChecked = workingRule.allowedInLauncher && workingRule.allowBackgroundAudio
+            textSize = 13.5f
+            setPadding(0, 2, 0, 8)
             setOnCheckedChangeListener { _, isChecked ->
                 if (isChecked && !cbAllow.isChecked) {
                     cbAllow.isChecked = true
@@ -1441,9 +1475,13 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
         cbAllow.setOnCheckedChangeListener { _, isChecked ->
-            if (!isChecked) cbHiddenFromLauncher.isChecked = false
+            if (!isChecked) {
+                cbHiddenFromLauncher.isChecked = false
+                cbAllowBgAudio.isChecked = false
+            }
         }
         rootLayout.addView(cbHiddenFromLauncher)
+        rootLayout.addView(cbAllowBgAudio)
 
         rootLayout.addView(Button(ctx).apply {
             text = "仅锁定在这 1 个应用（单应用专注）"
@@ -1577,6 +1615,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     appLabel = item.label,
                     allowedInLauncher = cbAllow.isChecked,
                     hiddenFromLauncher = cbAllow.isChecked && cbHiddenFromLauncher.isChecked,
+                    allowBackgroundAudio = cbAllow.isChecked && cbAllowBgAudio.isChecked,
                     categoryId = chosenCatId,
                     policyMode = chosenMode,
                     singleSessionLimitSec = (etSingleMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
@@ -1825,6 +1864,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                 buildString {
                     if (r.hiddenFromLauncher) {
                         append("仅后台/分享可用（桌面隐藏） · ")
+                    }
+                    if (r.allowBackgroundAudio) {
+                        append("后台播歌不掐断 · ")
                     }
                     append(item.categoryName).append(" · ")
                     if (eff.isCompletelyUnlimited) {

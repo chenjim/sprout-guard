@@ -4,4 +4,5 @@
     <string name="device_admin_desc">用于在小米平板上锁定受控白名单桌面，并在单次使用超时后自动挂起进入冷却休息。</string>
     <string name="accessibility_service_label">平板专注守护（内置全面屏手势与防退保护）</string>
     <string name="accessibility_service_desc">在 LockTask 锁定模式下提供左右侧滑返回与底部上滑回专注桌面手势（不读取屏幕内容），并在未激活 Device Owner 时防止误入系统设置。</string>
+    <string name="media_listener_label">平板专注守护（后台歌名与播控）</string>
 </resources>
