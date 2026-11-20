@@ -5,13 +5,59 @@ import org.json.JSONObject
 import java.time.DayOfWeek
 import java.time.LocalDate
 
-enum class AppCategory(val label: String) {
-    STUDY("学习专注"),
-    REWARD("限时娱乐");
+enum class CategoryPalette(
+    val key: String,
+    val displayName: String,
+    val bgHex: String,
+    val textHex: String
+) {
+    GREEN("green", "翠绿", "#DCFCE7", "#166534"),
+    AMBER("amber", "琥珀", "#FEF3C7", "#B45309"),
+    BLUE("blue", "晴蓝", "#DBEAFE", "#1D4ED8"),
+    PURPLE("purple", "紫罗兰", "#F3E8FF", "#6B21A8"),
+    TEAL("teal", "青碧", "#CCFBF1", "#0F766E"),
+    ROSE("rose", "珊瑚红", "#FFE4E6", "#BE123C");
 
     companion object {
-        fun fromName(raw: String?): AppCategory =
-            entries.firstOrNull { it.name == raw } ?: REWARD
+        fun fromKey(raw: String?): CategoryPalette =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: BLUE
+    }
+}
+
+/**
+ * 家长可自由增删改名与选色的动态应用分类
+ */
+data class CategoryConfig(
+    val id: String,
+    val name: String,
+    val colorKey: String = CategoryPalette.BLUE.key,
+    val sortOrder: Int = 0
+) {
+    val palette: CategoryPalette
+        get() = CategoryPalette.fromKey(colorKey)
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("colorKey", colorKey)
+        put("sortOrder", sortOrder)
+    }
+
+    companion object {
+        const val ID_STUDY = "STUDY"
+        const val ID_REWARD = "REWARD"
+
+        fun defaults(): List<CategoryConfig> = listOf(
+            CategoryConfig(ID_STUDY, "学习专注", CategoryPalette.GREEN.key, 0),
+            CategoryConfig(ID_REWARD, "限时娱乐", CategoryPalette.AMBER.key, 1)
+        )
+
+        fun fromJson(obj: JSONObject): CategoryConfig = CategoryConfig(
+            id = obj.getString("id"),
+            name = obj.optString("name", "未命名分类"),
+            colorKey = obj.optString("colorKey", CategoryPalette.BLUE.key),
+            sortOrder = obj.optInt("sortOrder", 0)
+        )
     }
 }
 
@@ -75,7 +121,7 @@ data class AppRule(
     val packageName: String,
     val appLabel: String,
     val allowedInLauncher: Boolean = false,
-    val category: AppCategory = AppCategory.REWARD,
+    val categoryId: String = CategoryConfig.ID_REWARD,
     val singleSessionLimitSec: Int = 900,
     val cooldownSec: Int = 2700,
     val mergeWindowSec: Int = 300,
@@ -95,7 +141,8 @@ data class AppRule(
         put("packageName", packageName)
         put("appLabel", appLabel)
         put("allowedInLauncher", allowedInLauncher)
-        put("category", category.name)
+        put("categoryId", categoryId)
+        put("category", categoryId)
         put("singleSessionLimitSec", singleSessionLimitSec)
         put("cooldownSec", cooldownSec)
         put("mergeWindowSec", mergeWindowSec)
@@ -114,11 +161,14 @@ data class AppRule(
                     winArr.optJSONObject(i)?.let { add(TimeWindow.fromJson(it)) }
                 }
             }
+            val resolvedCatId = obj.optString("categoryId", "").ifBlank {
+                obj.optString("category", CategoryConfig.ID_REWARD)
+            }
             return AppRule(
                 packageName = obj.getString("packageName"),
                 appLabel = obj.optString("appLabel", obj.getString("packageName")),
                 allowedInLauncher = obj.optBoolean("allowedInLauncher", false),
-                category = AppCategory.fromName(obj.optString("category")),
+                categoryId = resolvedCatId,
                 singleSessionLimitSec = obj.optInt("singleSessionLimitSec", 900).coerceAtLeast(0),
                 cooldownSec = obj.optInt("cooldownSec", 2700).coerceAtLeast(0),
                 mergeWindowSec = obj.optInt("mergeWindowSec", 300).coerceAtLeast(30),
@@ -128,11 +178,11 @@ data class AppRule(
             )
         }
 
-        fun presetUnlimitedStudy(pkg: String, label: String) = AppRule(
+        fun presetUnlimitedStudy(pkg: String, label: String, categoryId: String = CategoryConfig.ID_STUDY) = AppRule(
             packageName = pkg,
             appLabel = label,
             allowedInLauncher = true,
-            category = AppCategory.STUDY,
+            categoryId = categoryId,
             singleSessionLimitSec = 0,
             cooldownSec = 0,
             mergeWindowSec = 300,
@@ -141,11 +191,11 @@ data class AppRule(
             allowedWindows = emptyList()
         )
 
-        fun presetEyeCareStudy(pkg: String, label: String) = AppRule(
+        fun presetEyeCareStudy(pkg: String, label: String, categoryId: String = CategoryConfig.ID_STUDY) = AppRule(
             packageName = pkg,
             appLabel = label,
             allowedInLauncher = true,
-            category = AppCategory.STUDY,
+            categoryId = categoryId,
             singleSessionLimitSec = 40 * 60,
             cooldownSec = 10 * 60,
             mergeWindowSec = 5 * 60,
@@ -154,11 +204,11 @@ data class AppRule(
             allowedWindows = emptyList()
         )
 
-        fun presetStrictReward(pkg: String, label: String) = AppRule(
+        fun presetStrictReward(pkg: String, label: String, categoryId: String = CategoryConfig.ID_REWARD) = AppRule(
             packageName = pkg,
             appLabel = label,
             allowedInLauncher = true,
-            category = AppCategory.REWARD,
+            categoryId = categoryId,
             singleSessionLimitSec = 15 * 60,
             cooldownSec = 45 * 60,
             mergeWindowSec = 5 * 60,

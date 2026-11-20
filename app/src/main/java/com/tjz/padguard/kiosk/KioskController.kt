@@ -130,7 +130,6 @@ object KioskController {
 
         runCatching {
             dpm.setLockTaskPackages(admin, allowedPackagesForLockTask.toTypedArray())
-            // 注意：必须在 setLockTaskPackages 之后调用 setLockTaskFeatures（兼容 Android 14+ 重置行为）
             dpm.setLockTaskFeatures(
                 admin,
                 DevicePolicyManager.LOCK_TASK_FEATURE_HOME or
@@ -157,9 +156,19 @@ object KioskController {
         }
     }
 
-    fun switchToParentFreeDesktop(activity: Activity) {
+    /**
+     * 家长验证密码后临时返回小米原桌面：
+     * - durationMinutes > 0：到达指定分钟数或息屏时（先到为准）自动拉回受控桌面
+     * - durationMinutes == null：自由使用，按息屏自动重锁开关决定何时恢复
+     */
+    fun switchToParentFreeDesktop(activity: Activity, durationMinutes: Int? = null) {
         val store = PolicyStore.get(activity)
         store.isGuardActive = false
+        store.parentFreeUntilEpochSec = if (durationMinutes != null && durationMinutes > 0) {
+            (System.currentTimeMillis() / 1000L) + durationMinutes * 60L
+        } else {
+            0L
+        }
         syncEnforcementPolicies(activity)
         runCatching {
             if (isInLockTaskMode(activity)) {
@@ -174,12 +183,18 @@ object KioskController {
         if (miuiHome.resolveActivity(activity.packageManager) != null) {
             activity.startActivity(miuiHome)
         } else {
-            activity.startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+            val genericHome = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { activity.startActivity(genericHome) }
+                .onFailure { activity.startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
         }
     }
 
     fun activateChildGuardNow(context: Context) {
         val store = PolicyStore.get(context)
+        store.parentFreeUntilEpochSec = 0L
         store.isGuardActive = true
         syncEnforcementPolicies(context)
         val homeIntent = Intent(context, KidsLauncherActivity::class.java).apply {
@@ -190,6 +205,7 @@ object KioskController {
 
     fun releaseDeviceOwnerForUninstall(activity: Activity): Boolean {
         val store = PolicyStore.get(activity)
+        store.parentFreeUntilEpochSec = 0L
         store.isGuardActive = false
         val dpm = activity.getSystemService(DevicePolicyManager::class.java) ?: return false
         if (!dpm.isDeviceOwnerApp(activity.packageName)) return false

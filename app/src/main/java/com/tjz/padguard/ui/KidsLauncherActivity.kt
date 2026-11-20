@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.drawable.GradientDrawable
@@ -32,9 +33,9 @@ import com.tjz.padguard.R
 import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.kiosk.KioskController
-import com.tjz.padguard.policy.AppCategory
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.AppRuntimeState
+import com.tjz.padguard.policy.CategoryConfig
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.service.UsageMonitorService
 import com.tjz.padguard.util.TimeFormatters
@@ -48,12 +49,10 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var tvEmptyHint: TextView
     private lateinit var tvHeaderSubtitle: TextView
     private lateinit var tvPermissionBanner: TextView
-    private lateinit var btnFilterAll: Button
-    private lateinit var btnFilterStudy: Button
-    private lateinit var btnFilterReward: Button
+    private lateinit var llCategoryFilterContainer: LinearLayout
 
     private val uiHandler = Handler(Looper.getMainLooper())
-    private var selectedCategory: AppCategory? = null
+    private var selectedCategoryId: String? = null
     private lateinit var adapter: KidAppGridAdapter
 
     private val tickReceiver = object : BroadcastReceiver() {
@@ -83,35 +82,24 @@ class KidsLauncherActivity : AppCompatActivity() {
         tvEmptyHint = findViewById(R.id.tvEmptyHint)
         tvHeaderSubtitle = findViewById(R.id.tvHeaderSubtitle)
         tvPermissionBanner = findViewById(R.id.tvPermissionBanner)
-        btnFilterAll = findViewById(R.id.btnFilterAll)
-        btnFilterStudy = findViewById(R.id.btnFilterStudy)
-        btnFilterReward = findViewById(R.id.btnFilterReward)
+        llCategoryFilterContainer = findViewById(R.id.llCategoryFilterContainer)
 
         rvKidApps.layoutManager = GridLayoutManager(this, 5)
         adapter = KidAppGridAdapter { item -> onAppCardClicked(item) }
         rvKidApps.adapter = adapter
 
-        btnFilterAll.setOnClickListener {
-            selectedCategory = null
-            updateFilterButtons()
-            refreshCards()
-        }
-        btnFilterStudy.setOnClickListener {
-            selectedCategory = AppCategory.STUDY
-            updateFilterButtons()
-            refreshCards()
-        }
-        btnFilterReward.setOnClickListener {
-            selectedCategory = AppCategory.REWARD
-            updateFilterButtons()
-            refreshCards()
-        }
-
         findViewById<Button>(R.id.btnParentAdmin).setOnClickListener {
-            onParentAdminClicked()
+            verifyPinThen {
+                startActivity(Intent(this, ParentDashboardActivity::class.java))
+            }
         }
 
-        updateFilterButtons()
+        findViewById<Button>(R.id.btnQuickReturnDesktop).setOnClickListener {
+            verifyPinThen {
+                showTemporaryReturnDesktopDialog()
+            }
+        }
+
         UsageMonitorService.start(this)
 
         if (!store.isPinConfigured()) {
@@ -131,6 +119,7 @@ class KidsLauncherActivity : AppCompatActivity() {
             registerReceiver(tickReceiver, filter)
         }
 
+        rebuildCategoryFilterBar()
         uiHandler.removeCallbacks(periodicRefresh)
         uiHandler.post(periodicRefresh)
         refreshCards()
@@ -142,12 +131,76 @@ class KidsLauncherActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    private fun updateFilterButtons() {
-        val activeColor = ContextCompat.getColor(this, R.color.brand_primary)
-        val normalColor = ContextCompat.getColor(this, R.color.ink_secondary)
-        btnFilterAll.setTextColor(if (selectedCategory == null) activeColor else normalColor)
-        btnFilterStudy.setTextColor(if (selectedCategory == AppCategory.STUDY) activeColor else normalColor)
-        btnFilterReward.setTextColor(if (selectedCategory == AppCategory.REWARD) activeColor else normalColor)
+    private fun rebuildCategoryFilterBar() {
+        val categories = store.getCategories()
+        if (selectedCategoryId != null && categories.none { it.id == selectedCategoryId }) {
+            selectedCategoryId = null
+        }
+
+        llCategoryFilterContainer.removeAllViews()
+        val activeBg = ContextCompat.getColor(this, R.color.brand_primary_soft)
+        val activeText = ContextCompat.getColor(this, R.color.brand_primary)
+        val normalText = ContextCompat.getColor(this, R.color.ink_secondary)
+
+        fun addChip(label: String, catId: String?) {
+            val isSelected = selectedCategoryId == catId
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 14f
+                setPadding(28, 12, 28, 12)
+                setTextColor(if (isSelected) activeText else normalText)
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(if (isSelected) activeBg else Color.TRANSPARENT)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = 8 }
+                setOnClickListener {
+                    selectedCategoryId = catId
+                    rebuildCategoryFilterBar()
+                    refreshCards()
+                }
+            }
+            llCategoryFilterContainer.addView(chip)
+        }
+
+        addChip("全部应用", null)
+        categories.forEach { cat -> addChip(cat.name, cat.id) }
+    }
+
+    private fun showTemporaryReturnDesktopDialog() {
+        val options = arrayOf(
+            "临时回原桌面 15 分钟（到点或息屏自动重锁）",
+            "临时回原桌面 30 分钟（到点或息屏自动重锁）",
+            "自由使用原桌面（按电源键息屏后自动重锁）"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("临时返回小米原桌面")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        KioskController.switchToParentFreeDesktop(this, durationMinutes = 15)
+                        Toast.makeText(this, "已临时切回原桌面，15 分钟后或息屏自动恢复受控", Toast.LENGTH_LONG).show()
+                    }
+                    1 -> {
+                        KioskController.switchToParentFreeDesktop(this, durationMinutes = 30)
+                        Toast.makeText(this, "已临时切回原桌面，30 分钟后或息屏自动恢复受控", Toast.LENGTH_LONG).show()
+                    }
+                    else -> {
+                        KioskController.switchToParentFreeDesktop(this, durationMinutes = null)
+                        val tip = if (store.autoRelockOnScreenOff) {
+                            "已切回原桌面（按电源键息屏即自动重锁）"
+                        } else {
+                            "已切回原桌面（用完后点桌面图标重新锁回）"
+                        }
+                        Toast.makeText(this, tip, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun refreshCards() {
@@ -166,11 +219,15 @@ class KidsLauncherActivity : AppCompatActivity() {
         val nowTime = LocalTime.now()
         val minuteOfDay = nowTime.hour * 60 + nowTime.minute
 
+        val categoryList = store.getCategories()
+        val categoryMap = categoryList.associateBy { it.id }
+        val fallbackCategory = categoryList.first()
+
         val pm = packageManager
         val states = store.getAllStates()
         val items = store.getAllRules().values
             .filter { it.allowedInLauncher && it.packageName != packageName }
-            .filter { selectedCategory == null || it.category == selectedCategory }
+            .filter { selectedCategoryId == null || it.categoryId == selectedCategoryId }
             .mapNotNull { rule ->
                 val launchIntent = pm.getLaunchIntentForPackage(rule.packageName) ?: return@mapNotNull null
                 val appInfo = runCatching { pm.getApplicationInfo(rule.packageName, 0) }.getOrNull()
@@ -185,8 +242,10 @@ class KidsLauncherActivity : AppCompatActivity() {
                     isForegroundTick = false,
                     deltaSec = 0
                 )
+                val cat = categoryMap[rule.categoryId] ?: fallbackCategory
                 KidCardUiModel(
                     rule = rule,
+                    category = cat,
                     state = eval.updatedState,
                     isAllowedNow = eval.isAllowedNow,
                     blockReason = eval.blockReason,
@@ -196,7 +255,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                 )
             }
             .sortedWith(
-                compareBy<KidCardUiModel>({ it.rule.category.ordinal }, { !it.isAllowedNow }, { it.rule.appLabel })
+                compareBy<KidCardUiModel>({ it.category.sortOrder }, { !it.isAllowedNow }, { it.rule.appLabel })
             )
 
         adapter.submitList(items)
@@ -297,7 +356,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun onParentAdminClicked() {
+    private fun verifyPinThen(onSuccess: () -> Unit) {
         if (!store.isPinConfigured()) {
             promptInitialPinSetup()
             return
@@ -315,10 +374,10 @@ class KidsLauncherActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("验证家长身份")
             .setView(container)
-            .setPositiveButton("进入管理台") { _, _ ->
+            .setPositiveButton("确认") { _, _ ->
                 val pin = input.text?.toString().orEmpty()
                 if (store.verifyPin(pin)) {
-                    startActivity(Intent(this, ParentDashboardActivity::class.java))
+                    onSuccess()
                 } else {
                     Toast.makeText(this, "家长密码错误", Toast.LENGTH_SHORT).show()
                 }
@@ -329,6 +388,7 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     private data class KidCardUiModel(
         val rule: AppRule,
+        val category: CategoryConfig,
         val state: AppRuntimeState,
         val isAllowedNow: Boolean,
         val blockReason: BlockReason?,
@@ -365,32 +425,25 @@ class KidsLauncherActivity : AppCompatActivity() {
             holder.ivAppIcon.colorFilter = if (item.isAllowedNow) null else grayFilter
             holder.cardRoot.alpha = if (item.isAllowedNow) 1.0f else 0.72f
 
-            val badgeBg = GradientDrawable().apply {
-                cornerRadius = 999f
-                setColor(
-                    ContextCompat.getColor(
-                        this@KidsLauncherActivity,
-                        when {
-                            !item.isAllowedNow -> R.color.tag_locked_bg
-                            item.rule.category == AppCategory.STUDY -> R.color.tag_study_bg
-                            else -> R.color.tag_reward_bg
-                        }
-                    )
-                )
+            val palette = item.category.palette
+            val bgColor = if (item.isAllowedNow) {
+                Color.parseColor(palette.bgHex)
+            } else {
+                ContextCompat.getColor(this@KidsLauncherActivity, R.color.tag_locked_bg)
             }
-            holder.tvCategoryBadge.background = badgeBg
-            holder.tvCategoryBadge.setTextColor(
-                ContextCompat.getColor(
-                    this@KidsLauncherActivity,
-                    when {
-                        !item.isAllowedNow -> R.color.tag_locked_text
-                        item.rule.category == AppCategory.STUDY -> R.color.tag_study_text
-                        else -> R.color.tag_reward_text
-                    }
-                )
-            )
+            val txtColor = if (item.isAllowedNow) {
+                Color.parseColor(palette.textHex)
+            } else {
+                ContextCompat.getColor(this@KidsLauncherActivity, R.color.tag_locked_text)
+            }
+
+            holder.tvCategoryBadge.background = GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(bgColor)
+            }
+            holder.tvCategoryBadge.setTextColor(txtColor)
             holder.tvCategoryBadge.text = if (item.isAllowedNow) {
-                item.rule.category.label
+                item.category.name
             } else {
                 "锁定休息中"
             }

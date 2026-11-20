@@ -26,9 +26,11 @@ import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.ui.BlockOverlayActivity
 import com.tjz.padguard.ui.KidsLauncherActivity
+import com.tjz.padguard.updater.SilentApkUpdater
 import com.tjz.padguard.util.TimeFormatters
 import java.time.LocalDate
 import java.time.LocalTime
+import java.util.concurrent.atomic.AtomicBoolean
 
 class UsageMonitorService : Service() {
 
@@ -36,6 +38,7 @@ class UsageMonitorService : Service() {
     private var activeForegroundPkg: String? = null
     private var lastQueryEndMs: Long = 0L
     private var lastPolicySyncEpochSec: Long = 0L
+    private val updateCheckInFlight = AtomicBoolean(false)
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -43,7 +46,7 @@ class UsageMonitorService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     activeForegroundPkg = null
                     val store = PolicyStore.get(context)
-                    if (!store.isGuardActive && store.autoRelockOnScreenOff) {
+                    if (!store.isGuardActive && (store.autoRelockOnScreenOff || store.parentFreeUntilEpochSec > 0L)) {
                         KioskController.activateChildGuardNow(context)
                     }
                     stopTickLoop()
@@ -133,11 +136,24 @@ class UsageMonitorService : Service() {
 
     private fun onOneSecondTick() {
         val store = PolicyStore.get(this)
-        if (!store.isGuardActive) return
-        if (!KioskController.hasUsageStatsPermission(this)) return
-
         val nowMs = System.currentTimeMillis()
         val nowEpochSec = nowMs / 1000L
+
+        // 检查家长“临时返回原桌面”倒计时是否到期，到期立即自动拉回受控桌面
+        if (!store.isGuardActive) {
+            val freeUntil = store.parentFreeUntilEpochSec
+            if (freeUntil > 0L && nowEpochSec >= freeUntil) {
+                Toast.makeText(this, "临时返回原桌面时间已到，已自动恢复受控桌面", Toast.LENGTH_SHORT).show()
+                KioskController.activateChildGuardNow(this)
+            }
+            return
+        }
+
+        // 每 12 小时静默检查一次自动更新（仅在停留在主桌面时触发，避免打断学习）
+        maybeRunBackgroundSilentUpdate(store, nowEpochSec)
+
+        if (!KioskController.hasUsageStatsPermission(this)) return
+
         val today = LocalDate.now()
         val nowTime = LocalTime.now()
         val minuteOfDay = nowTime.hour * 60 + nowTime.minute
@@ -199,6 +215,29 @@ class UsageMonitorService : Service() {
             lastPolicySyncEpochSec = nowEpochSec
             KioskController.syncEnforcementPolicies(this)
         }
+    }
+
+    private fun maybeRunBackgroundSilentUpdate(store: PolicyStore, nowEpochSec: Long) {
+        if (!store.autoSilentUpdateEnabled) return
+        if (!KioskController.isDeviceOwner(this)) return
+        val url = store.updateManifestUrl
+        if (url.isBlank()) return
+        if (activeForegroundPkg != packageName) return
+        if ((nowEpochSec - store.lastUpdateCheckEpochSec) < UPDATE_CHECK_INTERVAL_SEC) return
+        if (!updateCheckInFlight.compareAndSet(false, true)) return
+
+        store.lastUpdateCheckEpochSec = nowEpochSec
+        Thread {
+            try {
+                val updater = SilentApkUpdater(applicationContext)
+                val check = updater.checkUpdate(url)
+                if (check is SilentApkUpdater.CheckResult.HasUpdate) {
+                    updater.downloadAndCommitInstall(check.info) {}
+                }
+            } finally {
+                updateCheckInFlight.set(false)
+            }
+        }.start()
     }
 
     private fun resolveCurrentForegroundPackage(nowMs: Long): String? {
@@ -283,6 +322,7 @@ class UsageMonitorService : Service() {
         const val ACTION_RUNTIME_STATE_TICK = "com.tjz.padguard.ACTION_RUNTIME_STATE_TICK"
         private const val NOTIFICATION_ID_MONITOR = 1001
         private const val NOTIFICATION_ID_HEADS_UP = 1002
+        private const val UPDATE_CHECK_INTERVAL_SEC = 12 * 3600L
 
         fun start(context: Context) {
             val intent = Intent(context, UsageMonitorService::class.java)

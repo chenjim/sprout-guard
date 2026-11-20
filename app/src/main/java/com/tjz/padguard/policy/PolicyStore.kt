@@ -24,6 +24,9 @@ class PolicyStore private constructor(appContext: Context) {
                     .putString(KEY_TOTP_SECRET, TotpExtensionVerifier.generateRandomSecret(16))
                     .apply()
             }
+            if (prefs.getString(KEY_CATEGORIES_JSON, null).isNullOrBlank()) {
+                persistCategoriesLocked(CategoryConfig.defaults())
+            }
         }
     }
 
@@ -85,11 +88,101 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putBoolean(KEY_AUTO_RELOCK_SCREEN_OFF, value).apply()
         }
 
+    /** 家长临时离开受控桌面的定时自动拉回时间戳（秒）；0 表示不按时自动拉回，仅按息屏策略 */
+    var parentFreeUntilEpochSec: Long
+        get() = synchronized(lock) { prefs.getLong(KEY_PARENT_FREE_UNTIL, 0L) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putLong(KEY_PARENT_FREE_UNTIL, value).apply()
+        }
+
     var warningLeadSec: Int
         get() = synchronized(lock) { prefs.getInt(KEY_WARNING_LEAD_SEC, 60) }
         set(value) = synchronized(lock) {
             prefs.edit().putInt(KEY_WARNING_LEAD_SEC, value.coerceIn(15, 300)).apply()
         }
+
+    /** 自动更新清单地址（支持与 tce-app-shell 相同格式的 version.json 公网链接） */
+    var updateManifestUrl: String
+        get() = synchronized(lock) { prefs.getString(KEY_UPDATE_MANIFEST_URL, "") ?: "" }
+        set(value) = synchronized(lock) {
+            prefs.edit().putString(KEY_UPDATE_MANIFEST_URL, value.trim()).apply()
+        }
+
+    var autoSilentUpdateEnabled: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_AUTO_SILENT_UPDATE, false) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putBoolean(KEY_AUTO_SILENT_UPDATE, value).apply()
+        }
+
+    var lastUpdateCheckEpochSec: Long
+        get() = synchronized(lock) { prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, value).apply()
+        }
+
+    // ---- 动态自定义分类管理 ----
+
+    fun getCategories(): List<CategoryConfig> = synchronized(lock) {
+        val raw = prefs.getString(KEY_CATEGORIES_JSON, null)
+        if (raw.isNullOrBlank()) return CategoryConfig.defaults()
+        val parsed = runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(CategoryConfig.fromJson(it)) }
+                }
+            }
+        }.getOrDefault(emptyList())
+        if (parsed.isEmpty()) CategoryConfig.defaults() else parsed.sortedBy { it.sortOrder }
+    }
+
+    fun getCategoryMap(): Map<String, CategoryConfig> =
+        getCategories().associateBy { it.id }
+
+    fun upsertCategory(category: CategoryConfig) = synchronized(lock) {
+        val current = getCategories().toMutableList()
+        val idx = current.indexOfFirst { it.id == category.id }
+        if (idx >= 0) {
+            current[idx] = category
+        } else {
+            val nextOrder = (current.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            current.add(category.copy(sortOrder = nextOrder))
+        }
+        persistCategoriesLocked(current)
+    }
+
+    fun deleteCategory(categoryId: String): Boolean = synchronized(lock) {
+        val current = getCategories().toMutableList()
+        if (current.size <= 1) return false
+        val removed = current.removeAll { it.id == categoryId }
+        if (!removed) return false
+        val fallbackId = current.first().id
+        persistCategoriesLocked(current)
+
+        // 把原属于已删除分类的应用平滑迁移至剩余第一个分类
+        val rules = getAllRules().toMutableMap()
+        var touched = false
+        for ((pkg, rule) in rules) {
+            if (rule.categoryId == categoryId) {
+                rules[pkg] = rule.copy(categoryId = fallbackId)
+                touched = true
+            }
+        }
+        if (touched) {
+            persistRulesLocked(rules.values)
+        }
+        true
+    }
+
+    private fun persistCategoriesLocked(categories: List<CategoryConfig>) {
+        val arr = JSONArray()
+        categories.forEachIndexed { index, cat ->
+            arr.put(cat.copy(sortOrder = index).toJson())
+        }
+        prefs.edit().putString(KEY_CATEGORIES_JSON, arr.toString()).apply()
+    }
+
+    // ---- 应用规则与运行状态 ----
 
     fun getAllRules(): Map<String, AppRule> = synchronized(lock) {
         val raw = prefs.getString(KEY_RULES_JSON, null) ?: return emptyMap()
@@ -172,7 +265,12 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_CONSUMED_TOTP = "consumed_totp_tokens"
         private const val KEY_GUARD_ACTIVE = "guard_active"
         private const val KEY_AUTO_RELOCK_SCREEN_OFF = "auto_relock_screen_off"
+        private const val KEY_PARENT_FREE_UNTIL = "parent_free_until_epoch_sec"
         private const val KEY_WARNING_LEAD_SEC = "warning_lead_sec"
+        private const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
+        private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update_enabled"
+        private const val KEY_LAST_UPDATE_CHECK = "last_update_check_epoch_sec"
+        private const val KEY_CATEGORIES_JSON = "categories_json"
         private const val KEY_RULES_JSON = "app_rules_json"
         private const val KEY_STATES_JSON = "app_states_json"
 

@@ -27,10 +27,12 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tjz.padguard.R
 import com.tjz.padguard.kiosk.KioskController
-import com.tjz.padguard.policy.AppCategory
 import com.tjz.padguard.policy.AppRule
+import com.tjz.padguard.policy.CategoryConfig
+import com.tjz.padguard.policy.CategoryPalette
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.security.TotpExtensionVerifier
+import com.tjz.padguard.updater.SilentApkUpdater
 import com.tjz.padguard.util.TimeFormatters
 import java.time.LocalDate
 
@@ -79,15 +81,16 @@ class ParentDashboardActivity : AppCompatActivity() {
             finish()
         }
 
+        findViewById<Button>(R.id.btnManageCategories).setOnClickListener {
+            showCategoryManagerDialog()
+        }
+
+        findViewById<Button>(R.id.btnAutoUpdate).setOnClickListener {
+            showAutoUpdateDialog()
+        }
+
         findViewById<Button>(R.id.btnSwitchParentDesktop).setOnClickListener {
-            KioskController.switchToParentFreeDesktop(this)
-            val tip = if (store.autoRelockOnScreenOff) {
-                "已切回原系统桌面（按电源键息屏后将自动恢复受控桌面）"
-            } else {
-                "已切回原系统桌面（请记得用完后重新打开平板专注守护）"
-            }
-            Toast.makeText(this, tip, Toast.LENGTH_LONG).show()
-            finish()
+            showTemporaryReturnDesktopDialog()
         }
 
         findViewById<Button>(R.id.btnTotpKeyInfo).setOnClickListener {
@@ -117,9 +120,11 @@ class ParentDashboardActivity : AppCompatActivity() {
         val isDo = KioskController.isDeviceOwner(this)
         val hasUsage = KioskController.hasUsageStatsPermission(this)
         val isHome = KioskController.isDefaultHomeApp(this)
+        val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
 
         tvSystemStatusSummary.text = buildString {
-            append("Device Owner: ").append(if (isDo) "已激活" else "未激活")
+            append("版本: v").append(verName).append(" (").append(verCode).append(")")
+            append("   |   Device Owner: ").append(if (isDo) "已激活" else "未激活")
             append("   |   使用统计: ").append(if (hasUsage) "已开启" else "未开启")
             append("   |   默认桌面: ").append(if (isHome) "已接管" else "未接管")
         }
@@ -128,12 +133,231 @@ class ParentDashboardActivity : AppCompatActivity() {
         btnReleaseDeviceOwner.visibility = if (isDo) View.VISIBLE else View.GONE
     }
 
+    private fun showTemporaryReturnDesktopDialog() {
+        val options = arrayOf(
+            "临时回原桌面 15 分钟（到点或息屏自动重锁）",
+            "临时回原桌面 30 分钟（到点或息屏自动重锁）",
+            "自由使用原桌面（按电源键息屏后自动重锁）"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("临时返回小米原桌面")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        KioskController.switchToParentFreeDesktop(this, durationMinutes = 15)
+                        Toast.makeText(this, "已临时切回原桌面，15 分钟后或息屏自动重锁", Toast.LENGTH_LONG).show()
+                        finish()
+                    }
+                    1 -> {
+                        KioskController.switchToParentFreeDesktop(this, durationMinutes = 30)
+                        Toast.makeText(this, "已临时切回原桌面，30 分钟后或息屏自动重锁", Toast.LENGTH_LONG).show()
+                        finish()
+                    }
+                    else -> {
+                        KioskController.switchToParentFreeDesktop(this, durationMinutes = null)
+                        val tip = if (store.autoRelockOnScreenOff) {
+                            "已切回原系统桌面（按电源键息屏后将自动恢复受控桌面）"
+                        } else {
+                            "已切回原系统桌面（请记得用完后重新打开平板专注守护）"
+                        }
+                        Toast.makeText(this, tip, Toast.LENGTH_LONG).show()
+                        finish()
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    // ---- 动态分类管理器（支持自定义增、删、改名、选色） ----
+
+    private fun showCategoryManagerDialog() {
+        val categories = store.getCategories()
+        val labels = categories.map { "${it.name}（${it.palette.displayName}）" }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("管理自定义分类（点击可编辑或删除）")
+            .setItems(labels) { _, which ->
+                showCategoryEditDialog(categories[which])
+            }
+            .setPositiveButton("新增分类") { _, _ ->
+                showCategoryEditDialog(null)
+            }
+            .setNegativeButton("完成", null)
+            .show()
+    }
+
+    private fun showCategoryEditDialog(existing: CategoryConfig?) {
+        val ctx = this
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(52, 24, 52, 12)
+        }
+        val etName = EditText(ctx).apply {
+            hint = "输入分类名称，如 语文英语 / 绘本阅读 / 周末动画"
+            setText(existing?.name.orEmpty())
+        }
+        root.addView(TextView(ctx).apply {
+            text = "分类名称："
+            textSize = 13f
+        })
+        root.addView(etName)
+
+        root.addView(TextView(ctx).apply {
+            text = "标签配色："
+            textSize = 13f
+            setPadding(0, 16, 0, 6)
+        })
+        val rgColor = RadioGroup(ctx).apply { orientation = RadioGroup.VERTICAL }
+        val paletteRadioMap = linkedMapOf<Int, CategoryPalette>()
+        val selectedKey = existing?.colorKey ?: CategoryPalette.BLUE.key
+        CategoryPalette.entries.forEach { pal ->
+            val rb = RadioButton(ctx).apply {
+                id = View.generateViewId()
+                text = pal.displayName
+            }
+            paletteRadioMap[rb.id] = pal
+            rgColor.addView(rb)
+            if (pal.key == selectedKey) rgColor.check(rb.id)
+        }
+        root.addView(rgColor)
+
+        val builder = AlertDialog.Builder(ctx)
+            .setTitle(if (existing == null) "新增分类" else "编辑分类「${existing.name}」")
+            .setView(ScrollView(ctx).apply { addView(root) })
+            .setPositiveButton("保存") { _, _ ->
+                val name = etName.text?.toString()?.trim().orEmpty()
+                if (name.isEmpty()) {
+                    Toast.makeText(ctx, "分类名称不能为空", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val chosenPalette = paletteRadioMap[rgColor.checkedRadioButtonId] ?: CategoryPalette.BLUE
+                val target = existing?.copy(name = name, colorKey = chosenPalette.key)
+                    ?: CategoryConfig(
+                        id = "cat_${System.currentTimeMillis()}",
+                        name = name,
+                        colorKey = chosenPalette.key
+                    )
+                store.upsertCategory(target)
+                loadInstalledApps()
+                Toast.makeText(ctx, "已保存分类「$name」", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+
+        if (existing != null && store.getCategories().size > 1) {
+            builder.setNeutralButton("删除分类") { _, _ ->
+                if (store.deleteCategory(existing.id)) {
+                    loadInstalledApps()
+                    Toast.makeText(ctx, "已删除「${existing.name}」，其下应用已自动移至首个分类", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        builder.show()
+    }
+
+    // ---- Device Owner 零弹窗静默自动更新面板 ----
+
+    private fun showAutoUpdateDialog() {
+        val ctx = this
+        val updater = SilentApkUpdater(ctx)
+        val (verCode, verName) = updater.localVersionInfo()
+        val isDo = KioskController.isDeviceOwner(ctx)
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(52, 24, 52, 12)
+        }
+
+        root.addView(TextView(ctx).apply {
+            text = buildString {
+                append("当前版本：v$verName ($verCode)\n")
+                append(
+                    if (isDo) {
+                        "静默自更新状态：已就绪（已具备 Device Owner 权限，升级无需弹窗确认，完成后自动回到受控桌面）"
+                    } else {
+                        "静默自更新状态：未激活 Device Owner（更新时将弹出系统安装确认页）"
+                    }
+                )
+            }
+            textSize = 13f
+        })
+
+        root.addView(TextView(ctx).apply {
+            text = "更新清单地址（version.json 公网 URL）："
+            textSize = 13f
+            setPadding(0, 16, 0, 4)
+        })
+        val etUrl = EditText(ctx).apply {
+            hint = "https://gitlab.com/你的用户名/仓库/-/releases/permalink/latest/downloads/version.json"
+            setText(store.updateManifestUrl)
+            textSize = 13f
+        }
+        root.addView(etUrl)
+
+        val cbAuto = CheckBox(ctx).apply {
+            text = "每 12 小时在主桌面后台静默检测并自动升级"
+            isChecked = store.autoSilentUpdateEnabled
+            setPadding(0, 12, 0, 4)
+        }
+        root.addView(cbAuto)
+
+        AlertDialog.Builder(ctx)
+            .setTitle("应用内静默自动升级")
+            .setView(ScrollView(ctx).apply { addView(root) })
+            .setPositiveButton("保存并立即检查升级") { _, _ ->
+                val url = etUrl.text?.toString()?.trim().orEmpty()
+                store.updateManifestUrl = url
+                store.autoSilentUpdateEnabled = cbAuto.isChecked
+                runManualUpdateCheck(url)
+            }
+            .setNeutralButton("仅保存设置") { _, _ ->
+                store.updateManifestUrl = etUrl.text?.toString()?.trim().orEmpty()
+                store.autoSilentUpdateEnabled = cbAuto.isChecked
+                Toast.makeText(ctx, "自动更新配置已保存", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun runManualUpdateCheck(manifestUrl: String) {
+        Toast.makeText(this, "正在检查新版本...", Toast.LENGTH_SHORT).show()
+        Thread {
+            val updater = SilentApkUpdater(applicationContext)
+            when (val res = updater.checkUpdate(manifestUrl)) {
+                is SilentApkUpdater.CheckResult.UpToDate -> runOnUiThread {
+                    Toast.makeText(this, "当前已是最新版本 v${res.currentVersion} (${res.currentCode})", Toast.LENGTH_LONG).show()
+                }
+                is SilentApkUpdater.CheckResult.Error -> runOnUiThread {
+                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
+                }
+                is SilentApkUpdater.CheckResult.HasUpdate -> {
+                    val dlRes = updater.downloadAndCommitInstall(res.info) { statusMsg ->
+                        runOnUiThread {
+                            Toast.makeText(this, statusMsg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    if (dlRes.isFailure) {
+                        runOnUiThread {
+                            Toast.makeText(
+                                this,
+                                "下载或静默安装失败：${dlRes.exceptionOrNull()?.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+            }
+        }.start()
+    }
+
     private fun loadInstalledApps() {
         val pm = packageManager
         val launcherQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolves = pm.queryIntentActivities(launcherQuery, PackageManager.MATCH_ALL)
         val existingRules = store.getAllRules()
         val states = store.getAllStates()
+        val categoryMap = store.getCategoryMap()
+        val fallbackCat = store.getCategories().first()
         val todayKey = LocalDate.now().toString()
 
         val items = resolves
@@ -143,13 +367,20 @@ class ParentDashboardActivity : AppCompatActivity() {
             .mapNotNull { pkg ->
                 val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
                 val label = appInfo.loadLabel(pm).toString()
-                val rule = existingRules[pkg] ?: AppRule(packageName = pkg, appLabel = label, allowedInLauncher = false)
+                val rule = existingRules[pkg] ?: AppRule(
+                    packageName = pkg,
+                    appLabel = label,
+                    allowedInLauncher = false,
+                    categoryId = fallbackCat.id
+                )
+                val catName = categoryMap[rule.categoryId]?.name ?: fallbackCat.name
                 val usedTodayMin = states[pkg]?.takeIf { it.dateKey == todayKey }?.todayUsedSec?.div(60) ?: 0
                 InstalledAppItem(
                     packageName = pkg,
                     label = label,
                     icon = appInfo.loadIcon(pm),
                     rule = rule,
+                    categoryName = catName,
                     usedTodayMinutes = usedTodayMin
                 )
             }
@@ -161,6 +392,8 @@ class ParentDashboardActivity : AppCompatActivity() {
     private fun showRuleEditorDialog(item: InstalledAppItem) {
         var workingRule = item.rule.copy(appLabel = item.label)
         val ctx = this
+        val categories = store.getCategories()
+
         val rootLayout = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(52, 24, 52, 16)
@@ -173,21 +406,32 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         rootLayout.addView(cbAllow)
 
+        // 动态自定义分类单选组
+        rootLayout.addView(TextView(ctx).apply {
+            text = "所属桌面分类（可在顶部「管理分类」中自由增删）："
+            textSize = 13f
+            setPadding(0, 12, 0, 4)
+        })
         val rgCategory = RadioGroup(ctx).apply {
-            orientation = RadioGroup.HORIZONTAL
-            setPadding(0, 12, 0, 12)
+            orientation = RadioGroup.VERTICAL
+            setPadding(0, 0, 0, 8)
         }
-        val rbStudy = RadioButton(ctx).apply {
-            id = View.generateViewId()
-            text = "学习专注"
+        val radioIdToCategoryId = linkedMapOf<Int, String>()
+        var matchedRadioId = -1
+        categories.forEach { cat ->
+            val rb = RadioButton(ctx).apply {
+                id = View.generateViewId()
+                text = "${cat.name}（${cat.palette.displayName}）"
+            }
+            radioIdToCategoryId[rb.id] = cat.id
+            rgCategory.addView(rb)
+            if (cat.id == workingRule.categoryId) matchedRadioId = rb.id
         }
-        val rbReward = RadioButton(ctx).apply {
-            id = View.generateViewId()
-            text = "限时娱乐"
+        if (matchedRadioId != -1) {
+            rgCategory.check(matchedRadioId)
+        } else if (radioIdToCategoryId.isNotEmpty()) {
+            rgCategory.check(radioIdToCategoryId.keys.first())
         }
-        rgCategory.addView(rbStudy)
-        rgCategory.addView(rbReward)
-        rgCategory.check(if (workingRule.category == AppCategory.STUDY) rbStudy.id else rbReward.id)
         rootLayout.addView(rgCategory)
 
         fun buildLabeledNumberField(label: String, initialMinutes: Int): EditText {
@@ -228,9 +472,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             setPadding(0, 16, 0, 4)
         }
 
-        fun applyPresetToFields(preset: AppRule) {
+        fun applyTimingPreset(preset: AppRule) {
             cbAllow.isChecked = preset.allowedInLauncher
-            rgCategory.check(if (preset.category == AppCategory.STUDY) rbStudy.id else rbReward.id)
             etSingleMin.setText((preset.singleSessionLimitSec / 60).toString())
             etCooldownMin.setText((preset.cooldownSec / 60).toString())
             etMergeMin.setText((preset.mergeWindowSec / 60).toString())
@@ -240,19 +483,19 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
 
         presetRow.addView(Button(ctx).apply {
-            text = "预设：纯学习不限"
+            text = "预设：不限时"
             textSize = 12f
-            setOnClickListener { applyPresetToFields(AppRule.presetUnlimitedStudy(item.packageName, item.label)) }
+            setOnClickListener { applyTimingPreset(AppRule.presetUnlimitedStudy(item.packageName, item.label)) }
         })
         presetRow.addView(Button(ctx).apply {
             text = "预设：护眼40分/休10分"
             textSize = 12f
-            setOnClickListener { applyPresetToFields(AppRule.presetEyeCareStudy(item.packageName, item.label)) }
+            setOnClickListener { applyTimingPreset(AppRule.presetEyeCareStudy(item.packageName, item.label)) }
         })
         presetRow.addView(Button(ctx).apply {
             text = "预设：娱乐15分/休45分"
             textSize = 12f
-            setOnClickListener { applyPresetToFields(AppRule.presetStrictReward(item.packageName, item.label)) }
+            setOnClickListener { applyTimingPreset(AppRule.presetStrictReward(item.packageName, item.label)) }
         })
         rootLayout.addView(presetRow)
 
@@ -268,12 +511,14 @@ class ParentDashboardActivity : AppCompatActivity() {
                 val wdSec = (etWeekdayMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60
                 val weSec = (etWeekendMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60
                 val parsedWindows = com.tjz.padguard.policy.TimeWindow.parseList(etWindows.text.toString())
+                val chosenCategoryId = radioIdToCategoryId[rgCategory.checkedRadioButtonId]
+                    ?: categories.first().id
 
                 workingRule = AppRule(
                     packageName = item.packageName,
                     appLabel = item.label,
                     allowedInLauncher = cbAllow.isChecked,
-                    category = if (rgCategory.checkedRadioButtonId == rbStudy.id) AppCategory.STUDY else AppCategory.REWARD,
+                    categoryId = chosenCategoryId,
                     singleSessionLimitSec = singleSec,
                     cooldownSec = cdSec,
                     mergeWindowSec = mergeSec,
@@ -377,6 +622,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         val label: String,
         val icon: Drawable,
         val rule: AppRule,
+        val categoryName: String,
         val usedTodayMinutes: Int
     )
 
@@ -411,7 +657,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 "未开放（受控桌面隐藏）"
             } else {
                 buildString {
-                    append("【").append(r.category.label).append("】 ")
+                    append("【").append(item.categoryName).append("】 ")
                     append("单次: ").append(TimeFormatters.formatMinutesSummary(r.singleSessionLimitSec))
                     if (r.singleSessionLimitSec > 0) {
                         append(" / 冷却: ").append(TimeFormatters.formatMinutesSummary(r.cooldownSec))

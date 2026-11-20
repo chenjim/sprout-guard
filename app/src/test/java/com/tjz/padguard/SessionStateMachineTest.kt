@@ -2,9 +2,9 @@ package com.tjz.padguard
 
 import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.engine.SessionStateMachine
-import com.tjz.padguard.policy.AppCategory
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.AppRuntimeState
+import com.tjz.padguard.policy.CategoryConfig
 import com.tjz.padguard.security.TotpExtensionVerifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,7 +20,7 @@ class SessionStateMachineTest {
         packageName = "tv.danmaku.bili",
         appLabel = "哔哩哔哩",
         allowedInLauncher = true,
-        category = AppCategory.REWARD,
+        categoryId = CategoryConfig.ID_REWARD,
         singleSessionLimitSec = 900,
         cooldownSec = 2700,
         mergeWindowSec = 300,
