@@ -19,13 +19,12 @@ stages:
 .android:
   tags: [home]
   interruptible: true
-  variables:
-    JAVA_HOME: /srv/sites/android-toolchain/jdk17
-    ANDROID_HOME: /srv/sites/android-toolchain/sdk
-    GRADLE_USER_HOME: "$HOME/.gradle"
   before_script:
+    - export JAVA_HOME=/srv/sites/android-toolchain/jdk17
+    - export ANDROID_HOME=/srv/sites/android-toolchain/sdk
+    - export GRADLE_USER_HOME="$HOME/.gradle"
     - export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
-    - GRADLE=/srv/sites/android-toolchain/gradle/bin/gradle
+    - export GRADLE=/srv/sites/android-toolchain/gradle/bin/gradle
 
 unit-test:
   extends: .android
