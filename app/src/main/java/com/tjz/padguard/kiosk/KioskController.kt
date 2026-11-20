@@ -166,7 +166,12 @@ object KioskController {
                 allowedPackagesForLockTask.add(pkg)
                 toUnsuspend.add(pkg)
             } else if (rule.allowedInLauncher && !eval.isAllowedNow) {
-                toSuspend.add(pkg)
+                if (rule.allowBackgroundAudio) {
+                    // 音乐听书软拦截：超时仅拦截前台界面，不冻结进程以保持后台播歌不断线
+                    toUnsuspend.add(pkg)
+                } else {
+                    toSuspend.add(pkg)
+                }
             } else {
                 toUnsuspend.add(pkg)
             }

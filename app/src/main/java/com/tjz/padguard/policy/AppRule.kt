@@ -339,12 +339,20 @@ data class CategoryConfig(
 
     companion object {
         const val ID_STUDY = "STUDY"
+        const val ID_AUDIO = "AUDIO"
         const val ID_REWARD = "REWARD"
         const val ID_GAMES = "GAMES"
 
         fun defaultRuleFor(catId: String, scenarioKey: String): ScheduleRule {
             return when (catId) {
                 ID_STUDY -> ScheduleRule.unlimited()
+                ID_AUDIO -> when (scenarioKey) {
+                    SpecialScenario.KEY_WEEKDAY -> ScheduleRule(10 * 60, 20 * 60, 300, 30 * 60)
+                    SpecialScenario.KEY_WEEKEND -> ScheduleRule(10 * 60, 20 * 60, 300, 60 * 60)
+                    SpecialScenario.ID_HOLIDAY -> ScheduleRule(10 * 60, 20 * 60, 300, 90 * 60)
+                    SpecialScenario.ID_TRAVEL -> ScheduleRule(10 * 60, 20 * 60, 300, 0)
+                    else -> ScheduleRule(10 * 60, 20 * 60, 300, 60 * 60)
+                }
                 ID_GAMES -> when (scenarioKey) {
                     SpecialScenario.KEY_WEEKDAY -> ScheduleRule(20 * 60, 30 * 60, 300, 20 * 60)
                     SpecialScenario.KEY_WEEKEND -> ScheduleRule(20 * 60, 30 * 60, 300, 60 * 60)
@@ -369,6 +377,15 @@ data class CategoryConfig(
             SpecialScenario.ID_TRAVEL to defaultRuleFor(catId, SpecialScenario.ID_TRAVEL)
         )
 
+        fun defaultAudioCategory(sortOrder: Int = 1): CategoryConfig = CategoryConfig(
+            id = ID_AUDIO,
+            name = "音乐听书",
+            colorKey = CategoryPalette.TEAL.key,
+            sortOrder = sortOrder,
+            sharedTimingEnabled = false,
+            scenarioRules = defaultScenarioRulesFor(ID_AUDIO)
+        )
+
         fun defaults(): List<CategoryConfig> = listOf(
             CategoryConfig(
                 id = ID_STUDY,
@@ -378,11 +395,12 @@ data class CategoryConfig(
                 sharedTimingEnabled = false,
                 scenarioRules = defaultScenarioRulesFor(ID_STUDY)
             ),
+            defaultAudioCategory(sortOrder = 1),
             CategoryConfig(
                 id = ID_REWARD,
                 name = "限时娱乐",
                 colorKey = CategoryPalette.AMBER.key,
-                sortOrder = 1,
+                sortOrder = 2,
                 sharedTimingEnabled = true,
                 scenarioRules = defaultScenarioRulesFor(ID_REWARD)
             ),
@@ -390,7 +408,7 @@ data class CategoryConfig(
                 id = ID_GAMES,
                 name = "休闲游戏",
                 colorKey = CategoryPalette.PURPLE.key,
-                sortOrder = 2,
+                sortOrder = 3,
                 sharedTimingEnabled = true,
                 scenarioRules = defaultScenarioRulesFor(ID_GAMES)
             )
@@ -444,6 +462,7 @@ data class AppRule(
     val appLabel: String,
     val allowedInLauncher: Boolean = false,
     val hiddenFromLauncher: Boolean = false,
+    val allowBackgroundAudio: Boolean = false,
     val categoryId: String = CategoryConfig.ID_REWARD,
     val policyMode: AppPolicyInheritance = AppPolicyInheritance.FOLLOW_CATEGORY,
     val singleSessionLimitSec: Int = 15 * 60,
@@ -490,9 +509,10 @@ data class AppRule(
             )
         }
 
-        // 若家长通过远程 6 位口令临时修改了今日“娱乐类”总时长（非学习分类），直接应用到当日总限
+        // 若家长通过远程 6 位口令临时修改了今日“娱乐类”总时长（非学习与音乐听书分类），直接应用到当日总限
         if (todayRewardQuotaOverrideSec != null &&
             categoryId != CategoryConfig.ID_STUDY &&
+            categoryId != CategoryConfig.ID_AUDIO &&
             policyMode != AppPolicyInheritance.CUSTOM_STANDALONE
         ) {
             return base.copy(dailyQuotaSec = todayRewardQuotaOverrideSec.coerceAtLeast(0))
@@ -505,6 +525,7 @@ data class AppRule(
         put("appLabel", appLabel)
         put("allowedInLauncher", allowedInLauncher)
         put("hiddenFromLauncher", hiddenFromLauncher)
+        put("allowBackgroundAudio", allowBackgroundAudio)
         put("categoryId", categoryId)
         put("category", categoryId)
         put("policyMode", policyMode.name)
@@ -542,6 +563,7 @@ data class AppRule(
                 appLabel = obj.optString("appLabel", obj.getString("packageName")),
                 allowedInLauncher = obj.optBoolean("allowedInLauncher", false),
                 hiddenFromLauncher = obj.optBoolean("hiddenFromLauncher", false),
+                allowBackgroundAudio = obj.optBoolean("allowBackgroundAudio", false),
                 categoryId = resolvedCatId,
                 policyMode = mode,
                 singleSessionLimitSec = obj.optInt("singleSessionLimitSec", 15 * 60).coerceAtLeast(0),
