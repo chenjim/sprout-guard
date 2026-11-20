@@ -107,7 +107,8 @@ build-and-publish:
       fi
 
       PROJ=88703576
-      UPLOAD_JSON="$(curl -fsS --http1.1 --retry 4 --retry-delay 3 --retry-all-errors --max-time 240 \
+      ls -lh "$APK_NAME"
+      UPLOAD_JSON="$(curl -fsS -H "Expect:" --connect-timeout 20 --retry 3 --retry-delay 3 --retry-all-errors --max-time 120 \
         -H "PRIVATE-TOKEN: $APKDIST_TOKEN" \
         -F "file=@${APK_NAME};type=application/vnd.android.package-archive" \
         "https://gitlab.com/api/v4/projects/${PROJ}/uploads")"

@@ -42,7 +42,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             if (resolvedKeystoreFile != null) {
                 signingConfig = signingConfigs.getByName("padguardFixed")
             }
