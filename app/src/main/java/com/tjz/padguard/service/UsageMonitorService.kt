@@ -385,13 +385,13 @@ class UsageMonitorService : Service() {
             AuditLogStore.get(this).recordAppBlocked(pkg, appLabel, categoryId, categoryName, reasonText, nowEpoch)
         }
 
-        val blockIntent = Intent(this, BlockOverlayActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra(BlockOverlayActivity.EXTRA_PACKAGE_NAME, pkg)
-            putExtra(BlockOverlayActivity.EXTRA_APP_LABEL, appLabel)
-            putExtra(BlockOverlayActivity.EXTRA_REASON_TEXT, reasonText)
+        val maskIntent = Intent(this, KidsLauncherActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(KidsLauncherActivity.EXTRA_MASK_PACKAGE, pkg)
+            putExtra(KidsLauncherActivity.EXTRA_MASK_LABEL, appLabel)
+            putExtra(KidsLauncherActivity.EXTRA_MASK_REASON, reasonText)
         }
-        startActivity(blockIntent)
+        startActivity(maskIntent)
     }
 
     private fun updateAuditSessionTracking(
