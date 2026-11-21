@@ -245,12 +245,11 @@ object WeChatOfficialPushClient {
             val errMsg = extractJsonString(body, "errmsg").orEmpty()
             return Result.failure(IllegalStateException("读取消息模板失败($errCode)：$errMsg"))
         }
-        val arrMatch = Regex("\"template_list\"\\s*:\\s*\\[(.*)]", RegexOption.DOT_MATCHES_ALL).find(body)
+        val arrayInner = extractJsonArrayInner(body, "template_list")
             ?: return Result.success(emptyList())
-        val rawObjects = Regex("\\{[^{}]*\"template_id\"[^{}]*\\}").findAll(arrMatch.groupValues[1])
+        val rawObjects = splitTopLevelJsonObjects(arrayInner)
         val list = mutableListOf<TemplateDescriptor>()
-        for (objMatch in rawObjects) {
-            val rawObj = objMatch.value
+        for (rawObj in rawObjects) {
             val tid = extractJsonString(rawObj, "template_id").orEmpty()
             if (tid.isBlank()) continue
             val title = extractJsonString(rawObj, "title").orEmpty()
@@ -264,6 +263,76 @@ object WeChatOfficialPushClient {
             )
         }
         return Result.success(list)
+    }
+
+    private fun extractJsonArrayInner(json: String, key: String): String? {
+        val keyMatch = Regex("\"${Regex.escape(key)}\"\\s*:\\s*\\[").find(json) ?: return null
+        val startIdx = keyMatch.range.last + 1
+        var inString = false
+        var escaped = false
+        var depth = 1
+        for (i in startIdx until json.length) {
+            val c = json[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                '[' -> depth += 1
+                ']' -> {
+                    depth -= 1
+                    if (depth == 0) {
+                        return json.substring(startIdx, i)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun splitTopLevelJsonObjects(arrayInner: String): List<String> {
+        val objects = mutableListOf<String>()
+        var inString = false
+        var escaped = false
+        var depth = 0
+        var startIdx = -1
+        for (i in arrayInner.indices) {
+            val c = arrayInner[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                '{' -> {
+                    if (depth == 0) startIdx = i
+                    depth += 1
+                }
+                '}' -> {
+                    if (depth > 0) {
+                        depth -= 1
+                        if (depth == 0 && startIdx >= 0) {
+                            objects.add(arrayInner.substring(startIdx, i + 1))
+                            startIdx = -1
+                        }
+                    }
+                }
+            }
+        }
+        return objects
     }
 
     fun fetchStableAccessToken(appId: String, appSecret: String, forceRefresh: Boolean = false): Result<String> {
@@ -694,6 +763,17 @@ object WeChatOfficialPushClient {
                     'n' -> append('\n')
                     'r' -> append('\r')
                     't' -> append('\t')
+                    'u' -> {
+                        val decoded = if (i + 5 < raw.length) {
+                            raw.substring(i + 2, i + 6).toIntOrNull(16)
+                        } else null
+                        if (decoded != null) {
+                            append(decoded.toChar())
+                            i += 4
+                        } else {
+                            append('u')
+                        }
+                    }
                     else -> append(next)
                 }
                 i += 2
