@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
 import com.tjz.padguard.R
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
+import com.tjz.padguard.security.ParentSessionGuard
 import com.tjz.padguard.service.GuardAccessibilityService
 
 /**
@@ -33,6 +34,7 @@ class GuardModeGuideActivity : AppCompatActivity() {
     private enum class GuideScreen { OVERVIEW, LIGHTWEIGHT, ENTERPRISE }
 
     private var currentScreen: GuideScreen = GuideScreen.OVERVIEW
+    private lateinit var sessionGuard: ParentSessionGuard
     private lateinit var tvTopBack: TextView
     private lateinit var tvTopTitle: TextView
     private lateinit var llBody: LinearLayout
@@ -118,13 +120,30 @@ class GuardModeGuideActivity : AppCompatActivity() {
 
         setContentView(root)
         OemCompatibility.applyPageWindowPolicy(this, root, applyBottomInset = true)
+        sessionGuard = ParentSessionGuard(this).also { it.onCreate() }
         render()
     }
 
     override fun onResume() {
         super.onResume()
+        if (sessionGuard.onResume()) return
         KioskController.isParentSessionActive = true
         render()
+    }
+
+    override fun onPause() {
+        sessionGuard.onPause()
+        super.onPause()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (::sessionGuard.isInitialized) sessionGuard.onUserInteraction()
+    }
+
+    override fun onDestroy() {
+        if (::sessionGuard.isInitialized) sessionGuard.onDestroy()
+        super.onDestroy()
     }
 
     private fun navigateBack() {
