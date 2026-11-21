@@ -312,6 +312,7 @@ data class CategoryConfig(
     val colorKey: String = CategoryPalette.BLUE.key,
     val sortOrder: Int = 0,
     val sharedTimingEnabled: Boolean = false,
+    val hiddenFromLauncher: Boolean = false,
     val scenarioRules: Map<String, ScheduleRule> = emptyMap()
 ) {
     val palette: CategoryPalette
@@ -332,6 +333,7 @@ data class CategoryConfig(
         put("colorKey", colorKey)
         put("sortOrder", sortOrder)
         put("sharedTimingEnabled", sharedTimingEnabled)
+        put("hiddenFromLauncher", hiddenFromLauncher)
         val rulesObj = JSONObject()
         scenarioRules.forEach { (k, r) -> rulesObj.put(k, r.toJson()) }
         put("scenarioRules", rulesObj)
@@ -437,6 +439,7 @@ data class CategoryConfig(
                 } else {
                     defaultShared
                 },
+                hiddenFromLauncher = obj.optBoolean("hiddenFromLauncher", false),
                 scenarioRules = finalRules
             )
         }

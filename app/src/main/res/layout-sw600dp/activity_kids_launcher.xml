@@ -21,8 +21,9 @@
             android:paddingBottom="12dp">
 
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_weight="1"
                 android:orientation="vertical">
 
                 <LinearLayout
@@ -111,30 +112,6 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="24dp"
-                android:layout_marginEnd="20dp"
-                android:layout_weight="1"
-                android:gravity="center">
-
-                <HorizontalScrollView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_segment_track"
-                    android:padding="4dp"
-                    android:scrollbars="none">
-
-                    <LinearLayout
-                        android:id="@+id/llCategoryFilterContainer"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal" />
-                </HorizontalScrollView>
-            </LinearLayout>
-
             <!-- 右侧极致纯净：仅保留 1 枚小巧 Apple 控制中心图标 -->
             <FrameLayout
                 android:id="@+id/btnQuickHub"
@@ -153,6 +130,35 @@
                     android:src="@drawable/ic_quick_sliders" />
             </FrameLayout>
         </LinearLayout>
+
+        <!-- 独立视觉居中分类栏：少时严格居中，多时优雅横向滚动并带边缘渐隐 -->
+        <FrameLayout
+            android:id="@+id/flCategoryBarWrapper"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="32dp"
+            android:layout_marginEnd="32dp"
+            android:layout_marginBottom="10dp">
+
+            <HorizontalScrollView
+                android:id="@+id/hsvCategoryFilter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:background="@drawable/bg_segment_track"
+                android:fadingEdgeLength="24dp"
+                android:padding="4dp"
+                android:requiresFadingEdge="horizontal"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/llCategoryFilterContainer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+        </FrameLayout>
 
         <LinearLayout
             android:id="@+id/llStatusBanner"

@@ -132,23 +132,33 @@
             </FrameLayout>
         </LinearLayout>
 
-        <HorizontalScrollView
+        <FrameLayout
+            android:id="@+id/flCategoryBarWrapper"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginStart="16dp"
             android:layout_marginEnd="16dp"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_segment_track"
-            android:padding="4dp"
-            android:scrollbars="none">
+            android:layout_marginBottom="8dp">
 
-            <LinearLayout
-                android:id="@+id/llCategoryFilterContainer"
+            <HorizontalScrollView
+                android:id="@+id/hsvCategoryFilter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
+                android:layout_gravity="center_horizontal"
+                android:background="@drawable/bg_segment_track"
+                android:fadingEdgeLength="20dp"
+                android:padding="4dp"
+                android:requiresFadingEdge="horizontal"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/llCategoryFilterContainer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+        </FrameLayout>
 
         <LinearLayout
             android:id="@+id/llStatusBanner"

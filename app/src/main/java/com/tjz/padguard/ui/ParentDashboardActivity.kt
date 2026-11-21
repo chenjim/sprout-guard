@@ -608,10 +608,11 @@ class ParentDashboardActivity : AppCompatActivity() {
         val activeScenario = store.resolveEffectiveScenarioId(today)
         val scheduleKey = SpecialScenario.resolveScheduleKey(activeScenario, today)
 
-        addSectionHeader("自定义应用分类（点击可改名、设配色及配置各情景时长）")
+        addSectionHeader("自定义应用分类（点名称编辑配置 · 右侧 ↑/↓ 调整首页排序）")
         val catCard = createGroupedCard()
         val categories = store.getCategories()
         categories.forEachIndexed { idx, cat ->
+            if (idx > 0) addCardDivider(catCard)
             val r = cat.ruleForScenario(scheduleKey)
             val ruleDesc = if (r.isCompletelyUnlimited) {
                 "不限时 · 零遮拦"
@@ -622,15 +623,85 @@ class ParentDashboardActivity : AppCompatActivity() {
                 "单次$single$cd$daily"
             }
             val shareDesc = if (cat.sharedTimingEnabled) "共享计时" else "单应用独立"
-            addCardActionRow(
-                catCard,
-                title = cat.name,
-                subtitle = "$shareDesc · 当前情景：$ruleDesc",
-                trailingText = cat.palette.displayName,
-                addTopDivider = idx > 0
-            ) {
-                showCategoryEditDialog(cat)
+            val visibilityPrefix = if (cat.hiddenFromLauncher) "桌面隐藏 · " else ""
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(18), dp(13), dp(14), dp(13))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { showCategoryEditDialog(cat) }
             }
+
+            // 分类色点
+            row.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(10) }
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor(cat.palette.textHex))
+                }
+            })
+
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            textCol.addView(TextView(this).apply {
+                text = cat.name
+                textSize = 15.5f
+                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary))
+            })
+            textCol.addView(TextView(this).apply {
+                text = "$visibilityPrefix$shareDesc · 当前情景：$ruleDesc"
+                textSize = 12.5f
+                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
+                setPadding(0, dp(2), dp(8), 0)
+            })
+            row.addView(textCol)
+
+            fun buildSortBtn(symbol: String, enabled: Boolean, onTap: () -> Unit): TextView {
+                return TextView(this).apply {
+                    text = symbol
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setTextColor(
+                        ContextCompat.getColor(
+                            this@ParentDashboardActivity,
+                            if (enabled) R.color.ink_primary else R.color.ink_muted
+                        )
+                    )
+                    alpha = if (enabled) 1.0f else 0.35f
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(8).toFloat()
+                        setColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.bg_canvas))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(30)).apply {
+                        marginEnd = dp(6)
+                    }
+                    isEnabled = enabled
+                    if (enabled) {
+                        setOnClickListener { onTap() }
+                    }
+                }
+            }
+
+            row.addView(buildSortBtn("↑", idx > 0) {
+                if (store.moveCategoryOrder(cat.id, -1)) {
+                    renderCurrentSection()
+                }
+            })
+            row.addView(buildSortBtn("↓", idx < categories.lastIndex) {
+                if (store.moveCategoryOrder(cat.id, +1)) {
+                    renderCurrentSection()
+                }
+            })
+            row.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_chevron_right)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+            })
+            catCard.addView(row)
         }
 
         addSectionHeader("常用单次 / 休息时间档位预设")
@@ -1335,9 +1406,16 @@ class ParentDashboardActivity : AppCompatActivity() {
         val cbShared = CheckBox(ctx).apply {
             text = "分类内应用共享计时与联动休息（防换软件继续刷）"
             isChecked = existing?.sharedTimingEnabled ?: true
-            setPadding(0, 12, 0, 8)
+            setPadding(0, 12, 0, 4)
         }
         root.addView(cbShared)
+
+        val cbHiddenCategory = CheckBox(ctx).apply {
+            text = "不在儿童桌面显示此分类（分类下应用仍允许后台/分享调用，如打印服务、工具）"
+            isChecked = existing?.hiddenFromLauncher ?: false
+            setPadding(0, 4, 0, 8)
+        }
+        root.addView(cbHiddenCategory)
 
         if (existing != null) {
             root.addView(Button(ctx).apply {
@@ -1385,12 +1463,14 @@ class ParentDashboardActivity : AppCompatActivity() {
                 val target = latest?.copy(
                     name = name,
                     colorKey = chosenPalette.key,
-                    sharedTimingEnabled = cbShared.isChecked
+                    sharedTimingEnabled = cbShared.isChecked,
+                    hiddenFromLauncher = cbHiddenCategory.isChecked
                 ) ?: CategoryConfig(
                     id = newId,
                     name = name,
                     colorKey = chosenPalette.key,
                     sharedTimingEnabled = cbShared.isChecked,
+                    hiddenFromLauncher = cbHiddenCategory.isChecked,
                     scenarioRules = CategoryConfig.defaultScenarioRulesFor(newId)
                 )
                 store.upsertCategory(target)

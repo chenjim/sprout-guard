@@ -457,6 +457,20 @@ class PolicyStore private constructor(appContext: Context) {
         persistCategoriesLocked(current)
     }
 
+    /** 调整分类排序（direction = -1 上移，+1 下移），自动规范化 sortOrder */
+    fun moveCategoryOrder(categoryId: String, direction: Int): Boolean = synchronized(lock) {
+        val current = getCategories().toMutableList()
+        val idx = current.indexOfFirst { it.id == categoryId }
+        if (idx < 0) return false
+        val targetIdx = idx + direction
+        if (targetIdx !in current.indices) return false
+        val item = current.removeAt(idx)
+        current.add(targetIdx, item)
+        val normalized = current.mapIndexed { order, cat -> cat.copy(sortOrder = order) }
+        persistCategoriesLocked(normalized)
+        true
+    }
+
     fun deleteCategory(categoryId: String): Boolean = synchronized(lock) {
         val current = getCategories().toMutableList()
         if (current.size <= 1) return false
