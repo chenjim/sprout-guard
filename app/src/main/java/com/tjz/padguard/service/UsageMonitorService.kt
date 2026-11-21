@@ -32,7 +32,8 @@ import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.remote.LanRemoteServer
 import com.tjz.padguard.remote.MqttRemoteClient
-import com.tjz.padguard.remote.WxPusherClient
+import com.tjz.padguard.remote.WeChatIlinkBotClient
+import com.tjz.padguard.remote.WeChatOfficialPushClient
 import com.tjz.padguard.security.CrashGuardHandler
 import com.tjz.padguard.ui.BlockOverlayActivity
 import com.tjz.padguard.ui.KidsLauncherActivity
@@ -47,6 +48,7 @@ class UsageMonitorService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lanRemoteServer: LanRemoteServer? = null
     private var mqttRemoteClient: MqttRemoteClient? = null
+    private var ilinkBotClient: WeChatIlinkBotClient? = null
     private var activeForegroundPkg: String? = null
     private var lastQueryEndMs: Long = 0L
     private var lastPolicySyncEpochSec: Long = 0L
@@ -141,6 +143,8 @@ class UsageMonitorService : Service() {
         lanRemoteServer = null
         mqttRemoteClient?.stop()
         mqttRemoteClient = null
+        ilinkBotClient?.stop()
+        ilinkBotClient = null
         flushTrackedSession(System.currentTimeMillis() / 1000L)
         stopTickLoop()
         runCatching { unregisterReceiver(screenReceiver) }
@@ -349,8 +353,8 @@ class UsageMonitorService : Service() {
     ) {
         if ((nowEpochSec - lastDailyReportCheckEpochSec) < 30L) return
         lastDailyReportCheckEpochSec = nowEpochSec
-        val wxCfg = store.getWxPusherConfig()
-        if (!wxCfg.isActive() || !wxCfg.notifyDailyReport) return
+        val wxCfg = store.getWeChatPushConfig()
+        if (!wxCfg.isAnyPushChannelActive() || !wxCfg.notifyDailyReport) return
         val todayKey = today.toString()
         if (wxCfg.lastDailyReportDate == todayKey) return
         val nowMin = nowTime.hour * 60 + nowTime.minute
@@ -358,8 +362,8 @@ class UsageMonitorService : Service() {
         if (nowMin < targetMin) return
 
         // 先落盘标记当日已触发，避免 30 秒后重复推送
-        store.saveWxPusherConfig(wxCfg.copy(lastDailyReportDate = todayKey))
-        WxPusherClient.sendDailyReportAsync(applicationContext, todayKey, manual = false)
+        store.saveWeChatPushConfig(wxCfg.copy(lastDailyReportDate = todayKey))
+        WeChatOfficialPushClient.sendDailyReportAsync(applicationContext, todayKey, manual = false)
     }
 
     private fun maybeRunBackgroundSilentUpdate(store: PolicyStore, nowEpochSec: Long) {
@@ -600,6 +604,20 @@ class UsageMonitorService : Service() {
         } else {
             mqttRemoteClient?.stop()
             mqttRemoteClient = null
+        }
+
+        val ilinkCfg = store.getWeChatPushConfig().ilinkBot
+        if (ilinkCfg.isActive()) {
+            val desiredSig = "${ilinkCfg.botToken}:${ilinkCfg.boundUserId}:${ilinkCfg.effectiveBaseUrl()}"
+            val bot = ilinkBotClient ?: WeChatIlinkBotClient(applicationContext).also { ilinkBotClient = it }
+            if (!bot.isRunning()) {
+                bot.start()
+            } else if (bot.activeConfigSignature.isNotBlank() && bot.activeConfigSignature != desiredSig) {
+                bot.restart()
+            }
+        } else {
+            ilinkBotClient?.stop()
+            ilinkBotClient = null
         }
     }
 
