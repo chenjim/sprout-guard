@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -23,7 +25,7 @@ val wxPusherObfuscatedPair: Pair<String, String> = if (wxPusherRawToken.isEmpty(
     "new int[]{}" to "new int[]{}"
 } else {
     val rawBytes = wxPusherRawToken.toByteArray(Charsets.UTF_8)
-    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    val digest = MessageDigest.getInstance("SHA-256")
         .digest(("SproutGuard-WxMask-v1:$wxPusherRawToken").toByteArray(Charsets.UTF_8))
     val maskBytes = digest.copyOfRange(0, 16)
     val obfInts = IntArray(rawBytes.size) { i ->
@@ -32,7 +34,7 @@ val wxPusherObfuscatedPair: Pair<String, String> = if (wxPusherRawToken.isEmpty(
         val salt = ((i * 31) + 73) and 0xFF
         b xor m xor salt
     }
-    val maskLiteral = "new int[]{${maskBytes.joinToString(",") { (it.toInt() and 0xFF).toString() }}}"
+    val maskLiteral = "new int[]{${maskBytes.joinToString(",") { b -> (b.toInt() and 0xFF).toString() }}}"
     val dataLiteral = "new int[]{${obfInts.joinToString(",") { it.toString() }}}"
     maskLiteral to dataLiteral
 }
