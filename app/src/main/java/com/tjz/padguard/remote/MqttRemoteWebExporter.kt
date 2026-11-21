@@ -14,17 +14,18 @@ object MqttRemoteWebExporter {
 
     const val GITLAB_PAGES_BASE_URL = MqttRemoteConfig.DEFAULT_CONSOLE_BASE_URL
 
-    fun buildOnlineConsoleUrl(
+    fun buildOnlineConfigJson(
         cfg: MqttRemoteConfig,
         pinSalt: String,
         pinMode: String = "PIN6",
         deviceLabel: String = "${Build.BRAND} ${Build.MODEL}".trim(),
         appVersion: String = "",
-        versionCode: Int = 0
+        versionCode: Int = 0,
+        lanUrl: String = ""
     ): String {
         val safeDevice = deviceLabel.ifBlank { "青芽守护设备" }
         val hardened = cfg.hasHardenedPassphrase()
-        val json = buildString {
+        return buildString {
             append('{')
             append("\"wss\":\""); append(escapeJson(cfg.wssUrl)); append("\",")
             append("\"user\":\""); append(escapeJson(cfg.username)); append("\",")
@@ -39,10 +40,23 @@ object MqttRemoteWebExporter {
             append("\"kdfIter\":"); append(cfg.kdfIterations); append(',')
             append("\"device\":\""); append(escapeJson(safeDevice)); append("\",")
             append("\"preset\":\""); append(escapeJson(cfg.presetName)); append("\",")
+            append("\"lanUrl\":\""); append(escapeJson(lanUrl)); append("\",")
             append("\"appVer\":\""); append(escapeJson(appVersion)); append("\",")
             append("\"verCode\":"); append(versionCode)
             append('}')
         }
+    }
+
+    fun buildOnlineConsoleUrl(
+        cfg: MqttRemoteConfig,
+        pinSalt: String,
+        pinMode: String = "PIN6",
+        deviceLabel: String = "${Build.BRAND} ${Build.MODEL}".trim(),
+        appVersion: String = "",
+        versionCode: Int = 0,
+        lanUrl: String = ""
+    ): String {
+        val json = buildOnlineConfigJson(cfg, pinSalt, pinMode, deviceLabel, appVersion, versionCode, lanUrl)
         val encoded = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(json.toByteArray(StandardCharsets.UTF_8))
         return "${cfg.effectiveConsoleBaseUrl()}#cfg=$encoded"
