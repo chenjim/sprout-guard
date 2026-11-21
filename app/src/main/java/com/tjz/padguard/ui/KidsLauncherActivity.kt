@@ -64,6 +64,7 @@ import com.tjz.padguard.policy.SpecialScenario
 import com.tjz.padguard.policy.TotpVerifyOutcome
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
+import com.tjz.padguard.security.TripleBackExitDetector
 import com.tjz.padguard.security.VolumeComboEscapeDetector
 import com.tjz.padguard.service.GuardAccessibilityService
 import com.tjz.padguard.service.MediaControlNotificationListener
@@ -114,6 +115,7 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var btnMaskDismiss: TextView
 
     private val uiHandler = Handler(Looper.getMainLooper())
+    private val tripleBackExitDetector = TripleBackExitDetector(windowMs = 2500L)
     private val volumeEscapeDetector = VolumeComboEscapeDetector(VolumeComboEscapeDetector.DEFAULT_HOLD_MS)
     private val localEscapeTimer = Runnable {
         if (volumeEscapeDetector.checkTimerElapsed(SystemClock.elapsedRealtime())) {
@@ -180,6 +182,23 @@ class KidsLauncherActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (flBlockMaskOverlay.visibility == View.VISIBLE) {
                     hideBlockMask()
+                    tripleBackExitDetector.reset()
+                    return
+                }
+                when (tripleBackExitDetector.onBackPressed(SystemClock.elapsedRealtime())) {
+                    TripleBackExitDetector.Outcome.SHOW_HINT -> {
+                        Toast.makeText(
+                            this@KidsLauncherActivity,
+                            "再返回一次，验证家长身份退出青芽",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    TripleBackExitDetector.Outcome.TRIGGER_EXIT -> {
+                        verifyPinThen("退出青芽并返回系统桌面") {
+                            KioskController.switchToDesktopUnlockOnce(this@KidsLauncherActivity)
+                        }
+                    }
+                    TripleBackExitDetector.Outcome.NONE -> Unit
                 }
             }
         })
@@ -559,6 +578,14 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (KioskController.isRecentlyExitedToDesktop() &&
+            (store.guardMode == GuardMode.TEMP_DESKTOP_UNLOCKED ||
+                store.guardMode == GuardMode.TEMP_DESKTOP_KEEP_GUARD ||
+                store.guardMode == GuardMode.PERMANENT_UNLOCKED)
+        ) {
+            moveTaskToBack(true)
+            return
+        }
         hideNativeStatusBar()
         KioskController.isParentSessionActive = false
         if (KioskController.shouldAutoRelockOnLauncherResume(this)) {

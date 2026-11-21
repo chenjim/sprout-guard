@@ -295,7 +295,11 @@ object KioskController {
         if (mode != GuardMode.TEMP_DESKTOP_KEEP_GUARD && mode != GuardMode.TEMP_DESKTOP_UNLOCKED) {
             return false
         }
-        return (SystemClock.elapsedRealtime() - lastExitToDesktopMs) > 800L
+        return (SystemClock.elapsedRealtime() - lastExitToDesktopMs) > 3000L
+    }
+
+    fun isRecentlyExitedToDesktop(): Boolean {
+        return lastExitToDesktopMs > 0L && (SystemClock.elapsedRealtime() - lastExitToDesktopMs) <= 3000L
     }
 
     /**
@@ -367,28 +371,86 @@ object KioskController {
     }
 
     private fun releaseLockAndOpenSystemHome(activity: Activity) {
+        val isDo = isDeviceOwner(activity)
         syncEnforcementPolicies(activity)
+        if (isDo) {
+            val dpm = activity.getSystemService(DevicePolicyManager::class.java)
+            val admin = GuardDeviceAdminReceiver.getComponentName(activity)
+            runCatching {
+                dpm?.clearPackagePersistentPreferredActivities(admin, activity.packageName)
+            }
+        }
         runCatching {
             if (isInLockTaskMode(activity)) {
                 activity.stopLockTask()
             }
         }
         restoreFullScreenGestureIfNeeded(activity)
+
         val systemHome = resolveSystemHomeComponent(activity)
-        val targetHome = if (systemHome != null) {
-            Intent(Intent.ACTION_MAIN).apply {
+        val nonDoStillDefaultHome = !isDo && isDefaultHomeApp(activity)
+
+        val launched = launchSystemHomeWithFallbacks(activity, systemHome)
+        if (!launched || nonDoStillDefaultHome) {
+            if (nonDoStillDefaultHome) {
+                android.widget.Toast.makeText(
+                    activity,
+                    "青芽当前被设为默认桌面，若仍弹回请在系统「默认主屏幕应用」中切回系统桌面",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+            if (!launched) {
+                runCatching { activity.startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
+            }
+        }
+
+        // 彻底把青芽任务栈压入后台并结束自身，防止小米 MIX 2S / MIUI 12 退出后立刻弹回本 App
+        mainHandler.postDelayed({
+            runCatching { activity.moveTaskToBack(true) }
+            runCatching { activity.finishAffinity() }
+        }, 120L)
+    }
+
+    private fun launchSystemHomeWithFallbacks(activity: Activity, systemHome: ComponentName?): Boolean {
+        val pkg = systemHome?.packageName
+        if (!pkg.isNullOrBlank()) {
+            val pkgHome = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            if (runCatching { activity.startActivity(pkgHome); true }.getOrDefault(false)) {
+                return true
+            }
+        }
+        if (systemHome != null) {
+            val compHome = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_HOME)
                 component = systemHome
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
-        } else {
-            Intent(Intent.ACTION_MAIN).apply {
+            if (runCatching { activity.startActivity(compHome); true }.getOrDefault(false)) {
+                return true
+            }
+        }
+        if (!pkg.isNullOrBlank()) {
+            val launch = activity.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            if (launch != null && runCatching { activity.startActivity(launch); true }.getOrDefault(false)) {
+                return true
+            }
+        }
+        if (!isDefaultHomeApp(activity)) {
+            val genericHome = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_HOME)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            if (runCatching { activity.startActivity(genericHome); true }.getOrDefault(false)) {
+                return true
+            }
         }
-        runCatching { activity.startActivity(targetHome) }
-            .onFailure { activity.startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
+        return false
     }
 
     fun activateChildGuardNow(context: Context) {
