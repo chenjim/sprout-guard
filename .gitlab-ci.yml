@@ -1,11 +1,11 @@
-# 平板专注守护 (PadTimeGuard) CI + OTA 自动发布流水线（单 Job 极速版）
-# Runner: 本机组 Runner "home-runner-jarvis-group"（tag: home，shell 执行器）
+# 青芽 (SproutTime / PadTimeGuard) CI + OTA 自动发布流水线（单 Job 极速版）
+# Runner: 本机项目级 Runner "home-runner-sprout-time"（tag: home，shell 执行器）
 # Android 工具链: /srv/sites/android-toolchain/{jdk17, sdk, gradle}
 # 签名密钥来源（绝不进 Git，按优先级自动查找）：
 #   1) GitLab CI 变量 PADGUARD_KEYSTORE_B64（base64 编码）或 PADGUARD_KEYSTORE_FILE（File 类型变量）
 #   2) Runner 本机只读路径 /srv/sites/padguard-signing/pc-debug.keystore
 # OTA 发布目标：
-#   使用组级变量 APKDIST_TOKEN 直接上传签名 Release APK 到 altjz/apk-dist Generic Package Registry，
+#   使用项目级受保护变量 APKDIST_TOKEN 直接上传签名 Release APK 到 altjz/apk-dist Generic Package Registry，
 #   并更新 altjz/apk-dist 非保护分支 ota 下的 pad-time-guard/version.json（不碰 Release/main，不影响 studyshell）
 
 workflow:
@@ -133,7 +133,7 @@ test-build-publish:
       fi
 
       if [ -z "${APKDIST_TOKEN:-}" ]; then
-        echo "[ERROR] 缺少组级变量 APKDIST_TOKEN" >&2
+        echo "[ERROR] 缺少项目级变量 APKDIST_TOKEN" >&2
         exit 1
       fi
 
