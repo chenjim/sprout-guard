@@ -1,4 +1,4 @@
-# 青芽 (SproutTime / PadTimeGuard) CI + OTA 自动发布流水线（单 Job 极速版）
+# 青芽守护 (SproutGuard / PadTimeGuard) CI + OTA 自动发布流水线（单 Job 极速版）
 # Runner: 本机项目级 Runner "home-runner-sprout-time"（tag: home，shell 执行器）
 # Android 工具链: /srv/sites/android-toolchain/{jdk17, sdk, gradle}
 # 签名密钥来源（绝不进 Git，按优先级自动查找）：
@@ -211,7 +211,7 @@ test-build-publish:
                   return [lines[0]]
           except Exception:
               pass
-          return [commit_title] if commit_title else [f"青芽 v{ver_name} 常规构建更新"]
+          return [commit_title] if commit_title else [f"青芽守护 v{ver_name} 常规构建更新"]
 
       md_changelog = parse_changelog_md(ver_name)
 

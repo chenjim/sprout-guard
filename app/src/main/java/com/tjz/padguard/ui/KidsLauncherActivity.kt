@@ -1239,7 +1239,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         when {
             protectionTier == KioskController.ProtectionTier.NOT_READY && !store.isPermanentUnlocked -> {
                 llStatusBanner.visibility = View.VISIBLE
-                tvPermissionBanner.text = "青芽尚未开启守护模式，点击选择「轻量辅助」或「企业强力锁定」。"
+                tvPermissionBanner.text = "青芽守护尚未开启守护模式，点击选择「轻量辅助」或「企业强力锁定」。"
                 btnBannerAction.visibility = View.VISIBLE
                 btnBannerAction.text = "去选择"
             }

@@ -834,7 +834,7 @@ class PolicyStore private constructor(appContext: Context) {
             val root = JSONObject(trimmed)
             val format = root.optString("format", "")
             if (format.isNotBlank() && format != BACKUP_FORMAT_TAG) {
-                throw IllegalArgumentException("不是平板专注守护的配置文件（format=$format）")
+                throw IllegalArgumentException("不是青芽守护的配置文件（format=$format）")
             }
             val catsArr = root.optJSONArray("categories")
                 ?: throw IllegalArgumentException("配置文件缺少分类数据（categories）")

@@ -1,7 +1,7 @@
-# AGENTS.md — 青芽 SproutTime (PadTimeGuard)
+# AGENTS.md — 青芽守护 SproutGuard (PadTimeGuard)
 
 ## 1. 项目概览
-- **仓库地址**：`https://gitlab.com/altjz/sprout-time.git`
+- **仓库地址**：`https://gitlab.com/altjz/sprout-guard.git`
 - **包名与环境**：`com.tjz.padguard`，`minSdk = 28`，`targetSdk = 34`，`compileSdk = 34`，**Kotlin `1.9.24` + AGP `8.5.2` + JVM 17**
   - **Kotlin 1.9.24 语法红线**：严禁使用 Kotlin 2.x 才引入的新语法（例如在 `inline` lambda 如 `ifBlank { ... }` / `let { ... }` 中写 non-local `continue` / `break`、guard conditions、multi-dollar interpolation 等）；循环跳过必须用常规 `if (...) continue`。
 - **目标设备**：Android 手机 & 平板双端自适应（兼容 Android 9–16，支持小米 HyperOS/MIUI、联想 ZUI、三星 One UI 及原生 Android）

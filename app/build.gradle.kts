@@ -26,8 +26,8 @@ android {
         applicationId = "com.tjz.padguard"
         minSdk = 28
         targetSdk = 34
-        versionCode = 231
-        versionName = "3.17.0"
+        versionCode = 232
+        versionName = "3.17.1"
 
         // 目标设备（小米平板 5 / 小米平板 7 Pro）均为 64 位 ARM，仅打包 arm64-v8a 以大幅减小 ML Kit 体积
         ndk {

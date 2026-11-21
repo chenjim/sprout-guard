@@ -153,7 +153,7 @@ class CrashLogStore private constructor(appContext: Context) {
         fun formatRecordsForExport(records: List<CrashLogRecord>): String {
             if (records.isEmpty()) return "当前无崩溃或异常日志记录。"
             return buildString {
-                append("=== 平板专注守护 崩溃与异常诊断日志（共 ${records.size} 条）===\n\n")
+                append("=== 青芽守护 崩溃与异常诊断日志（共 ${records.size} 条）===\n\n")
                 records.forEachIndexed { idx, r ->
                     append("#${idx + 1} [${r.level}] ${r.timestamp} · ${r.appVersion}\n")
                     append("设备：${r.deviceInfo} · 线程：${r.threadName}\n")

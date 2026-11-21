@@ -140,7 +140,7 @@ class GuardAccessibilityService : AccessibilityService() {
             triggerLightweightIntercept(
                 pkg = pkg,
                 label = appLabel,
-                reason = "「$appLabel」未在家长白名单中，请回到青芽桌面使用已开放应用"
+                reason = "「$appLabel」未在家长白名单中，请回到青芽守护桌面使用已开放应用"
             )
             return
         }
@@ -167,7 +167,7 @@ class GuardAccessibilityService : AccessibilityService() {
                 is BlockReason.SharedPoolExhausted -> "「${r.poolName}」今日合计额度已用完"
                 is BlockReason.OutsideTimeWindow -> "当前不在允许时段（开放时段：${r.allowedDesc}）"
                 is BlockReason.SingleAppFocusOnly -> "当前单应用专注中，仅允许使用「${r.focusAppLabel}」"
-                else -> "当前应用暂不可用，请返回青芽桌面"
+                else -> "当前应用暂不可用，请返回青芽守护桌面"
             }
             triggerLightweightIntercept(pkg = pkg, label = appLabel, reason = reasonText)
         }

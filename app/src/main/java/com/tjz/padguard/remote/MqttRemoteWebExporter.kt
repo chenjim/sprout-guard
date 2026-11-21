@@ -3,7 +3,7 @@ package com.tjz.padguard.remote
 import android.os.Build
 
 /**
- * 导出单文件「青芽 · 公网 MQTT 远程控制台 (.html)」：
+ * 导出单文件「青芽守护 · 公网 MQTT 远程控制台 (.html)」：
  * - 零外部 CDN 依赖（内置纯 JS MQTT 3.1.1 over WebSocket + 纯 JS SHA-256/HMAC/CTR 加密），
  *   发到家长手机或电脑直接用浏览器打开即可 4G/5G 远程看和控；
  * - 绝不在 HTML 中嵌入家长明文密码或 pinHash，仅写入非敏感的 Broker WSS 地址、混淆主题与 pinSalt。
@@ -22,7 +22,7 @@ object MqttRemoteWebExporter {
         val safeCmdTopic = escapeJs(cfg.cmdTopic())
         val safeRespTopic = escapeJs(cfg.respTopic())
         val safeSalt = escapeJs(pinSalt)
-        val safeDevice = escapeJs(deviceLabel.ifBlank { "青芽设备" })
+        val safeDevice = escapeJs(deviceLabel.ifBlank { "青芽守护设备" })
         val safePreset = escapeJs(cfg.presetName)
 
         return """
@@ -32,7 +32,7 @@ object MqttRemoteWebExporter {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>青芽 · 公网远程控制台</title>
+<title>青芽守护 · 公网远程控制台</title>
 <style>
 :root{--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--sub:#6E6E73;--blue:#007AFF;--green:#34C759;--orange:#FF9500;--red:#FF3B30;--line:#E5E5EA}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -69,7 +69,7 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
 <div class="wrap">
   <div class="top">
     <div>
-      <div class="title">青芽 · 公网远程控制</div>
+      <div class="title">青芽守护 · 公网远程控制</div>
       <div class="sub" id="devSub">$safeDevice · $safePreset · 端到端加密</div>
     </div>
     <button class="mini-btn hide" id="btnRefresh" onclick="refreshStatus()">刷新</button>

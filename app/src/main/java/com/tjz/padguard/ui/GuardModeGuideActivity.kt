@@ -263,7 +263,7 @@ class GuardModeGuideActivity : AppCompatActivity() {
             buildStatusBanner(
                 title = if (ready) "轻量辅助守护已生效 ✓" else "完成以下前 2 步即可生效",
                 desc = if (ready) {
-                    "青芽已开始按规则计时，并自动拦截未开放应用与系统设置。返回桌面即可使用。"
+                    "青芽守护已开始按规则计时，并自动拦截未开放应用与系统设置。返回桌面即可使用。"
                 } else {
                     "直接点击下方对应步骤，系统会弹出授权页，开启后返回本页会自动打勾。"
                 },
@@ -381,7 +381,7 @@ class GuardModeGuideActivity : AppCompatActivity() {
         addStepRow(
             stepNo = "1",
             title = "使用情况访问权限（必选）",
-            desc = "在列表中找到「青芽」并打开开关，用于统计各应用时长与单次倒计时。",
+            desc = "在列表中找到「青芽守护」并打开开关，用于统计各应用时长与单次倒计时。",
             done = hasUsage
         ) {
             runCatching { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
@@ -390,8 +390,8 @@ class GuardModeGuideActivity : AppCompatActivity() {
 
         addStepRow(
             stepNo = "2",
-            title = "青芽无障碍守护服务（必选）",
-            desc = "在「已下载的应用 / 无障碍」中找到「青芽（边缘手势与防误入守护）」并开启。",
+            title = "青芽守护无障碍守护服务（必选）",
+            desc = "在「已下载的应用 / 无障碍」中找到「青芽守护（内置全面屏手势与防退保护）」并开启。",
             done = hasA11y,
             addDivider = true
         ) {
@@ -402,7 +402,7 @@ class GuardModeGuideActivity : AppCompatActivity() {
         addStepRow(
             stepNo = "3",
             title = "设为系统默认桌面（可选增强）",
-            desc = "将「默认主屏幕应用」设为青芽后，孩子按 Home 键或上滑都会直接回到青芽桌面。",
+            desc = "将「默认主屏幕应用」设为青芽守护后，孩子按 Home 键或上滑都会直接回到青芽守护桌面。",
             done = isHome,
             optional = true,
             addDivider = true
@@ -465,7 +465,7 @@ class GuardModeGuideActivity : AppCompatActivity() {
         val steps = listOf(
             "1. 设备准备" to "在手机/平板「设置 → 开发者选项」打开 USB 调试（小米设备需同时打开「USB 调试（安全设置）」）；然后暂时退出本机已登录的小米/谷歌/微信等系统账号（激活完即可立刻重新登录）。",
             "2. 电脑执行激活" to "用数据线将设备连接电脑。如果不熟悉命令行，直接点下方「一键复制 AI 助手指导 Prompt」，粘贴到电脑上的 WorkBuddy（或 Cursor / 其他桌面 AI 助手），让 AI 自动帮你安装 ADB 并一步步完成激活。",
-            "3. 拔线生效" to "看到提示 Success: Device owner set 后即可拔掉数据线、重新登录账号，并在青芽中开启「使用情况访问权限」。"
+            "3. 拔线生效" to "看到提示 Success: Device owner set 后即可拔掉数据线、重新登录账号，并在青芽守护中开启「使用情况访问权限」。"
         )
         steps.forEach { (head, detail) ->
             docCard.addView(TextView(this).apply {
@@ -518,7 +518,7 @@ class GuardModeGuideActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                copyToClipboard("SproutTime_AI_Prompt", AI_ASSISTANT_PROMPT)
+                copyToClipboard("SproutGuard_AI_Prompt", AI_ASSISTANT_PROMPT)
                 Toast.makeText(
                     this@GuardModeGuideActivity,
                     "已复制完整 Prompt，发到电脑端 WorkBuddy 或任意 AI 助手即可",
@@ -545,7 +545,7 @@ class GuardModeGuideActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                copyToClipboard("SproutTime_ADB_Cmd", ADB_COMMAND)
+                copyToClipboard("SproutGuard_ADB_Cmd", ADB_COMMAND)
                 Toast.makeText(this@GuardModeGuideActivity, "已复制 ADB 激活命令", Toast.LENGTH_SHORT).show()
             }
         })
@@ -715,7 +715,7 @@ class GuardModeGuideActivity : AppCompatActivity() {
             "adb shell dpm set-device-owner com.tjz.padguard/.admin.GuardDeviceAdminReceiver"
 
         val AI_ASSISTANT_PROMPT = """
-请帮我为已安装「青芽（SproutTime）」的 Android 手机或平板激活 Device Owner 企业级守护权限。
+请帮我为已安装「青芽守护（SproutGuard）」的 Android 手机或平板激活 Device Owner 企业级守护权限。
 请按以下流程一步步引导并帮我在本机执行（假设我不太熟悉命令行，请尽量自动完成检查与安装）：
 
 1. 检查我的电脑（Windows / macOS）是否已安装 adb；如果未安装，请直接帮我下载/安装 Android Platform Tools（adb）。

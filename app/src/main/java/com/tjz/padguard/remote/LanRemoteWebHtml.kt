@@ -1,7 +1,7 @@
 package com.tjz.padguard.remote
 
 /**
- * 青芽（SproutTime）局域网 / Tailscale 远程控制台（单文件 iPhone 风格 PWA 网页）：
+ * 青芽守护（SproutGuard）局域网 / Tailscale 远程控制台（单文件 iPhone 风格 PWA 网页）：
  * - 纯 JS 实现 SHA-256 / HMAC-SHA256 / SHA-256-CTR 端到端加密，无需 HTTPS 证书警告，http:// 内网直开
  * - URL 锚点 #k=<lanSecret> 自动填入配对密钥（锚点永不通过 HTTP 请求发送到网络）
  */
@@ -14,7 +14,7 @@ object LanRemoteWebHtml {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>青芽 · 远程控制台</title>
+<title>青芽守护 · 远程控制台</title>
 <style>
 :root{--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--sub:#6E6E73;--blue:#007AFF;--green:#34C759;--orange:#FF9500;--red:#FF3B30;--line:#E5E5EA}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -51,7 +51,7 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
 <div class="wrap">
   <div class="top">
     <div>
-      <div class="title">青芽 · 远程控制</div>
+      <div class="title">青芽守护 · 远程控制</div>
       <div class="sub" id="devSub">应用层端到端加密连接（零明文传输）</div>
     </div>
     <button class="mini-btn hide" id="btnRefresh" onclick="refreshStatus()">刷新</button>

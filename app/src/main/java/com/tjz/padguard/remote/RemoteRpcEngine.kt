@@ -20,7 +20,7 @@ import java.time.LocalTime
  * - grant_bonus: 远程给指定应用临时加时（支持 excludeShared 不计入共享时间）
  * - switch_scenario: 远程切换今日情景
  * - set_single_focus / clear_single_focus: 远程开启或结束单应用专注
- * - lock_now / set_guard_mode: 远程立即锁回青芽桌面或切换解锁状态
+ * - lock_now / set_guard_mode: 远程立即锁回青芽守护桌面或切换解锁状态
  */
 object RemoteRpcEngine {
 
@@ -211,14 +211,14 @@ object RemoteRpcEngine {
         store.guardMode = GuardMode.LOCKED
         AuditLogStore.get(context).logEvent(
             AuditEventType.UNLOCK_MODE,
-            "远程立即锁回青芽桌面",
+            "远程立即锁回青芽守护桌面",
             "通过远程控制台强制锁定"
         )
         KioskController.syncEnforcementPolicies(context)
         KioskController.launchKidsLauncherFromBackground(context)
         return JSONObject().apply {
             put("ok", true)
-            put("message", "已立即锁定并返回青芽桌面")
+            put("message", "已立即锁定并返回青芽守护桌面")
         }
     }
 

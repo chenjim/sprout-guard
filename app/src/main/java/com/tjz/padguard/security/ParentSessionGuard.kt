@@ -18,8 +18,8 @@ import com.tjz.padguard.ui.KidsLauncherActivity
 
 /**
  * 家长会话安全自动退出守卫（防家长忘记退出设置页导致孩子直接接管后台）：
- * 1. 连续 5 分钟无任何交互操作，自动退出家长后台并返回青芽桌面（重锁受控模式）；
- * 2. 一旦锁屏 / 息屏（ACTION_SCREEN_OFF），立即结束所有家长页面并返回青芽桌面，唤醒后不再停留在设置页。
+ * 1. 连续 5 分钟无任何交互操作，自动退出家长后台并返回青芽守护桌面（重锁受控模式）；
+ * 2. 一旦锁屏 / 息屏（ACTION_SCREEN_OFF），立即结束所有家长页面并返回青芽守护桌面，唤醒后不再停留在设置页。
  */
 class ParentSessionGuard(
     private val activity: Activity,

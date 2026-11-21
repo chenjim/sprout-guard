@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>青芽 SproutTime — 开源 Android 手机 &amp; 平板专注成长桌面</title>
+  <title>青芽守护 SproutGuard — 开源 Android 手机 &amp; 平板专注成长桌面</title>
   <meta name="description" content="免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 全品牌 Android 通用" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%2334C759'/%3E%3Cstop offset='100%25' stop-color='%23007AFF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M32 46V27M32 32c-7 0-12-5-12-12 7 0 12 5 12 12zm0-4c7 0 12-5 12-12-7 0-12 5-12 12z' stroke='%23fff' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
   <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js" defer></script>
@@ -901,8 +901,8 @@
           </svg>
         </div>
         <div>
-          <div class="brand-title">青芽 SproutTime</div>
-          <div class="brand-sub">SproutTime 官方分发门户</div>
+          <div class="brand-title">青芽守护 SproutGuard</div>
+          <div class="brand-sub">SproutGuard 官方分发门户</div>
         </div>
       </a>
       <nav class="nav-links">
@@ -910,7 +910,7 @@
         <a href="#features">核心特性</a>
         <a href="#devices">设备兼容</a>
         <a href="#history">更新日志 &amp; 历史版本</a>
-        <a href="https://gitlab.com/altjz/sprout-time" target="_blank" rel="noopener" class="nav-cta">GitLab 源码仓库 ↗</a>
+        <a href="https://gitlab.com/altjz/sprout-guard" target="_blank" rel="noopener" class="nav-cta">GitLab 源码仓库 ↗</a>
       </nav>
     </div>
   </header>
@@ -937,7 +937,7 @@
           </div>
 
           <div class="release-title">
-            <span id="ver-name">青芽 SproutTime</span>
+            <span id="ver-name">青芽守护 SproutGuard</span>
             <span class="release-code" id="ver-code"></span>
           </div>
 
@@ -1068,7 +1068,7 @@
     <!-- 核心特性 Bento Grid -->
     <section class="section" id="features">
       <div class="section-header">
-        <h2>为什么选择青芽 (SproutTime)？</h2>
+        <h2>为什么选择青芽守护 (SproutGuard)？</h2>
         <p>专为家庭真实用机场景打磨，兼顾严谨控时与零阻力日常体验</p>
       </div>
       <div class="bento-grid">
@@ -1184,8 +1184,8 @@
 
   <footer>
     <p>
-      青芽 (SproutTime) · 开源 Android 专注成长桌面 &nbsp;|&nbsp;
-      <a href="https://gitlab.com/altjz/sprout-time" target="_blank" rel="noopener">GitLab 源码</a> &nbsp;·&nbsp;
+      青芽守护 (SproutGuard) · 开源 Android 专注成长桌面 &nbsp;|&nbsp;
+      <a href="https://gitlab.com/altjz/sprout-guard" target="_blank" rel="noopener">GitLab 源码</a> &nbsp;·&nbsp;
       <a href="https://www.workbuddy.cn/" target="_blank" rel="noopener">下载 WorkBuddy</a> &nbsp;·&nbsp;
       <a href="./agent-setup-prompt.md" target="_blank" rel="noopener">Agent Prompt</a> &nbsp;·&nbsp;
       <a href="https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json" target="_blank" rel="noopener">version.json</a> &nbsp;·&nbsp;
@@ -1270,18 +1270,18 @@
 
       const downloadStep = release && release.apk_url
         ? `1. 直接使用以下官方签名 APK 直链下载到临时目录（若我已提供本地路径则优先用本地文件）：
-   \`curl -fL -o sprout-time-v${release.versionName}.apk "${release.apk_url}"\`（Windows PowerShell 也可用 \`Invoke-WebRequest\`）
+   \`curl -fL -o sprout-guard-v${release.versionName}.apk "${release.apk_url}"\`（Windows PowerShell 也可用 \`Invoke-WebRequest\`）
 2. 校验文件 SHA-256 是否与 \`${release.sha256 || ''}\` 完全一致（macOS 用 \`shasum -a 256\`，Linux 用 \`sha256sum\`，Windows 用 \`Get-FileHash -Algorithm SHA256\`）。
-3. 执行 \`<ADB> install -r sprout-time-v${release.versionName}.apk\` 完成安装。`
+3. 执行 \`<ADB> install -r sprout-guard-v${release.versionName}.apk\` 完成安装。`
         : `1. 请求 \`${MANIFEST_URL}\`（或 API 镜像 \`${MANIFEST_API_URL}\`）解析最新 \`apk_url\` 与 \`sha256\`；
 2. 下载 APK 到临时目录并校验 SHA-256；
-3. 执行 \`<ADB> install -r sprout-time-latest.apk\` 完成安装。`;
+3. 执行 \`<ADB> install -r sprout-guard-latest.apk\` 完成安装。`;
 
-      return `请你作为我的 Android 设备安装助手，帮我把开源家长控时成长桌面软件「青芽 (SproutTime)」安装到我用 USB 线连上电脑的 Android 手机或平板上，并完成 Device Owner（设备所有者）最高权限激活。
+      return `请你作为我的 Android 设备安装助手，帮我把开源家长控时成长桌面软件「青芽守护 (SproutGuard)」安装到我用 USB 线连上电脑的 Android 手机或平板上，并完成 Device Owner（设备所有者）最高权限激活。
 
 【软件与下载信息】
 ${apkBlock}
-- 开源仓库：https://gitlab.com/altjz/sprout-time
+- 开源仓库：https://gitlab.com/altjz/sprout-guard
 - 应用包名：com.tjz.padguard
 - Device Owner 接收器：com.tjz.padguard/.admin.GuardDeviceAdminReceiver
 - 最低系统要求：Android 9.0+（API 28+，arm64-v8a）
@@ -1343,7 +1343,7 @@ ${downloadStep}
 
 ### 第 6 步：验证与移交清单
 1. 运行 \`<ADB> shell dpm list-owners\` 确认已显示 \`com.tjz.padguard/.admin.GuardDeviceAdminReceiver\`。
-2. 成功后提醒我收尾：按需重新登录账号、打开「青芽」设家长密码与离线人脸、小米设备允许自启动并设省电无限制（锁定态需手势可开内置边缘手势）、最后关闭「USB 调试」即可。同时提醒我：任意界面长按「音量上 + 音量下」5 秒可呼出急救页，App 内可随时一键解除管控并卸载。`;
+2. 成功后提醒我收尾：按需重新登录账号、打开「青芽守护」设家长密码与离线人脸、小米设备允许自启动并设省电无限制（锁定态需手势可开内置边缘手势）、最后关闭「USB 调试」即可。同时提醒我：任意界面长按「音量上 + 音量下」5 秒可呼出急救页，App 内可随时一键解除管控并卸载。`;
     }
 
     function updatePromptUI(release) {
@@ -1412,7 +1412,7 @@ ${downloadStep}
         currentRelease = data;
 
         statusEl.textContent = '● 最新正式版已就绪';
-        verNameEl.textContent = '青芽 v' + (data.versionName || 'Latest');
+        verNameEl.textContent = '青芽守护 v' + (data.versionName || 'Latest');
         verCodeEl.textContent = data.versionCode ? '(Build ' + data.versionCode + ')' : '';
         verNotesEl.textContent = data.notes || '已通过 GitLab CI 自动化测试与签名校验';
         verSizeEl.textContent = data.size ? formatBytes(data.size) + ' (' + Number(data.size).toLocaleString() + ' B)' : '--';
@@ -1421,9 +1421,9 @@ ${downloadStep}
 
         if (data.apk_url) {
           btnDownload.href = data.apk_url;
-          btnDownload.setAttribute('download', data.apk || 'sprout-time.apk');
+          btnDownload.setAttribute('download', data.apk || 'sprout-guard.apk');
           btnDownload.removeAttribute('aria-disabled');
-          btnText.textContent = '立即下载 青芽 v' + (data.versionName || 'Latest') + ' (.apk)';
+          btnText.textContent = '立即下载 青芽守护 v' + (data.versionName || 'Latest') + ' (.apk)';
           renderQrCode(data.apk_url);
         }
 
@@ -1573,7 +1573,7 @@ ${downloadStep}
     });
 
     document.getElementById('btn-copy-short-prompt').addEventListener('click', () => {
-      const shortCmd = `请先读取 ${PORTAL_PROMPT_URL}，然后严格按里面的步骤，帮我下载最新签名版「青芽 (SproutTime)」APK、校验 SHA-256，并安装激活 Device Owner 到我通过 USB 连接电脑的 Android 设备上。`;
+      const shortCmd = `请先读取 ${PORTAL_PROMPT_URL}，然后严格按里面的步骤，帮我下载最新签名版「青芽守护 (SproutGuard)」APK、校验 SHA-256，并安装激活 Device Owner 到我通过 USB 连接电脑的 Android 设备上。`;
       copyText(shortCmd, '已复制一句话短指令，直接发给联网 Agent 即可');
     });
 

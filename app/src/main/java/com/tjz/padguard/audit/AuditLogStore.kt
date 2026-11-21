@@ -368,7 +368,7 @@ class AuditLogStore private constructor(appContext: Context) {
         val authFails = events.count { it.type == AuditEventType.PIN_FAIL || it.type == AuditEventType.TOTP_FAIL }
 
         return buildString {
-            append("=== 平板专注守护 · 每日详尽报表 ($dateKey) ===\n")
+            append("=== 青芽守护 · 每日详尽报表 ($dateKey) ===\n")
             append("总计使用时长：").append(formatDurationDetail(report.totalUsageSec)).append("\n")
             append("应用启动次数：").append(report.totalLaunches).append(" 次\n")
             append("触发拦截/休息：").append(report.totalBlocks).append(" 次\n")

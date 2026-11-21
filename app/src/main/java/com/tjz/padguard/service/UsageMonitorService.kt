@@ -167,7 +167,7 @@ class UsageMonitorService : Service() {
         )
         val notification: Notification = NotificationCompat.Builder(this, PadGuardApp.CHANNEL_MONITOR)
             .setSmallIcon(R.drawable.ic_stat_sprout)
-            .setContentTitle("青芽 · 专注控时守护中")
+            .setContentTitle("青芽守护 · 专注控时守护中")
             .setContentText("正在精准管理单次使用时长与护眼休息冷却")
             .setContentIntent(pi)
             .setOngoing(true)
@@ -403,7 +403,7 @@ class UsageMonitorService : Service() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         val notif = NotificationCompat.Builder(this, PadGuardApp.CHANNEL_HEADS_UP)
             .setSmallIcon(R.drawable.ic_stat_sprout)
-            .setContentTitle("青芽 · 即将进入休息时间")
+            .setContentTitle("青芽守护 · 即将进入休息时间")
             .setContentText(msg)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)

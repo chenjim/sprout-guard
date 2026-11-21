@@ -50,7 +50,7 @@ class LanRemoteServer(private val appContext: Context) {
             }
             running.set(false)
         }.apply {
-            name = "SproutTime-LanRemote"
+            name = "SproutGuard-LanRemote"
             isDaemon = true
             start()
         }

@@ -338,7 +338,7 @@ object SmartAppScanDialog {
                         selectedMap.values.joinToString("、") { it.label }
                     )
                     KioskController.syncEnforcementPolicies(activity)
-                    Toast.makeText(activity, "已添加 ${selectedMap.size} 个应用到青芽桌面", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, "已添加 ${selectedMap.size} 个应用到青芽守护桌面", Toast.LENGTH_SHORT).show()
                     dialog.dismiss()
                     onImported()
                 }

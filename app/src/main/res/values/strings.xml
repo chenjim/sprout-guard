@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">青芽</string>
+    <string name="app_name">青芽守护</string>
     <string name="device_admin_desc">用于在 Android 手机或平板上锁定受控白名单桌面，并在单次使用超时后自动进入护眼休息冷却。</string>
-    <string name="accessibility_service_label">青芽（内置全面屏手势与防退保护）</string>
+    <string name="accessibility_service_label">青芽守护（内置全面屏手势与防退保护）</string>
     <string name="accessibility_service_desc">在 LockTask 锁定模式下提供左右侧滑返回、底部上滑回桌面与双音量键长按 5 秒急救逃生（不读取屏幕内容）。</string>
-    <string name="media_listener_label">青芽（后台歌名与播控）</string>
+    <string name="media_listener_label">青芽守护（后台歌名与播控）</string>
 </resources>

@@ -1,6 +1,6 @@
 # AI Agent 一键安装与授权指南（适用于 WorkBuddy / Cursor / Claude Code / Antigravity）
 
-> 不会用命令行、电脑没装 ADB 也没关系！下载腾讯官方桌面 AI 助手 **[WorkBuddy（官网直达 ↗）](https://www.workbuddy.cn/)**（支持 Windows / Mac），用数据线连上 Android 手机或平板，把下方 **Prompt** 完整复制发给它，它会自动从官方 CDN 下载约 7MB 绿色版 ADB（即下即用、免配环境变量）、下载最新版青芽 APK、校验 SHA-256 并一步步带你完成 Device Owner 激活。
+> 不会用命令行、电脑没装 ADB 也没关系！下载腾讯官方桌面 AI 助手 **[WorkBuddy（官网直达 ↗）](https://www.workbuddy.cn/)**（支持 Windows / Mac），用数据线连上 Android 手机或平板，把下方 **Prompt** 完整复制发给它，它会自动从官方 CDN 下载约 7MB 绿色版 ADB（即下即用、免配环境变量）、下载最新版青芽守护 APK、校验 SHA-256 并一步步带你完成 Device Owner 激活。
 >
 > **在线门户一键复制（已自动注入最新版直链）**：<https://altjz.gitlab.io/apk-dist/#install>  
 > **纯文本 Prompt 公开直链**：<https://altjz.gitlab.io/apk-dist/agent-setup-prompt.md>
@@ -10,11 +10,11 @@
 ## 直接复制以下 Prompt 发送给你的 AI Agent
 
 ```markdown
-请你作为我的 Android 设备安装助手，帮我把开源家长控时成长桌面软件「青芽 (SproutTime)」安装到我用 USB 线连上电脑的 Android 手机或平板上，并完成 Device Owner（设备所有者）最高权限激活。
+请你作为我的 Android 设备安装助手，帮我把开源家长控时成长桌面软件「青芽守护 (SproutGuard)」安装到我用 USB 线连上电脑的 Android 手机或平板上，并完成 Device Owner（设备所有者）最高权限激活。
 
 【软件与官方分发信息】
 - 官方下载门户：https://altjz.gitlab.io/apk-dist/
-- 开源仓库：https://gitlab.com/altjz/sprout-time
+- 开源仓库：https://gitlab.com/altjz/sprout-guard
 - 最新版 OTA 清单（JSON，含实时 apk_url 与 sha256）：
   - 直连地址：https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json
   - API 镜像：https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fversion.json/raw?ref=ota
@@ -71,7 +71,7 @@
 ### 第 4 步：自动获取最新版 APK、校验 SHA-256 并安装
 1. 优先检查我是否已经提供了本地 `.apk` 文件路径；若没有，请直接自动拉取官方最新版：
    - 请求 `https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json`（若受限则请求 API 镜像 `https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fversion.json/raw?ref=ota`），解析出 `versionName`、`apk_url` 与 `sha256`；
-   - 下载 APK 到临时目录（macOS/Linux 用 `curl -fL -o /tmp/sprout-time-latest.apk "<apk_url>"`，Windows PowerShell 用 `Invoke-WebRequest`）；
+   - 下载 APK 到临时目录（macOS/Linux 用 `curl -fL -o /tmp/sprout-guard-latest.apk "<apk_url>"`，Windows PowerShell 用 `Invoke-WebRequest`）；
    - 计算本地文件 SHA-256（macOS 用 `shasum -a 256`，Linux 用 `sha256sum`，Windows 用 `Get-FileHash -Algorithm SHA256`）并与清单中的 `sha256` 比对，确保安装包完整无误。
 2. 执行 `<ADB> install -r <APK路径>` 安装到设备，并告知我安装成功的版本号。
 
@@ -91,8 +91,8 @@
 1. 运行 `<ADB> shell dpm list-owners` 确认输出包含 `com.tjz.padguard/.admin.GuardDeviceAdminReceiver`。
 2. 激活成功后，用简洁清单提醒我在设备上完成最后几步收尾：
    - 按需重新登录品牌账号并安装孩子的学习/生活 App；
-   - 打开「青芽」设置 4–8 位家长密码，可选在「系统与安全」录入爸爸/妈妈离线人脸；
-   - 小米 / MIUI / HyperOS 设备建议将「青芽」设为**允许自启动**且省电策略设为**无限制**；如需在锁定态保留全面屏侧滑手势，可在「系统与安全」开启「内置边缘手势引擎（无障碍）」；
+   - 打开「青芽守护」设置 4–8 位家长密码，可选在「系统与安全」录入爸爸/妈妈离线人脸；
+   - 小米 / MIUI / HyperOS 设备建议将「青芽守护」设为**允许自启动**且省电策略设为**无限制**；如需在锁定态保留全面屏侧滑手势，可在「系统与安全」开启「内置边缘手势引擎（无障碍）」；
    - 回到系统「开发者选项」关闭「USB 调试」，即可拔线交给孩子使用。
    - 记住物理逃生口：任意界面**同时长按「音量上 + 音量下」5 秒**即可呼出独立急救页；以后不想用时可在 App「家长 → 系统与安全 → 解除 Device Owner 管控以允许卸载」一键释放并卸载。
 ```

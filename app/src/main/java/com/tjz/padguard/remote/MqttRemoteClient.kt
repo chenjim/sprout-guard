@@ -38,7 +38,7 @@ class MqttRemoteClient(private val appContext: Context) {
         workerThread = Thread {
             runLoop()
         }.apply {
-            name = "SproutTime-MqttRemote"
+            name = "SproutGuard-MqttRemote"
             isDaemon = true
             start()
         }

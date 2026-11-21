@@ -5,7 +5,7 @@ APK_PATH="${1:-}"
 PKG_NAME="com.tjz.padguard"
 ADMIN_COMPONENT="${PKG_NAME}/.admin.GuardDeviceAdminReceiver"
 
-echo "=== 专注守护 (PadTimeGuard) 全品牌 Android 手机/平板 Device Owner 一键激活脚本 ==="
+echo "=== 青芽守护 (SproutGuard) 全品牌 Android 手机/平板 Device Owner 一键激活脚本 ==="
 
 if ! command -v adb >/dev/null 2>&1; then
   echo "[错误] 未检测到 adb 命令，请先安装 Android Platform Tools："
@@ -65,5 +65,5 @@ adb shell pm grant "$PKG_NAME" android.permission.CAMERA || true
 echo ""
 echo "✅ 激活成功！后续在设备上完成以下 3 步即可移交使用："
 echo "   1. 如刚才退出了品牌账号，现在可以重新登录并下载所需学习/生活软件"
-echo "   2. 打开「专注守护」，设置 4–8 位家长密码（可选录入爸爸/妈妈多人离线人脸）"
+echo "   2. 打开「青芽守护」，设置 4–8 位家长密码（可选录入爸爸/妈妈多人离线人脸）"
 echo "   3. 关闭开发者选项中的「USB 调试」即可安心使用（随时可在家长设置中一键解除管控）"

@@ -244,7 +244,7 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
         tvSidebarVersion.text = if (OemCompatibility.isPhone(this)) {
-            "青芽 · v$verName"
+            "青芽守护 · v$verName"
         } else {
             "v$verName ($verCode)"
         }
@@ -1636,7 +1636,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             } else {
                 pendingMqttWebHtml = MqttRemoteWebExporter.buildStandaloneHtml(mqttCfg, saltAndHash.first)
                 runCatching {
-                    exportMqttHtmlLauncher.launch("青芽-公网远程控制台.html")
+                    exportMqttHtmlLauncher.launch("青芽守护-公网远程控制台.html")
                 }.onFailure {
                     Toast.makeText(this, "无法调起系统保存器：${it.message}", Toast.LENGTH_LONG).show()
                 }
@@ -1714,7 +1714,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             subtitle = if (a11yRunning) {
                 "运行中：支持全屏边缘手势及全局同时长按音量上下 5 秒紧急逃生（不读取屏幕内容）"
             } else {
-                "未开启：点击将临时放行系统设置，请在「无障碍」中开启「平板专注守护」"
+                "未开启：点击将临时放行系统设置，请在「无障碍」中开启「青芽守护」"
             },
             trailingText = if (a11yRunning) "运行中" else "去开启",
             showChevron = !a11yRunning,
@@ -1731,7 +1731,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
                 Toast.makeText(
                     this,
-                    "请在无障碍里开启「平板专注守护」，完成后点回本软件即自动恢复锁定",
+                    "请在无障碍里开启「青芽守护」，完成后点回本软件即自动恢复锁定",
                     Toast.LENGTH_LONG
                 ).show()
                 runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
@@ -1797,7 +1797,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 if (KioskController.isInLockTaskMode(this)) {
                     KioskController.switchToDesktopUnlockOnce(this)
                 }
-                Toast.makeText(this, "请勾选「平板专注守护（后台歌名与播控）」，完成后点回本软件", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "请勾选「青芽守护（后台歌名与播控）」，完成后点回本软件", Toast.LENGTH_LONG).show()
                 runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
             }
         }
@@ -3472,7 +3472,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             .setMessage(msg)
             .setPositiveButton("一键复制主链接") { _, _ ->
                 val cm = getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("SproutTimeRemoteUrl", primaryUrl))
+                cm?.setPrimaryClip(ClipData.newPlainText("SproutGuardRemoteUrl", primaryUrl))
                 Toast.makeText(this, "已复制远程控制链接（含自动配对密钥）", Toast.LENGTH_LONG).show()
             }
             .setNeutralButton("重置密钥") { _, _ ->

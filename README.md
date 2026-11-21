@@ -1,4 +1,4 @@
-# 青芽 (SproutTime) — 开源 Android 手机 & 平板专注成长桌面
+# 青芽守护 (SproutGuard) — 开源 Android 手机 & 平板专注成长桌面
 
 > **免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 全品牌 Android 通用**
 >
@@ -22,7 +22,7 @@
 
 原生手机/平板的“未成年人模式”通常只有粗糙的“每日总时长”，无法做到**“看 15 分钟必须休息 25 分钟”**、**“防止切回桌面立刻清零重新刷”**、**“听歌后台不断线但前台不准狂刷评论”**。
 
-**青芽 (SproutTime)** 通过 Android 官方企业级 **Device Owner + LockTaskMode**（无需 Root、不改系统），把任意一台闲置或专用的 Android 手机 / 平板变成体验媲美 Apple iPadOS 的孩子专属专注设备。
+**青芽守护 (SproutGuard)** 通过 Android 官方企业级 **Device Owner + LockTaskMode**（无需 Root、不改系统），把任意一台闲置或专用的 Android 手机 / 平板变成体验媲美 Apple iPadOS 的孩子专属专注设备。
 
 ---
 
@@ -79,7 +79,7 @@ chmod +x scripts/activate_device_owner.sh
 ./scripts/activate_device_owner.sh path/to/pad-time-guard.apk
 ```
 
-终端提示 `✅ 激活成功！` 后，打开设备上的「青芽」设好家长密码、按需录入家长人脸，关闭「USB 调试」即可移交使用。
+终端提示 `✅ 激活成功！` 后，打开设备上的「青芽守护」设好家长密码、按需录入家长人脸，关闭「USB 调试」即可移交使用。
 
 ---
 
