@@ -1,4 +1,4 @@
-# 专注守护 (PadTimeGuard) — 开源 Android 手机 & 平板家长控时桌面
+# 青芽 (SproutTime) — 开源 Android 手机 & 平板专注成长桌面
 
 > **免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 全品牌 Android 通用**
 

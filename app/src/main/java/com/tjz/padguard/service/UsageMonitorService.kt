@@ -156,9 +156,9 @@ class UsageMonitorService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notification: Notification = NotificationCompat.Builder(this, PadGuardApp.CHANNEL_MONITOR)
-            .setSmallIcon(R.drawable.ic_shield_logo)
-            .setContentTitle("平板专注控时守护中")
-            .setContentText("正在精准管理单次使用时长与休息冷却")
+            .setSmallIcon(R.drawable.ic_stat_sprout)
+            .setContentTitle("青芽 · 专注控时守护中")
+            .setContentText("正在精准管理单次使用时长与护眼休息冷却")
             .setContentIntent(pi)
             .setOngoing(true)
             .build()
@@ -392,8 +392,8 @@ class UsageMonitorService : Service() {
 
         val nm = getSystemService(NotificationManager::class.java) ?: return
         val notif = NotificationCompat.Builder(this, PadGuardApp.CHANNEL_HEADS_UP)
-            .setSmallIcon(R.drawable.ic_shield_logo)
-            .setContentTitle("即将进入休息时间")
+            .setSmallIcon(R.drawable.ic_stat_sprout)
+            .setContentTitle("青芽 · 即将进入休息时间")
             .setContentText(msg)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
