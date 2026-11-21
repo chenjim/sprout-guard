@@ -10,6 +10,8 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /**
@@ -76,7 +78,7 @@ class MqttRemoteClient(private val appContext: Context) {
                 lastStatusText = "未启用"
                 break
             }
-            activeConfigSignature = "${cfg.host}:${cfg.tcpPort}:${cfg.cmdTopic()}:${cfg.e2eeKeyHex}"
+            activeConfigSignature = cfg.connectionSignature()
             val nowMs = System.currentTimeMillis()
             if (bruteForceGuard.isLockedOut(nowMs)) {
                 isConnected = false
@@ -92,18 +94,13 @@ class MqttRemoteClient(private val appContext: Context) {
 
             try {
                 lastStatusText = "正在连接 ${cfg.host}:${cfg.tcpPort}..."
-                val sock: Socket = if (cfg.useTls) {
-                    val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                    factory.createSocket().apply {
-                        connect(InetSocketAddress(cfg.host, cfg.tcpPort), 10_000)
-                        soTimeout = 25_000
-                    }
-                } else {
-                    Socket().apply {
-                        connect(InetSocketAddress(cfg.host, cfg.tcpPort), 10_000)
-                        soTimeout = 25_000
-                    }
-                }
+                val sock: Socket = openSocket(
+                    host = cfg.host,
+                    port = cfg.tcpPort,
+                    useTls = cfg.useTls,
+                    connectTimeoutMs = 10_000,
+                    readTimeoutMs = 25_000
+                )
                 activeSocket = sock
                 val out = sock.getOutputStream()
                 val input = BufferedInputStream(sock.getInputStream())
@@ -112,10 +109,18 @@ class MqttRemoteClient(private val appContext: Context) {
                 writeSync(out, MqttPacketCodec.encodeConnect(clientId, 45, cfg.username, cfg.password))
 
                 val connAck = MqttPacketCodec.readPacket(input)
-                if (connAck == null || connAck.type != MqttPacketCodec.TYPE_CONNACK ||
-                    connAck.body.size < 2 || connAck.body[1].toInt() != 0
-                ) {
-                    throw IllegalStateException("MQTT Broker 拒绝连接")
+                if (connAck == null || connAck.type != MqttPacketCodec.TYPE_CONNACK || connAck.body.size < 2) {
+                    throw IllegalStateException("MQTT 未返回有效 CONNACK")
+                }
+                val returnCode = connAck.body[1].toInt() and 0xFF
+                if (returnCode != 0) {
+                    val reason = when (returnCode) {
+                        4 -> "用户名或密码错误"
+                        5 -> "未授权，请检查客户端认证"
+                        3 -> "服务端暂不可用"
+                        else -> "拒绝连接(code=$returnCode)"
+                    }
+                    throw IllegalStateException("MQTT $reason")
                 }
 
                 writeSync(out, MqttPacketCodec.encodeSubscribe(1, cfg.cmdTopic()))
@@ -223,5 +228,52 @@ class MqttRemoteClient(private val appContext: Context) {
     private fun writeSync(out: OutputStream, data: ByteArray) {
         out.write(data)
         out.flush()
+    }
+
+    companion object {
+        private val IPV4_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+
+        internal fun isIpLiteral(host: String): Boolean {
+            val trimmed = host.trim()
+            if (trimmed.isEmpty()) return true
+            if (trimmed.contains(':')) return true
+            return IPV4_REGEX.matches(trimmed)
+        }
+
+        /**
+         * 建立 TCP 或带显式 TLS SNI（Server Name Indication）的 SSLSocket：
+         * 多租户云 Broker（如 EMQX Cloud Serverless）强制校验 TLS SNI 才能将流量路由到专属实例。
+         */
+        internal fun openSocket(
+            host: String,
+            port: Int,
+            useTls: Boolean,
+            connectTimeoutMs: Int = 10_000,
+            readTimeoutMs: Int = 25_000
+        ): Socket {
+            val cleanHost = host.trim()
+            val raw = Socket()
+            try {
+                raw.connect(InetSocketAddress(cleanHost, port), connectTimeoutMs)
+                raw.soTimeout = readTimeoutMs
+                if (!useTls) return raw
+                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                val sslSocket = factory.createSocket(raw, cleanHost, port, true) as SSLSocket
+                sslSocket.soTimeout = readTimeoutMs
+                if (!isIpLiteral(cleanHost)) {
+                    runCatching {
+                        val params = sslSocket.sslParameters
+                        params.serverNames = listOf(SNIHostName(cleanHost))
+                        params.endpointIdentificationAlgorithm = "HTTPS"
+                        sslSocket.sslParameters = params
+                    }
+                }
+                sslSocket.startHandshake()
+                return sslSocket
+            } catch (e: Throwable) {
+                runCatching { raw.close() }
+                throw e
+            }
+        }
     }
 }
