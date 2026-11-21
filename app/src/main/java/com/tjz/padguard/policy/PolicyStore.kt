@@ -41,6 +41,12 @@ sealed class TotpVerifyOutcome {
     data object Invalid : TotpVerifyOutcome()
 }
 
+sealed class PinVerifyOutcome {
+    data object Success : PinVerifyOutcome()
+    data class Invalid(val remainingAttempts: Int) : PinVerifyOutcome()
+    data class LockedOut(val remainingSec: Int) : PinVerifyOutcome()
+}
+
 class PolicyStore private constructor(appContext: Context) {
 
     private val storageContext: Context =
@@ -96,6 +102,34 @@ class PolicyStore private constructor(appContext: Context) {
         val salt = prefs.getString(KEY_PIN_SALT, null) ?: return false
         val expectedHash = prefs.getString(KEY_PIN_HASH, null) ?: return false
         TotpExtensionVerifier.constantTimeEquals(TotpExtensionVerifier.hashPin(inputPin, salt), expectedHash)
+    }
+
+    /** 安全加固版家长密码校验：连续输错 5 次锁定 60 秒，防止暴力穷举 */
+    fun verifyPinWithLockout(
+        inputPin: String,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): PinVerifyOutcome = synchronized(lock) {
+        val lockoutUntil = prefs.getLong(KEY_PIN_LOCKOUT_UNTIL, 0L)
+        if (lockoutUntil > nowEpochSec) {
+            return PinVerifyOutcome.LockedOut((lockoutUntil - nowEpochSec).toInt())
+        }
+        if (verifyPin(inputPin)) {
+            prefs.edit()
+                .putInt(KEY_PIN_FAIL_COUNT, 0)
+                .putLong(KEY_PIN_LOCKOUT_UNTIL, 0L)
+                .apply()
+            return PinVerifyOutcome.Success
+        }
+        val fails = prefs.getInt(KEY_PIN_FAIL_COUNT, 0) + 1
+        if (fails >= MAX_PIN_ATTEMPTS) {
+            prefs.edit()
+                .putInt(KEY_PIN_FAIL_COUNT, 0)
+                .putLong(KEY_PIN_LOCKOUT_UNTIL, nowEpochSec + PIN_LOCKOUT_SECONDS)
+                .apply()
+            return PinVerifyOutcome.LockedOut(PIN_LOCKOUT_SECONDS.toInt())
+        }
+        prefs.edit().putInt(KEY_PIN_FAIL_COUNT, fails).apply()
+        return PinVerifyOutcome.Invalid(MAX_PIN_ATTEMPTS - fails)
     }
 
     fun getTotpSecret(): String = synchronized(lock) {
@@ -434,6 +468,72 @@ class PolicyStore private constructor(appContext: Context) {
         prefs.edit().putString(KEY_TIME_PRESETS_JSON, arr.toString()).apply()
     }
 
+    // ---- 可选「跨分类总时长上限池」管理 ----
+
+    fun getQuotaPools(): List<QuotaPoolConfig> = synchronized(lock) {
+        val raw = prefs.getString(KEY_QUOTA_POOLS_JSON, null) ?: return emptyList()
+        runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(QuotaPoolConfig.fromJson(it)) }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun upsertQuotaPool(pool: QuotaPoolConfig) = synchronized(lock) {
+        val list = getQuotaPools().toMutableList()
+        val idx = list.indexOfFirst { it.id == pool.id }
+        if (idx >= 0) list[idx] = pool else list.add(pool)
+        persistQuotaPoolsLocked(list)
+    }
+
+    fun deleteQuotaPool(poolId: String): Boolean = synchronized(lock) {
+        val list = getQuotaPools().toMutableList()
+        val removed = list.removeAll { it.id == poolId }
+        if (removed) persistQuotaPoolsLocked(list)
+        removed
+    }
+
+    private fun persistQuotaPoolsLocked(pools: List<QuotaPoolConfig>) {
+        val arr = JSONArray()
+        pools.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_QUOTA_POOLS_JSON, arr.toString()).apply()
+    }
+
+    /** 计算指定总时长池内所有分类在今天的累计已用秒数 */
+    fun computeQuotaPoolUsedSec(
+        pool: QuotaPoolConfig,
+        states: Map<String, AppRuntimeState>,
+        todayKey: String,
+        overrideKey: String? = null,
+        overrideState: AppRuntimeState? = null
+    ): Int {
+        val catMap = getCategoryMap()
+        val rulesByCat = getAllRules().values.groupBy { it.categoryId }
+        var total = 0
+        for (catId in pool.categoryIds.distinct()) {
+            val cat = catMap[catId] ?: continue
+            if (cat.sharedTimingEnabled) {
+                val k = AppRuntimeState.categoryStateKey(catId)
+                val st = if (k == overrideKey && overrideState != null) overrideState else states[k]
+                if (st != null && st.dateKey == todayKey) {
+                    total += st.todayUsedSec
+                }
+            } else {
+                val catRules = rulesByCat[catId].orEmpty()
+                for (r in catRules) {
+                    val st = if (r.packageName == overrideKey && overrideState != null) overrideState else states[r.packageName]
+                    if (st != null && st.dateKey == todayKey) {
+                        total += st.todayUsedSec
+                    }
+                }
+            }
+        }
+        return total
+    }
+
     // ---- 动态自定义分类管理 ----
 
     fun getCategories(): List<CategoryConfig> = synchronized(lock) {
@@ -630,6 +730,10 @@ class PolicyStore private constructor(appContext: Context) {
             getSpecialScenarios().forEach { scenariosArr.put(it.toJson()) }
             put("specialScenarios", scenariosArr)
 
+            val poolsArr = JSONArray()
+            getQuotaPools().forEach { poolsArr.put(it.toJson()) }
+            put("quotaPools", poolsArr)
+
             put("sleepSchedule", getSleepSchedule().toJson())
             put("activeScenarioId", activeScenarioId)
             put("warningLeadSec", warningLeadSec)
@@ -725,6 +829,15 @@ class PolicyStore private constructor(appContext: Context) {
                     }
                 }
                 if (list.isNotEmpty()) persistSpecialScenariosLocked(list)
+            }
+
+            root.optJSONArray("quotaPools")?.let { arr ->
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { add(QuotaPoolConfig.fromJson(it)) }
+                    }
+                }
+                persistQuotaPoolsLocked(list)
             }
 
             root.optJSONObject("sleepSchedule")?.let {
@@ -898,7 +1011,7 @@ class PolicyStore private constructor(appContext: Context) {
 
         val effectiveSchedule = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
 
-        val eval = SessionStateMachine.evaluateSchedule(
+        var eval = SessionStateMachine.evaluateSchedule(
             allowedInLauncher = rule.allowedInLauncher,
             schedule = effectiveSchedule,
             rawState = targetState,
@@ -912,6 +1025,32 @@ class PolicyStore private constructor(appContext: Context) {
             deltaSec = deltaSec,
             warningLeadSec = warningLeadSec
         )
+
+        // 叠加可选的「跨分类总时长上限池」约束（口令临时加时期间豁免）
+        val hasActiveBonus = maxOf(eval.updatedState.bonusGraceUntilEpochSec, appOwnBonus) > nowEpochSec
+        if (eval.isAllowedNow && !hasActiveBonus) {
+            val matchingPools = getQuotaPools().filter { it.enabled && rule.categoryId in it.categoryIds && it.dailyLimitSec > 0 }
+            val todayKey = today.toString()
+            for (pool in matchingPools) {
+                val poolUsed = computeQuotaPoolUsedSec(
+                    pool = pool,
+                    states = states,
+                    todayKey = todayKey,
+                    overrideKey = stateKey,
+                    overrideState = eval.updatedState
+                )
+                eval = SessionStateMachine.applySharedPoolCap(
+                    eval = eval,
+                    poolName = pool.name,
+                    poolDailyLimitSec = pool.dailyLimitSec,
+                    poolUsedSec = poolUsed,
+                    hasActiveBonusGrace = false,
+                    isForegroundTick = isForegroundTick,
+                    warningLeadSec = warningLeadSec
+                )
+                if (!eval.isAllowedNow) break
+            }
+        }
         return stateKey to eval
     }
 
@@ -1039,6 +1178,11 @@ class PolicyStore private constructor(appContext: Context) {
         private const val PREF_NAME = "pad_time_guard_store"
         private const val KEY_PIN_SALT = "pin_salt"
         private const val KEY_PIN_HASH = "pin_hash"
+        private const val KEY_PIN_FAIL_COUNT = "pin_fail_count"
+        private const val KEY_PIN_LOCKOUT_UNTIL = "pin_lockout_until"
+        private const val MAX_PIN_ATTEMPTS = 5
+        private const val PIN_LOCKOUT_SECONDS = 60L
+        private const val KEY_QUOTA_POOLS_JSON = "quota_pools_json"
         private const val KEY_TOTP_SECRET = "totp_secret"
         private const val KEY_CONSUMED_TOTP = "consumed_totp_tokens"
         private const val KEY_TOTP_FAIL_COUNT = "totp_fail_count"

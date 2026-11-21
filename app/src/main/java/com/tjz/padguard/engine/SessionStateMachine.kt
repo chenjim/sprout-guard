@@ -13,6 +13,7 @@ sealed class BlockReason {
     data class OutsideTimeWindow(val allowedDesc: String) : BlockReason()
     data class InCooldown(val remainingCooldownSec: Int) : BlockReason()
     data class DailyQuotaExhausted(val quotaSec: Int) : BlockReason()
+    data class SharedPoolExhausted(val poolName: String, val limitSec: Int) : BlockReason()
 }
 
 data class AppEvaluation(
@@ -26,6 +27,50 @@ data class AppEvaluation(
 )
 
 object SessionStateMachine {
+
+    /**
+     * 叠加可选「跨分类总时长上限池」约束（纯函数，便于单元测试验证）：
+     * - 仅在应用当前放行、未处于口令临时加时豁免、且总池已启用且有上限时生效；
+     * - 若池内所有分类今日合计已用时长达到总池上限，立即拦截并给出 SharedPoolExhausted；
+     * - 否则将有效剩余时长收紧至 min(自身剩余, 池剩余)，并在临近池上限时触发保存提醒。
+     */
+    fun applySharedPoolCap(
+        eval: AppEvaluation,
+        poolName: String,
+        poolDailyLimitSec: Int,
+        poolUsedSec: Int,
+        hasActiveBonusGrace: Boolean,
+        isForegroundTick: Boolean,
+        warningLeadSec: Int = 60
+    ): AppEvaluation {
+        if (!eval.isAllowedNow || hasActiveBonusGrace || poolDailyLimitSec <= 0) return eval
+        val poolRemainSec = (poolDailyLimitSec - poolUsedSec).coerceAtLeast(0)
+        if (poolRemainSec <= 0) {
+            return eval.copy(
+                isAllowedNow = false,
+                blockReason = BlockReason.SharedPoolExhausted(poolName, poolDailyLimitSec),
+                effectiveRemainingSec = 0,
+                shouldWarnHeadsUp = false,
+                justTriggeredFuse = isForegroundTick,
+                isUnlimitedAndFree = false
+            )
+        }
+        val tightenedRemain = minOf(eval.effectiveRemainingSec ?: poolRemainSec, poolRemainSec)
+        val shouldWarnPool = isForegroundTick &&
+            poolRemainSec in 1..warningLeadSec &&
+            !eval.updatedState.warnedInCurrentSession
+        val nextState = if (shouldWarnPool) {
+            eval.updatedState.copy(warnedInCurrentSession = true)
+        } else {
+            eval.updatedState
+        }
+        return eval.copy(
+            updatedState = nextState,
+            effectiveRemainingSec = tightenedRemain,
+            shouldWarnHeadsUp = eval.shouldWarnHeadsUp || shouldWarnPool,
+            isUnlimitedAndFree = false
+        )
+    }
 
     /** 兼容旧版直接传入 AppRule 的调用（单元测试兼容） */
     fun evaluateAndStep(

@@ -3,11 +3,13 @@ package com.tjz.padguard
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import com.tjz.padguard.security.CrashGuardHandler
 
 class PadGuardApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashGuardHandler.install(this)
         ensureNotificationChannels()
     }
 

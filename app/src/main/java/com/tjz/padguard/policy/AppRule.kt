@@ -304,6 +304,48 @@ data class SingleAppFocusConfig(
 }
 
 /**
+ * 可选的「跨分类总时长上限池」：
+ * 例如将「视频（自身日限 30 分）」与「游戏（自身日限 20 分）」纳入「娱乐总池（合计上限 40 分）」，
+ * 既可各自独立控时，也可按需共享一层总时长上限，由家长自由决定。
+ */
+data class QuotaPoolConfig(
+    val id: String,
+    val name: String,
+    val categoryIds: List<String>,
+    val dailyLimitSec: Int,
+    val enabled: Boolean = true
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        val arr = JSONArray()
+        categoryIds.distinct().forEach { arr.put(it) }
+        put("categoryIds", arr)
+        put("dailyLimitSec", dailyLimitSec)
+        put("enabled", enabled)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): QuotaPoolConfig {
+            val arr = obj.optJSONArray("categoryIds") ?: JSONArray()
+            val ids = buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i, "").trim()
+                    if (v.isNotBlank()) add(v)
+                }
+            }.distinct()
+            return QuotaPoolConfig(
+                id = obj.getString("id"),
+                name = obj.optString("name", "共享总时长池"),
+                categoryIds = ids,
+                dailyLimitSec = obj.optInt("dailyLimitSec", 40 * 60).coerceAtLeast(60),
+                enabled = obj.optBoolean("enabled", true)
+            )
+        }
+    }
+}
+
+/**
  * 家长可自由增删改名、选色、配置多情景规则与共享计时的动态应用分类
  */
 data class CategoryConfig(

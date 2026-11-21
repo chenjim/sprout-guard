@@ -22,6 +22,7 @@ import com.tjz.padguard.PadGuardApp
 import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.audit.CrashLogStore
 import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.kiosk.KioskController
@@ -29,6 +30,7 @@ import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.security.CrashGuardHandler
 import com.tjz.padguard.ui.BlockOverlayActivity
 import com.tjz.padguard.ui.KidsLauncherActivity
 import com.tjz.padguard.updater.SilentApkUpdater
@@ -75,7 +77,12 @@ class UsageMonitorService : Service() {
         override fun run() {
             val pm = getSystemService(PowerManager::class.java)
             if (pm?.isInteractive == true) {
-                onOneSecondTick()
+                runCatching {
+                    onOneSecondTick()
+                }.onFailure { e ->
+                    CrashLogStore.get(this@UsageMonitorService)
+                        .recordException(this@UsageMonitorService, "CAUGHT", Thread.currentThread().name, e)
+                }
                 mainHandler.postDelayed(this, 1000L)
             }
         }
@@ -125,7 +132,17 @@ class UsageMonitorService : Service() {
         flushTrackedSession(System.currentTimeMillis() / 1000L)
         stopTickLoop()
         runCatching { unregisterReceiver(screenReceiver) }
+        if (PolicyStore.get(this).isKioskLockedMode) {
+            CrashGuardHandler.scheduleCrashAutoRecovery(this, delayMs = 2000L)
+        }
         super.onDestroy()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (PolicyStore.get(this).isKioskLockedMode) {
+            CrashGuardHandler.scheduleCrashAutoRecovery(this, delayMs = 1200L)
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -405,6 +422,8 @@ class UsageMonitorService : Service() {
                 "单次使用时间已满，需休息 ${TimeFormatters.formatRemainShort(reason.remainingCooldownSec)}"
             is BlockReason.DailyQuotaExhausted ->
                 "今日累计可用时长（${reason.quotaSec / 60} 分钟）已用完，明天再来吧"
+            is BlockReason.SharedPoolExhausted ->
+                "「${reason.poolName}」今日合计上限（${reason.limitSec / 60} 分钟）已用满，明天再来吧"
             is BlockReason.OutsideTimeWindow ->
                 "当前不在开放时段（允许时段：${reason.allowedDesc}）"
             else ->

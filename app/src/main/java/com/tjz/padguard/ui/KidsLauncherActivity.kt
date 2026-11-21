@@ -54,6 +54,7 @@ import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.AppRuntimeState
 import com.tjz.padguard.policy.CategoryConfig
 import com.tjz.padguard.policy.GuardMode
+import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.ScheduleRule
 import com.tjz.padguard.policy.SpecialScenario
@@ -401,6 +402,13 @@ class KidsLauncherActivity : AppCompatActivity() {
                 badgeBgColor = Color.parseColor("#FDECEB")
                 countdownText = null
                 statusDetail = "今日累计已满 ${reason.quotaSec / 60} 分钟，明天 00:00 重置"
+            }
+            is BlockReason.SharedPoolExhausted -> {
+                badgeText = "共享总池已满"
+                badgeColorRes = R.color.apple_red
+                badgeBgColor = Color.parseColor("#FDECEB")
+                countdownText = null
+                statusDetail = "「${reason.poolName}」今日合计已满 ${reason.limitSec / 60} 分钟，明天 00:00 重置"
             }
             is BlockReason.SleepTime -> {
                 badgeText = "睡眠保护时段"
@@ -1425,13 +1433,20 @@ class KidsLauncherActivity : AppCompatActivity() {
             minLength = 4,
             maxLength = 8
         ) { pin, dismiss, showError ->
-            if (store.verifyPin(pin)) {
-                AuditLogStore.get(this).logEvent(AuditEventType.PIN_SUCCESS, "家长密码验证通过", "用途：$purpose")
-                dismiss()
-                onVerified()
-            } else {
-                AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "家长密码输入错误", "用途：$purpose（输入长度 ${pin.length} 位）")
-                showError("家长密码错误，请重试")
+            when (val outcome = store.verifyPinWithLockout(pin)) {
+                is PinVerifyOutcome.Success -> {
+                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_SUCCESS, "家长密码验证通过", "用途：$purpose")
+                    dismiss()
+                    onVerified()
+                }
+                is PinVerifyOutcome.LockedOut -> {
+                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "家长密码连续输错已锁定", "用途：$purpose（剩余 ${outcome.remainingSec} 秒）")
+                    showError("连续输错过多，请 ${outcome.remainingSec} 秒后再试")
+                }
+                is PinVerifyOutcome.Invalid -> {
+                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "家长密码输入错误", "用途：$purpose（剩余 ${outcome.remainingAttempts} 次机会）")
+                    showError("家长密码错误（还可重试 ${outcome.remainingAttempts} 次）")
+                }
             }
         }
     }
@@ -1701,6 +1716,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                     is BlockReason.SleepTime -> "睡眠时段 ${r.windowDesc}"
                     is BlockReason.InCooldown -> "冷却剩 ${TimeFormatters.formatRemainShort(r.remainingCooldownSec)}"
                     is BlockReason.DailyQuotaExhausted -> "今日额度已用满"
+                    is BlockReason.SharedPoolExhausted -> "「${r.poolName}」今日已满"
                     is BlockReason.OutsideTimeWindow -> "开放 ${r.allowedDesc}"
                     else -> "当前暂不可用"
                 }
