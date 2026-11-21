@@ -1784,7 +1784,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             title = "扫码绑定家长手机",
             primaryTabLabel = "通用码（家里/出门）",
             primaryUrl = onlineUrl,
-            primaryHint = "推荐：手机相机扫一扫即可绑定，家里 Wi-Fi 与出门 4G/5G 通用；网页顶部可一键切「局域网直连」",
+            primaryHint = "手机相机扫一扫即可直接连接控制（免输口令，家里 Wi-Fi 与出门 4G/5G 通用）；网页顶部可一键切「局域网直连」",
             secondaryTabLabel = "纯局域网直连",
             secondaryUrl = lanUrl.ifBlank { null },
             secondaryHint = if (primaryIp != null) {
@@ -1792,10 +1792,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             } else {
                 "暂未检测到局域网 IP"
             },
-            generatedPassphrase = displayPassphrase,
-            extraInfo = "控制台网址：${mqttCfg.effectiveConsoleBaseUrl()}" +
-                (if (primaryIp != null) "\n局域网地址：http://$primaryIp:$port" else "") +
-                "\n（电脑端可在控制台网页点「反向扫码登录」，再用平板「高级远程设置 → 扫电脑二维码登录」免复制绑定）"
+            generatedPassphrase = null,
+            extraInfo = "256-bit 端到端加密（#cfg 参数仅存手机浏览器本地，绝不上传服务器；随时可在高级远程设置一键重置密钥作废旧码）"
         )
     }
 

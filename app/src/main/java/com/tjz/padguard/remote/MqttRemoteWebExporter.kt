@@ -59,7 +59,17 @@ object MqttRemoteWebExporter {
         versionCode: Int = 0,
         lanUrl: String = ""
     ): String {
-        val json = buildOnlineConfigJson(cfg, pinSalt, pinMode, deviceLabel, appVersion, versionCode, lanUrl)
+        val keyHex = if (cfg.hasHardenedPassphrase()) cfg.e2eeKeyHex else ""
+        val json = buildOnlineConfigJson(
+            cfg = cfg,
+            pinSalt = pinSalt,
+            pinMode = pinMode,
+            deviceLabel = deviceLabel,
+            appVersion = appVersion,
+            versionCode = versionCode,
+            lanUrl = lanUrl,
+            sessionKeyHex = keyHex
+        )
         val encoded = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(json.toByteArray(StandardCharsets.UTF_8))
         return "${cfg.effectiveConsoleBaseUrl()}#cfg=$encoded"
