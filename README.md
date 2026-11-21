@@ -65,12 +65,12 @@
 
 ## 快速安装与授权（2 种方式）
 
-### 方式一：AI Agent 低门槛一键代办（最推荐，适合非技术家长）
+### 方式一：AI Agent 低门槛一键代办（最推荐，适合非技术家长，全程免翻墙）
 
-如果你电脑上装了 **WorkBuddy、Cursor、Claude Code、Antigravity** 等桌面 AI Agent 工具：
+如果电脑还没有桌面 AI 助手，可先免费安装腾讯官方 **[WorkBuddy（官网直达 ↗）](https://www.workbuddy.cn/)**（支持 Windows / Mac，免翻墙），或使用 Cursor / Claude Code / Antigravity：
 1. 用数据线把手机/平板连上电脑；
-2. 打开 [`docs/AGENT_SETUP_PROMPT.md`](docs/AGENT_SETUP_PROMPT.md)，复制里面的现成 Prompt 发给 Agent；
-3. Agent 会自动帮你安装 `adb`、识别设备品牌、手把手引导你打开对应开关并完成安装与 Device Owner 授权。
+2. 打开在线门户 [一键复制 Prompt](https://altjz.gitlab.io/apk-dist/#install)（或 [`docs/AGENT_SETUP_PROMPT.md`](docs/AGENT_SETUP_PROMPT.md)）发给 Agent；
+3. Agent 会自动从国内直连 CDN 下载约 7MB 官方绿色版 `adb`（无需翻墙、无需安装 Homebrew / Android Studio）、自动识别设备品牌、手把手引导你打开对应开关并完成安装与 Device Owner 授权。
 
 ### 方式二：命令行一键脚本
 
@@ -79,7 +79,7 @@ chmod +x scripts/activate_device_owner.sh
 ./scripts/activate_device_owner.sh path/to/pad-time-guard.apk
 ```
 
-终端提示 `✅ 激活成功！` 后，打开设备上的「专注守护」设好家长密码、按需录入家长人脸，关闭「USB 调试」即可移交使用。
+终端提示 `✅ 激活成功！` 后，打开设备上的「青芽」设好家长密码、按需录入家长人脸，关闭「USB 调试」即可移交使用。
 
 ---
 
