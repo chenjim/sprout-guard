@@ -48,25 +48,25 @@ data class WxPusherConfig(
     val dailyReportMinute: Int = 0,
     val lastDailyReportDate: String = ""
 ) {
-    fun effectiveAppToken(builtInDefault: String = BuildConfig.WXPUSHER_DEFAULT_APP_TOKEN): String =
+    fun effectiveAppToken(builtInDefault: String = builtInDefaultAppToken()): String =
         resolveEffectiveAppToken(appToken, builtInDefault)
 
-    fun hasAppToken(builtInDefault: String = BuildConfig.WXPUSHER_DEFAULT_APP_TOKEN): Boolean =
+    fun hasAppToken(builtInDefault: String = builtInDefaultAppToken()): Boolean =
         effectiveAppToken(builtInDefault).isNotBlank()
 
-    fun isUsingBuiltInToken(builtInDefault: String = BuildConfig.WXPUSHER_DEFAULT_APP_TOKEN): Boolean =
+    fun isUsingBuiltInToken(builtInDefault: String = builtInDefaultAppToken()): Boolean =
         appToken.isBlank() && builtInDefault.trim().isNotBlank()
 
-    fun hasAnyRecipient(builtInDefault: String = BuildConfig.WXPUSHER_DEFAULT_APP_TOKEN): Boolean =
+    fun hasAnyRecipient(builtInDefault: String = builtInDefaultAppToken()): Boolean =
         (hasAppToken(builtInDefault) && parents.isNotEmpty()) || spts.isNotEmpty()
 
-    fun isActive(builtInDefault: String = BuildConfig.WXPUSHER_DEFAULT_APP_TOKEN): Boolean =
+    fun isActive(builtInDefault: String = builtInDefaultAppToken()): Boolean =
         enabled && hasAnyRecipient(builtInDefault)
 
     fun dailyReportTimeText(): String =
         String.format("%02d:%02d", dailyReportHour.coerceIn(0, 23), dailyReportMinute.coerceIn(0, 59))
 
-    fun recipientSummary(builtInDefault: String = BuildConfig.WXPUSHER_DEFAULT_APP_TOKEN): String {
+    fun recipientSummary(builtInDefault: String = builtInDefaultAppToken()): String {
         val parts = mutableListOf<String>()
         if (parents.isNotEmpty()) {
             val names = parents.joinToString("、") { it.name }
@@ -112,6 +112,36 @@ data class WxPusherConfig(
 
     companion object {
         const val MAX_RECIPIENTS = 10
+
+        private val cachedBuiltInToken: String by lazy {
+            decodeObfuscatedToken(BuildConfig.WXPUSHER_TOKEN_MASK, BuildConfig.WXPUSHER_TOKEN_DATA)
+        }
+
+        fun builtInDefaultAppToken(): String = cachedBuiltInToken
+
+        /** 运行时还原编译期 XOR + 位置盐混淆后的内置 AppToken（与 app/build.gradle.kts 算法一一对应） */
+        fun decodeObfuscatedToken(mask: IntArray, data: IntArray): String {
+            if (mask.isEmpty() || data.isEmpty()) return ""
+            val out = ByteArray(data.size)
+            for (i in data.indices) {
+                val m = mask[i % mask.size] and 0xFF
+                val salt = ((i * 31) + 73) and 0xFF
+                out[i] = ((data[i] xor m xor salt) and 0xFF).toByte()
+            }
+            return String(out, Charsets.UTF_8).trim()
+        }
+
+        fun encodeObfuscatedToken(rawToken: String, mask: IntArray): IntArray {
+            val clean = rawToken.trim()
+            if (clean.isEmpty() || mask.isEmpty()) return IntArray(0)
+            val rawBytes = clean.toByteArray(Charsets.UTF_8)
+            return IntArray(rawBytes.size) { i ->
+                val b = rawBytes[i].toInt() and 0xFF
+                val m = mask[i % mask.size] and 0xFF
+                val salt = ((i * 31) + 73) and 0xFF
+                b xor m xor salt
+            }
+        }
 
         fun resolveEffectiveAppToken(manualToken: String, builtInToken: String): String {
             val manual = manualToken.trim()
