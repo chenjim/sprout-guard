@@ -31,6 +31,7 @@ import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.remote.LanRemoteServer
+import com.tjz.padguard.remote.MqttRemoteClient
 import com.tjz.padguard.security.CrashGuardHandler
 import com.tjz.padguard.ui.BlockOverlayActivity
 import com.tjz.padguard.ui.KidsLauncherActivity
@@ -44,6 +45,7 @@ class UsageMonitorService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lanRemoteServer: LanRemoteServer? = null
+    private var mqttRemoteClient: MqttRemoteClient? = null
     private var activeForegroundPkg: String? = null
     private var lastQueryEndMs: Long = 0L
     private var lastPolicySyncEpochSec: Long = 0L
@@ -135,6 +137,8 @@ class UsageMonitorService : Service() {
     override fun onDestroy() {
         lanRemoteServer?.stop()
         lanRemoteServer = null
+        mqttRemoteClient?.stop()
+        mqttRemoteClient = null
         flushTrackedSession(System.currentTimeMillis() / 1000L)
         stopTickLoop()
         runCatching { unregisterReceiver(screenReceiver) }
@@ -549,6 +553,17 @@ class UsageMonitorService : Service() {
         } else {
             lanRemoteServer?.stop()
             lanRemoteServer = null
+        }
+
+        val mqttCfg = store.getMqttRemoteConfig()
+        if (mqttCfg.enabled && mqttCfg.host.isNotBlank()) {
+            val client = mqttRemoteClient ?: MqttRemoteClient(applicationContext).also { mqttRemoteClient = it }
+            if (!client.isRunning()) {
+                client.start()
+            }
+        } else {
+            mqttRemoteClient?.stop()
+            mqttRemoteClient = null
         }
     }
 
