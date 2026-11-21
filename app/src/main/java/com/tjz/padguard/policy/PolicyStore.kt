@@ -10,6 +10,7 @@ import com.tjz.padguard.engine.AppEvaluation
 import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.remote.MqttRemoteConfig
+import com.tjz.padguard.remote.WxPusherConfig
 import com.tjz.padguard.security.PinInputMode
 import com.tjz.padguard.security.SecurityQuestionManager
 import com.tjz.padguard.security.StoredSecurityQuestion
@@ -230,6 +231,17 @@ class PolicyStore private constructor(appContext: Context) {
 
     fun saveMqttRemoteConfig(config: MqttRemoteConfig) = synchronized(lock) {
         prefs.edit().putString(KEY_MQTT_REMOTE_JSON, config.toJson().toString()).apply()
+    }
+
+    fun getWxPusherConfig(): WxPusherConfig = synchronized(lock) {
+        val raw = prefs.getString(KEY_WXPUSHER_CONFIG_JSON, null)
+        if (raw.isNullOrBlank()) return WxPusherConfig()
+        runCatching { WxPusherConfig.fromJson(JSONObject(raw)) }
+            .getOrElse { WxPusherConfig() }
+    }
+
+    fun saveWxPusherConfig(config: WxPusherConfig) = synchronized(lock) {
+        prefs.edit().putString(KEY_WXPUSHER_CONFIG_JSON, config.toJson().toString()).apply()
     }
 
     /** 安全加固版家长密码校验：连续输错 5 次锁定 60 秒，防止暴力穷举 */
@@ -1456,6 +1468,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_LAN_REMOTE_PORT = "lan_remote_port"
         private const val KEY_LAN_REMOTE_SECRET = "lan_remote_secret"
         private const val KEY_MQTT_REMOTE_JSON = "mqtt_remote_config_json"
+        private const val KEY_WXPUSHER_CONFIG_JSON = "wxpusher_config_json"
         const val DEFAULT_LAN_REMOTE_PORT = 8765
         private const val BACKUP_FORMAT_TAG = "pad_time_guard_backup"
         private const val BACKUP_SCHEMA_VERSION = 1

@@ -32,6 +32,7 @@ import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.remote.LanRemoteServer
 import com.tjz.padguard.remote.MqttRemoteClient
+import com.tjz.padguard.remote.WxPusherClient
 import com.tjz.padguard.security.CrashGuardHandler
 import com.tjz.padguard.ui.BlockOverlayActivity
 import com.tjz.padguard.ui.KidsLauncherActivity
@@ -50,6 +51,7 @@ class UsageMonitorService : Service() {
     private var lastQueryEndMs: Long = 0L
     private var lastPolicySyncEpochSec: Long = 0L
     private var lastRelockAttemptEpochSec: Long = 0L
+    private var lastDailyReportCheckEpochSec: Long = 0L
     private val updateCheckInFlight = AtomicBoolean(false)
 
     // 详尽会话追踪状态（用于每日报表与时间轴审计）
@@ -227,10 +229,12 @@ class UsageMonitorService : Service() {
         // 每 12 小时静默检查一次自动更新（仅在停留在主桌面时触发，避免打断学习）
         maybeRunBackgroundSilentUpdate(store, nowEpochSec)
 
-        if (!hasUsagePerm) return
-
         val today = LocalDate.now()
         val nowTime = LocalTime.now()
+        maybeSendDailyWechatReport(store, nowEpochSec, today, nowTime)
+
+        if (!hasUsagePerm) return
+
         val minuteOfDay = nowTime.hour * 60 + nowTime.minute
 
         val states = store.getAllStates().toMutableMap()
@@ -335,6 +339,27 @@ class UsageMonitorService : Service() {
             lastPolicySyncEpochSec = nowEpochSec
             KioskController.syncEnforcementPolicies(this)
         }
+    }
+
+    private fun maybeSendDailyWechatReport(
+        store: PolicyStore,
+        nowEpochSec: Long,
+        today: LocalDate,
+        nowTime: LocalTime
+    ) {
+        if ((nowEpochSec - lastDailyReportCheckEpochSec) < 30L) return
+        lastDailyReportCheckEpochSec = nowEpochSec
+        val wxCfg = store.getWxPusherConfig()
+        if (!wxCfg.isActive() || !wxCfg.notifyDailyReport) return
+        val todayKey = today.toString()
+        if (wxCfg.lastDailyReportDate == todayKey) return
+        val nowMin = nowTime.hour * 60 + nowTime.minute
+        val targetMin = wxCfg.dailyReportHour.coerceIn(0, 23) * 60 + wxCfg.dailyReportMinute.coerceIn(0, 59)
+        if (nowMin < targetMin) return
+
+        // 先落盘标记当日已触发，避免 30 秒后重复推送
+        store.saveWxPusherConfig(wxCfg.copy(lastDailyReportDate = todayKey))
+        WxPusherClient.sendDailyReportAsync(applicationContext, todayKey, manual = false)
     }
 
     private fun maybeRunBackgroundSilentUpdate(store: PolicyStore, nowEpochSec: Long) {

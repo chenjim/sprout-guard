@@ -197,6 +197,12 @@ class MqttRemoteClient(private val appContext: Context) {
                     "公网远程通道触发防爆破熔断",
                     "连续收到 5 次非法密文，已自动断开 MQTT 并静默锁定 10 分钟"
                 )
+                WxPusherClient.sendSecurityAlertAsync(
+                    appContext,
+                    alertKey = "mqtt_brute_force_tripped",
+                    title = "公网远程通道触发防爆破熔断",
+                    detail = "连续收到 5 次非法密文，已自动断开公网 MQTT 并静默锁定 10 分钟"
+                )
                 return true
             }
             return false

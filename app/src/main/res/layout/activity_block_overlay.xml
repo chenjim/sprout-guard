@@ -61,6 +61,16 @@
                 android:textSize="15sp" />
 
             <Button
+                android:id="@+id/btnRequestBonusWechat"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="10dp"
+                android:text="微信向家长申请加时"
+                android:textSize="14.5sp"
+                android:visibility="gone" />
+
+            <Button
                 android:id="@+id/btnEnterTotpCode"
                 style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                 android:layout_width="match_parent"
