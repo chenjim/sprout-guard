@@ -177,10 +177,19 @@ data class ScheduleRule(
     val cooldownSec: Int = 25 * 60,
     val mergeWindowSec: Int = 5 * 60,
     val dailyQuotaSec: Int = 30 * 60, // 0 表示当日总时长不限
-    val allowedWindows: List<TimeWindow> = emptyList()
+    val allowedWindows: List<TimeWindow> = emptyList(),
+    val blocked: Boolean = false // true 表示该时段完全禁止使用（如游戏周一至周五不许玩）
 ) {
     val isCompletelyUnlimited: Boolean
-        get() = singleSessionLimitSec <= 0 && dailyQuotaSec <= 0 && allowedWindows.isEmpty()
+        get() = !blocked && singleSessionLimitSec <= 0 && dailyQuotaSec <= 0 && allowedWindows.isEmpty()
+
+    fun describeShort(): String {
+        if (blocked) return "禁止使用"
+        if (isCompletelyUnlimited) return "不限时"
+        val single = if (singleSessionLimitSec > 0) "${singleSessionLimitSec / 60}分/休${cooldownSec / 60}分" else "单次不限"
+        val daily = if (dailyQuotaSec > 0) " · 日限${dailyQuotaSec / 60}分" else ""
+        return "$single$daily"
+    }
 
     fun formatWindowsInput(): String =
         allowedWindows.joinToString(", ") { it.formatDisplay() }
@@ -190,6 +199,7 @@ data class ScheduleRule(
         put("cooldownSec", cooldownSec)
         put("mergeWindowSec", mergeWindowSec)
         put("dailyQuotaSec", dailyQuotaSec)
+        put("blocked", blocked)
         val arr = JSONArray()
         allowedWindows.forEach { arr.put(it.toJson()) }
         put("allowedWindows", arr)
@@ -201,7 +211,17 @@ data class ScheduleRule(
             cooldownSec = 0,
             mergeWindowSec = 300,
             dailyQuotaSec = 0,
-            allowedWindows = emptyList()
+            allowedWindows = emptyList(),
+            blocked = false
+        )
+
+        fun blocked() = ScheduleRule(
+            singleSessionLimitSec = 0,
+            cooldownSec = 0,
+            mergeWindowSec = 300,
+            dailyQuotaSec = 0,
+            allowedWindows = emptyList(),
+            blocked = true
         )
 
         fun fromJson(obj: JSONObject): ScheduleRule {
@@ -216,7 +236,8 @@ data class ScheduleRule(
                 cooldownSec = obj.optInt("cooldownSec", 25 * 60).coerceAtLeast(0),
                 mergeWindowSec = obj.optInt("mergeWindowSec", 300).coerceAtLeast(30),
                 dailyQuotaSec = obj.optInt("dailyQuotaSec", 30 * 60).coerceAtLeast(0),
-                allowedWindows = windows
+                allowedWindows = windows,
+                blocked = obj.optBoolean("blocked", false)
             )
         }
     }
@@ -543,8 +564,15 @@ data class AppRule(
     val mergeWindowSec: Int = 300,
     val weekdayDailyQuotaSec: Int = 30 * 60,
     val weekendDailyQuotaSec: Int = 60 * 60,
-    val allowedWindows: List<TimeWindow> = emptyList()
+    val allowedWindows: List<TimeWindow> = emptyList(),
+    val weekdayBlocked: Boolean = false,
+    val weekendBlocked: Boolean = false
 ) {
+    fun isBlockedFor(date: LocalDate): Boolean {
+        val isWeekend = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
+        return if (isWeekend) weekendBlocked else weekdayBlocked
+    }
+
     fun dailyQuotaFor(date: LocalDate): Int {
         val isWeekend = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
         return if (isWeekend) weekendDailyQuotaSec else weekdayDailyQuotaSec
@@ -578,7 +606,8 @@ data class AppRule(
                 cooldownSec = cooldownSec,
                 mergeWindowSec = mergeWindowSec,
                 dailyQuotaSec = dailyQuotaFor(today),
-                allowedWindows = allowedWindows
+                allowedWindows = allowedWindows,
+                blocked = isBlockedFor(today)
             )
         }
 
@@ -608,6 +637,8 @@ data class AppRule(
         put("mergeWindowSec", mergeWindowSec)
         put("weekdayDailyQuotaSec", weekdayDailyQuotaSec)
         put("weekendDailyQuotaSec", weekendDailyQuotaSec)
+        put("weekdayBlocked", weekdayBlocked)
+        put("weekendBlocked", weekendBlocked)
         val arr = JSONArray()
         allowedWindows.forEach { arr.put(it.toJson()) }
         put("allowedWindows", arr)
@@ -646,7 +677,9 @@ data class AppRule(
                 mergeWindowSec = obj.optInt("mergeWindowSec", 300).coerceAtLeast(30),
                 weekdayDailyQuotaSec = obj.optInt("weekdayDailyQuotaSec", 30 * 60).coerceAtLeast(0),
                 weekendDailyQuotaSec = obj.optInt("weekendDailyQuotaSec", 60 * 60).coerceAtLeast(0),
-                allowedWindows = windows
+                allowedWindows = windows,
+                weekdayBlocked = obj.optBoolean("weekdayBlocked", false),
+                weekendBlocked = obj.optBoolean("weekendBlocked", false)
             )
         }
 

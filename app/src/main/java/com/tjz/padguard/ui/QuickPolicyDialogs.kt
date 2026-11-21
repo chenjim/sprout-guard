@@ -35,39 +35,171 @@ import com.tjz.padguard.util.TimeFormatters
 import java.time.LocalDate
 
 /**
- * 供孩子首页快捷入口与家长管理台共用的分类规则 / 情景 / 单应用专注弹窗
+ * 供孩子首页快捷入口与家长管理台共用的统一模式切换、极简分类时长与单应用专注弹窗
  */
 object QuickPolicyDialogs {
 
-    fun showSwitchScenarioDialog(activity: Activity, onUpdated: () -> Unit) {
+    /** 统一描述当前最高优生效的守护模式（整机停用 / 单应用专注 / 写作业 / 情景） */
+    fun describeUnifiedGuardStatus(store: PolicyStore, today: LocalDate = LocalDate.now()): String {
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        if (store.isDeviceFrozenEffective(nowEpoch)) return "整机停用锁（仅紧急呼叫）"
+        val singleFocus = store.getSingleAppFocus()
+        if (singleFocus.active) return "单应用专注 · ${singleFocus.appLabel}"
+        if (store.homeworkStudyOnlyEnabled) return "写作业模式（仅留学习）"
+        return store.describeActiveScenario(today)
+    }
+
+    /**
+     * 统一守护模式切换弹窗：
+     * 将「日常自动 / 写作业仅留学习 / 单应用专注 / 整机停用锁 / 特殊情景」收口到同一个互斥选择面板，
+     * 彻底告别四处堆砌开关。
+     */
+    fun showUnifiedGuardModeDialog(activity: Activity, onUpdated: () -> Unit) {
         val store = PolicyStore.get(activity)
+        val today = LocalDate.now()
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        val isFrozen = store.isDeviceFrozenEffective(nowEpoch)
+        val singleFocus = store.getSingleAppFocus()
+        val homeworkOn = store.homeworkStudyOnlyEnabled
         val specials = store.getSpecialScenarios()
-        val ids = mutableListOf(SpecialScenario.ACTIVE_AUTO)
-        val labels = mutableListOf("日常自动（周一~周五工作日 / 周六日周末）")
+        val activeScenarioId = store.resolveEffectiveScenarioId(today)
+
+        data class ModeOption(val id: String, val label: String)
+        val options = mutableListOf(
+            ModeOption("AUTO", "日常自动（按工作日/周末分类规则）"),
+            ModeOption("HOMEWORK", "写作业模式（仅留「学习」分类）"),
+            ModeOption(
+                "SINGLE_FOCUS",
+                if (singleFocus.active) "单应用专注（当前：${singleFocus.appLabel}）" else "单应用专注（仅留指定 1 个软件）"
+            ),
+            ModeOption(
+                "FREEZE",
+                if (isFrozen) "整机停用锁（运行中 · 点此解除或设外出临时启用）" else "整机停用锁（含学习全锁 · 仅留亲情号与 SOS）"
+            )
+        )
         specials.forEach { sp ->
-            ids.add(sp.id)
-            labels.add("特殊情景：${sp.name}")
+            options.add(ModeOption("SCENARIO:${sp.id}", "特殊情景：${sp.name}"))
         }
-        val currentId = store.resolveEffectiveScenarioId(LocalDate.now())
-        val checkedIdx = ids.indexOf(currentId).coerceAtLeast(0)
+
+        val checkedIdx = when {
+            isFrozen -> 3
+            singleFocus.active -> 2
+            homeworkOn -> 1
+            activeScenarioId != SpecialScenario.ACTIVE_AUTO -> {
+                options.indexOfFirst { it.id == "SCENARIO:$activeScenarioId" }.coerceAtLeast(0)
+            }
+            else -> 0
+        }
 
         AlertDialog.Builder(activity)
-            .setTitle("切换当前情景（原计划自动保留）")
-            .setSingleChoiceItems(labels.toTypedArray(), checkedIdx) { dialog, which ->
-                store.activeScenarioId = ids[which]
-                store.clearTodayRewardQuotaOverride()
-                AuditLogStore.get(activity).logEvent(
-                    AuditEventType.POLICY_CHANGE,
-                    "首页快捷切换情景：${labels[which]}",
-                    "scenarioId=${ids[which]}"
-                )
-                KioskController.syncEnforcementPolicies(activity)
-                onUpdated()
-                Toast.makeText(activity, "已切换为：${labels[which]}", Toast.LENGTH_SHORT).show()
+            .setTitle("切换当前守护模式")
+            .setSingleChoiceItems(options.map { it.label }.toTypedArray(), checkedIdx) { dialog, which ->
+                val chosen = options[which]
                 dialog.dismiss()
+                when {
+                    chosen.id == "AUTO" -> {
+                        store.deviceFrozenEnabled = false
+                        store.deviceFrozenAutoRelockEpochSec = 0L
+                        store.homeworkStudyOnlyEnabled = false
+                        store.clearSingleAppFocus()
+                        store.activeScenarioId = SpecialScenario.ACTIVE_AUTO
+                        store.clearTodayRewardQuotaOverride()
+                        AuditLogStore.get(activity).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "切换守护模式：日常自动",
+                            "已恢复按工作日/周末分类规则运行"
+                        )
+                        KioskController.syncEnforcementPolicies(activity)
+                        onUpdated()
+                        Toast.makeText(activity, "已切换为：日常自动（工作日/周末）", Toast.LENGTH_SHORT).show()
+                    }
+                    chosen.id == "HOMEWORK" -> {
+                        store.deviceFrozenEnabled = false
+                        store.deviceFrozenAutoRelockEpochSec = 0L
+                        store.clearSingleAppFocus()
+                        store.homeworkStudyOnlyEnabled = true
+                        AuditLogStore.get(activity).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "切换守护模式：写作业模式（仅留学习）",
+                            "仅开放「学习」分类，其它分类已锁定"
+                        )
+                        KioskController.syncEnforcementPolicies(activity)
+                        onUpdated()
+                        Toast.makeText(activity, "已开启写作业模式：仅开放「学习」", Toast.LENGTH_SHORT).show()
+                    }
+                    chosen.id == "SINGLE_FOCUS" -> {
+                        store.deviceFrozenEnabled = false
+                        store.deviceFrozenAutoRelockEpochSec = 0L
+                        store.homeworkStudyOnlyEnabled = false
+                        showQuickSingleAppFocusDialog(activity, onUpdated)
+                    }
+                    chosen.id == "FREEZE" -> {
+                        if (isFrozen) {
+                            val opts = arrayOf(
+                                "一直解开（恢复日常管控）",
+                                "外出临时启用 2 小时后自动再锁",
+                                "外出临时启用 4 小时后自动再锁"
+                            )
+                            AlertDialog.Builder(activity)
+                                .setTitle("解除整机停用锁")
+                                .setItems(opts) { _, idx ->
+                                    store.deviceFrozenEnabled = false
+                                    val nowSec = System.currentTimeMillis() / 1000L
+                                    store.deviceFrozenAutoRelockEpochSec = when (idx) {
+                                        1 -> nowSec + 2 * 3600L
+                                        2 -> nowSec + 4 * 3600L
+                                        else -> 0L
+                                    }
+                                    AuditLogStore.get(activity).logEvent(
+                                        AuditEventType.POLICY_CHANGE,
+                                        "解除整机停用锁",
+                                        opts[idx]
+                                    )
+                                    KioskController.syncEnforcementPolicies(activity)
+                                    onUpdated()
+                                    Toast.makeText(activity, "已解除整机停用（${opts[idx]}）", Toast.LENGTH_LONG).show()
+                                }
+                                .setNegativeButton("取消", null)
+                                .show()
+                        } else {
+                            store.deviceFrozenEnabled = true
+                            store.homeworkStudyOnlyEnabled = false
+                            store.clearSingleAppFocus()
+                            AuditLogStore.get(activity).logEvent(
+                                AuditEventType.POLICY_CHANGE,
+                                "切换守护模式：整机停用锁（含学习全锁）",
+                                "仅保留紧急呼叫，不随时间到期自动解除"
+                            )
+                            KioskController.syncEnforcementPolicies(activity)
+                            onUpdated()
+                            Toast.makeText(activity, "已开启整机停用锁：含学习全锁，仅留紧急呼叫", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    chosen.id.startsWith("SCENARIO:") -> {
+                        val scId = chosen.id.removePrefix("SCENARIO:")
+                        store.deviceFrozenEnabled = false
+                        store.deviceFrozenAutoRelockEpochSec = 0L
+                        store.homeworkStudyOnlyEnabled = false
+                        store.clearSingleAppFocus()
+                        store.activeScenarioId = scId
+                        store.clearTodayRewardQuotaOverride()
+                        AuditLogStore.get(activity).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "切换守护模式：${chosen.label}",
+                            "scenarioId=$scId"
+                        )
+                        KioskController.syncEnforcementPolicies(activity)
+                        onUpdated()
+                        Toast.makeText(activity, "已切换为：${chosen.label}", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    fun showSwitchScenarioDialog(activity: Activity, onUpdated: () -> Unit) {
+        showUnifiedGuardModeDialog(activity, onUpdated)
     }
 
     fun showQuickCategoryRulesEntry(
@@ -104,28 +236,61 @@ object QuickPolicyDialogs {
     ) {
         val store = PolicyStore.get(activity)
         val latestCat = store.getCategoryMap()[category.id] ?: category
-        val today = LocalDate.now()
-        val activeScenario = store.resolveEffectiveScenarioId(today)
-        val activeKey = SpecialScenario.resolveScheduleKey(activeScenario, today)
-        val curRule = latestCat.ruleForScenario(activeKey)
-        val presets = store.getTimePresets()
+        val presets = store.getTimePresets().filter { !it.isUnlimited }
         val specials = store.getSpecialScenarios()
 
         val density = activity.resources.displayMetrics.density
         fun dp(v: Int) = (v * density + 0.5f).toInt()
+        val brandBlue = ContextCompat.getColor(activity, R.color.brand_primary)
+        val inkPrimary = ContextCompat.getColor(activity, R.color.ink_primary)
+        val inkSecondary = ContextCompat.getColor(activity, R.color.ink_secondary)
 
-        var useUnifiedMode = latestCat.unifiedRuleEnabled || store.isCategoryAllScenariosUnlimited(latestCat)
+        val wdInit = latestCat.ruleForScenario(SpecialScenario.KEY_WEEKDAY)
+        val weInit = latestCat.ruleForScenario(SpecialScenario.KEY_WEEKEND)
+        var splitWeekdayWeekend = !latestCat.unifiedRuleEnabled && (wdInit != weInit)
+        var editingWeekend = false
+
+        // 暂存工作日与周末两份编辑态规则（当 splitWeekdayWeekend == false 时，只编辑 wdDraft 并同步到全情景）
+        var wdDraft = wdInit
+        var weDraft = weInit
+
+        fun currentDraft(): ScheduleRule = if (splitWeekdayWeekend && editingWeekend) weDraft else wdDraft
+        fun updateCurrentDraft(next: ScheduleRule) {
+            if (splitWeekdayWeekend && editingWeekend) weDraft = next else wdDraft = next
+        }
+
+        // 4 选 1 互斥模式：UNLIMITED / BLOCKED / PRESET / CUSTOM
+        fun inferMode(r: ScheduleRule): String = when {
+            r.blocked -> "BLOCKED"
+            r.isCompletelyUnlimited -> "UNLIMITED"
+            presets.any { it.singleSessionLimitSec == r.singleSessionLimitSec && it.cooldownSec == r.cooldownSec } -> "PRESET"
+            else -> "CUSTOM"
+        }
+
+        var currentMode = inferMode(currentDraft())
+        var advancedExpanded = false
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(14), dp(20), dp(8))
         }
 
-        // 顶部 2 选 1 分段开关：全情景统一时长 vs 按情景分别设置
-        val segTrack = LinearLayout(activity).apply {
+        // 1. 顶部：工作日与周末分开设置开关
+        val cbSplit = CheckBox(activity).apply {
+            text = "工作日（周一~五）与周末分开设置"
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(inkPrimary)
+            isChecked = splitWeekdayWeekend
+            setPadding(0, 0, 0, dp(8))
+        }
+        root.addView(cbSplit)
+
+        // 工作日 / 周末双标签（仅打开开关时显示）
+        val daySegTrack = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
+                cornerRadius = dp(10).toFloat()
                 setColor(ContextCompat.getColor(activity, R.color.bg_segment_track))
             }
             setPadding(dp(3), dp(3), dp(3), dp(3))
@@ -134,237 +299,426 @@ object QuickPolicyDialogs {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
         }
-        val tabUnified = TextView(activity).apply {
-            text = "全情景统一（推荐）"
+        val tabWeekday = TextView(activity).apply {
+            text = "工作日（周一~五）"
             textSize = 13f
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(8), dp(8), dp(8))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val tabPerScenario = TextView(activity).apply {
-            text = "按情景分别设置"
+        val tabWeekend = TextView(activity).apply {
+            text = "周末（周六、日）"
             textSize = 13f
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(8), dp(8), dp(8))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        segTrack.addView(tabUnified)
-        segTrack.addView(tabPerScenario)
-        root.addView(segTrack)
+        daySegTrack.addView(tabWeekday)
+        daySegTrack.addView(tabWeekend)
+        root.addView(daySegTrack)
 
-        // ==================== 模式 A：全情景统一时长（一步搞定） ====================
-        val unifiedPane = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        unifiedPane.addView(TextView(activity).apply {
-            text = "改一次即对工作日、周末、节假日等所有情景生效："
+        // 2. 四选一互斥模式胶囊（彻底消除预设与自定义冲突）
+        root.addView(TextView(activity).apply {
+            text = "选择限制方式："
             textSize = 12.5f
-            setTextColor(ContextCompat.getColor(activity, R.color.ink_secondary))
-            setPadding(0, 0, 0, dp(8))
+            setTextColor(inkSecondary)
+            setPadding(0, 0, 0, dp(6))
         })
-
-        val presetStrip = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        unifiedPane.addView(HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(presetStrip)
-        })
-
-        fun addUnifiedField(label: String, initialMin: Int): EditText {
-            unifiedPane.addView(TextView(activity).apply {
+        val modeGrid = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        val modeItems = listOf(
+            "UNLIMITED" to "不限时",
+            "BLOCKED" to "禁止使用",
+            "PRESET" to "预设档位",
+            "CUSTOM" to "自定义"
+        )
+        val modeViews = linkedMapOf<String, TextView>()
+        modeItems.forEachIndexed { idx, (code, label) ->
+            val tv = TextView(activity).apply {
                 text = label
                 textSize = 12.5f
-                setTextColor(ContextCompat.getColor(activity, R.color.ink_secondary))
-                setPadding(0, dp(10), 0, dp(2))
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(9), dp(6), dp(9))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) marginStart = dp(6)
+                }
+            }
+            modeViews[code] = tv
+            modeGrid.addView(tv)
+        }
+        root.addView(modeGrid)
+
+        // 简洁说明提示条（不限时 / 禁止使用时显示，无任何输入框）
+        val tvModeHint = TextView(activity).apply {
+            textSize = 13f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        root.addView(tvModeHint)
+
+        // 预设档位面板（仅在 PRESET 模式显示，零输入框）
+        val presetPane = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        presetPane.addView(TextView(activity).apply {
+            text = "单次使用 / 强制休息档位："
+            textSize = 12.5f
+            setTextColor(inkSecondary)
+            setPadding(0, 0, 0, dp(6))
+        })
+        val presetChipRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        presetPane.addView(HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+            addView(presetChipRow)
+        })
+        presetPane.addView(TextView(activity).apply {
+            text = "每日累计总上限："
+            textSize = 12.5f
+            setTextColor(inkSecondary)
+            setPadding(0, 0, 0, dp(6))
+        })
+        val dailyChipRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        presetPane.addView(HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+            addView(dailyChipRow)
+        })
+        root.addView(presetPane)
+
+        // 自定义数字面板（仅在 CUSTOM 模式展开）
+        val customPane = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        fun addCustomField(label: String): EditText {
+            customPane.addView(TextView(activity).apply {
+                text = label
+                textSize = 12.5f
+                setTextColor(inkSecondary)
+                setPadding(0, dp(6), 0, dp(2))
             })
             return EditText(activity).apply {
                 inputType = InputType.TYPE_CLASS_NUMBER
-                setText(initialMin.toString())
-            }.also { unifiedPane.addView(it) }
+                textSize = 15f
+            }.also { customPane.addView(it) }
         }
+        val etSingleMin = addCustomField("单次最长可用（分钟，0 表示单次不限）：")
+        val etCooldownMin = addCustomField("单次用完强制休息（分钟）：")
+        val etDailyMin = addCustomField("每日总时长上限（分钟，0 表示当日总量不限）：")
+        root.addView(customPane)
 
-        val etSingleMin = addUnifiedField("单次最长可用时长（分钟，0 表示不限时）：", curRule.singleSessionLimitSec / 60)
-        val etCooldownMin = addUnifiedField("单次用完后强制休息（分钟）：", curRule.cooldownSec / 60)
-        val etDailyMin = addUnifiedField("每日总时长上限（分钟，0 表示当日总量不限）：", curRule.dailyQuotaSec / 60)
-        unifiedPane.addView(TextView(activity).apply {
-            text = "允许开放时段（如 18:30-21:00，留空表示全天开放）："
-            textSize = 12.5f
-            setTextColor(ContextCompat.getColor(activity, R.color.ink_secondary))
-            setPadding(0, dp(10), 0, dp(2))
-        })
-        val etWindows = EditText(activity).apply {
-            hint = "留空全天开放"
-            setText(curRule.formatWindowsInput())
-        }
-        unifiedPane.addView(etWindows)
-
-        val cbSharedUnified = CheckBox(activity).apply {
-            text = "分类内应用共享计时与联动休息（防换软件继续刷）"
-            isChecked = latestCat.sharedTimingEnabled
+        // 3. 折叠式「高级设置」（80% 低频选项默认收起）
+        val tvAdvToggle = TextView(activity).apply {
+            text = "▸ 高级设置（开放时段 / 共享计时 / 特殊情景）"
             textSize = 13f
-            setPadding(0, dp(10), 0, dp(4))
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(brandBlue)
+            setPadding(0, dp(12), 0, dp(6))
         }
-        unifiedPane.addView(cbSharedUnified)
+        root.addView(tvAdvToggle)
 
-        presets.forEach { p ->
-            presetStrip.addView(Button(activity).apply {
-                text = p.name
-                textSize = 12f
-                setOnClickListener {
-                    etSingleMin.setText((p.singleSessionLimitSec / 60).toString())
-                    etCooldownMin.setText((p.cooldownSec / 60).toString())
-                    if (p.isUnlimited) {
-                        etDailyMin.setText("0")
-                        etWindows.setText("")
-                        cbSharedUnified.isChecked = false
-                    }
-                }
-            })
-        }
-        root.addView(unifiedPane)
-
-        // ==================== 模式 B：按情景分别设置 ====================
-        val perScenarioPane = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        perScenarioPane.addView(TextView(activity).apply {
-            text = "点选下方具体情景单独设置（未单独设置的情景自动沿用默认规则）："
-            textSize = 12.5f
-            setTextColor(ContextCompat.getColor(activity, R.color.ink_secondary))
-            setPadding(0, 0, 0, dp(8))
-        })
-
-        val keys = mutableListOf(SpecialScenario.KEY_WEEKDAY, SpecialScenario.KEY_WEEKEND)
-        val titles = mutableListOf("工作日（周一至周五）", "周末（周六、周日）")
-        specials.forEach { sp ->
-            keys.add(sp.id)
-            titles.add("特殊情景：${sp.name}")
-        }
-
-        val scenarioListBox = LinearLayout(activity).apply {
+        val advPane = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
+                cornerRadius = dp(12).toFloat()
                 setColor(ContextCompat.getColor(activity, R.color.bg_canvas))
             }
         }
+        advPane.addView(TextView(activity).apply {
+            text = "独立开放时段（如 18:30-21:00，留空表示全天）："
+            textSize = 12f
+            setTextColor(inkSecondary)
+        })
+        val etWindows = EditText(activity).apply {
+            hint = "留空全天开放"
+            textSize = 14f
+        }
+        advPane.addView(etWindows)
+
+        val cbShared = CheckBox(activity).apply {
+            text = "分类内应用共享计时与联动休息（防换软件继续刷）"
+            isChecked = latestCat.sharedTimingEnabled
+            textSize = 12.5f
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        advPane.addView(cbShared)
+
         var dialogRef: AlertDialog? = null
-        keys.forEachIndexed { idx, key ->
-            if (idx > 0) {
-                scenarioListBox.addView(View(activity).apply {
-                    setBackgroundColor(ContextCompat.getColor(activity, R.color.divider_line))
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
-                        marginStart = dp(14)
+        if (specials.isNotEmpty()) {
+            advPane.addView(TextView(activity).apply {
+                text = "特殊情景单独规则（节假日 / 旅游等）："
+                textSize = 12f
+                setTextColor(inkSecondary)
+                setPadding(0, dp(8), 0, dp(4))
+            })
+            specials.forEach { sp ->
+                val spRule = latestCat.ruleForScenario(sp.id)
+                advPane.addView(TextView(activity).apply {
+                    text = "• ${sp.name}（${spRule.describeShort()}）  去修改 ›"
+                    textSize = 12.5f
+                    setTextColor(brandBlue)
+                    setPadding(0, dp(5), 0, dp(5))
+                    setOnClickListener {
+                        dialogRef?.dismiss()
+                        showCategorySingleScheduleEditor(activity, latestCat.copy(unifiedRuleEnabled = false), sp.id, "特殊情景：${sp.name}", onUpdated)
                     }
                 })
             }
-            val r = latestCat.ruleForScenario(key)
-            val summary = if (r.isCompletelyUnlimited) {
-                "不限时（零遮拦）"
-            } else {
-                val single = TimeFormatters.formatMinutesSummary(r.singleSessionLimitSec)
-                val cd = if (r.singleSessionLimitSec > 0) "/休${r.cooldownSec / 60}分" else ""
-                val daily = if (r.dailyQuotaSec > 0) " · 日限${TimeFormatters.formatMinutesSummary(r.dailyQuotaSec)}" else " · 日总量不限"
-                "单次$single$cd$daily"
+        }
+        root.addView(advPane)
+
+        fun flushCustomInputsToDraft() {
+            val cur = currentDraft()
+            val windows = TimeWindow.parseList(etWindows.text?.toString().orEmpty())
+            val next = when (currentMode) {
+                "UNLIMITED" -> ScheduleRule.unlimited().copy(allowedWindows = windows)
+                "BLOCKED" -> ScheduleRule.blocked()
+                "CUSTOM" -> cur.copy(
+                    blocked = false,
+                    singleSessionLimitSec = (etSingleMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
+                    cooldownSec = (etCooldownMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
+                    dailyQuotaSec = (etDailyMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
+                    allowedWindows = windows
+                )
+                else -> cur.copy(blocked = false, allowedWindows = windows)
             }
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(11), dp(14), dp(11))
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    dialogRef?.dismiss()
-                    // 点击某个情景编辑时，自动切为按情景模式
-                    val perModeCat = latestCat.copy(unifiedRuleEnabled = false)
-                    store.upsertCategory(perModeCat)
-                    showCategorySingleScheduleEditor(activity, perModeCat, key, titles[idx], onUpdated)
+            updateCurrentDraft(next)
+        }
+
+        fun makePill(label: String, selected: Boolean, onClick: () -> Unit): TextView {
+            return TextView(activity).apply {
+                text = label
+                textSize = 12.5f
+                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (selected) Color.WHITE else inkPrimary)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(if (selected) brandBlue else Color.parseColor("#EFEFF4"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(8) }
+                setOnClickListener { onClick() }
+            }
+        }
+
+        fun renderUi() {
+            daySegTrack.visibility = if (splitWeekdayWeekend) View.VISIBLE else View.GONE
+            fun styleDayTab(tv: TextView, active: Boolean) {
+                tv.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                tv.setTextColor(if (active) inkPrimary else inkSecondary)
+                tv.background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(if (active) Color.WHITE else Color.TRANSPARENT)
                 }
             }
-            row.addView(TextView(activity).apply {
-                text = titles[idx]
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(ContextCompat.getColor(activity, R.color.ink_primary))
-            })
-            row.addView(TextView(activity).apply {
-                text = summary
-                textSize = 12f
-                setTextColor(ContextCompat.getColor(activity, R.color.brand_primary))
-                setPadding(0, dp(2), 0, 0)
-            })
-            scenarioListBox.addView(row)
-        }
-        perScenarioPane.addView(scenarioListBox)
+            styleDayTab(tabWeekday, !editingWeekend)
+            styleDayTab(tabWeekend, editingWeekend)
 
-        val cbSharedPer = CheckBox(activity).apply {
-            text = "分类内应用共享计时与联动休息"
-            isChecked = latestCat.sharedTimingEnabled
-            textSize = 13f
-            setPadding(0, dp(10), 0, dp(4))
-        }
-        perScenarioPane.addView(cbSharedPer)
-        root.addView(perScenarioPane)
-
-        fun syncTabsUi() {
-            val activeText = ContextCompat.getColor(activity, R.color.ink_primary)
-            val idleText = ContextCompat.getColor(activity, R.color.ink_secondary)
-            fun styleTab(tv: TextView, selected: Boolean) {
-                tv.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                tv.setTextColor(if (selected) activeText else idleText)
+            modeViews.forEach { (code, tv) ->
+                val active = code == currentMode
+                val activeColor = when (code) {
+                    "BLOCKED" -> ContextCompat.getColor(activity, R.color.apple_red)
+                    "UNLIMITED" -> ContextCompat.getColor(activity, R.color.apple_green)
+                    else -> brandBlue
+                }
+                tv.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                tv.setTextColor(if (active) Color.WHITE else inkPrimary)
                 tv.background = GradientDrawable().apply {
                     cornerRadius = dp(10).toFloat()
-                    setColor(if (selected) Color.WHITE else Color.TRANSPARENT)
+                    setColor(if (active) activeColor else Color.parseColor("#EFEFF4"))
                 }
             }
-            styleTab(tabUnified, useUnifiedMode)
-            styleTab(tabPerScenario, !useUnifiedMode)
-            unifiedPane.visibility = if (useUnifiedMode) View.VISIBLE else View.GONE
-            perScenarioPane.visibility = if (useUnifiedMode) View.GONE else View.VISIBLE
-        }
-        syncTabsUi()
-        tabUnified.setOnClickListener {
-            useUnifiedMode = true
-            cbSharedUnified.isChecked = cbSharedPer.isChecked
-            syncTabsUi()
-        }
-        tabPerScenario.setOnClickListener {
-            useUnifiedMode = false
-            cbSharedPer.isChecked = cbSharedUnified.isChecked
-            syncTabsUi()
+
+            val draft = currentDraft()
+            etWindows.setText(draft.formatWindowsInput())
+
+            when (currentMode) {
+                "UNLIMITED" -> {
+                    tvModeHint.visibility = View.VISIBLE
+                    tvModeHint.text = "当前时段不限时长、不弹休息提醒（如学习类默认规则）。"
+                    tvModeHint.setTextColor(ContextCompat.getColor(activity, R.color.apple_green))
+                    tvModeHint.background = GradientDrawable().apply {
+                        cornerRadius = dp(10).toFloat()
+                        setColor(Color.parseColor("#E8F8ED"))
+                    }
+                    presetPane.visibility = View.GONE
+                    customPane.visibility = View.GONE
+                }
+                "BLOCKED" -> {
+                    tvModeHint.visibility = View.VISIBLE
+                    tvModeHint.text = "当前时段彻底禁止打开此分类（例如：游戏周一至周五不许玩，周末再放开）。"
+                    tvModeHint.setTextColor(ContextCompat.getColor(activity, R.color.apple_red))
+                    tvModeHint.background = GradientDrawable().apply {
+                        cornerRadius = dp(10).toFloat()
+                        setColor(Color.parseColor("#FDECEB"))
+                    }
+                    presetPane.visibility = View.GONE
+                    customPane.visibility = View.GONE
+                }
+                "PRESET" -> {
+                    tvModeHint.visibility = View.GONE
+                    presetPane.visibility = View.VISIBLE
+                    customPane.visibility = View.GONE
+
+                    presetChipRow.removeAllViews()
+                    val presetOptions = presets.ifEmpty {
+                        listOf(
+                            TimePreset("p10", "10分/休20分", 10 * 60, 20 * 60),
+                            TimePreset("p15", "15分/休25分", 15 * 60, 25 * 60),
+                            TimePreset("p20", "20分/休20分", 20 * 60, 20 * 60),
+                            TimePreset("p2030", "20分/休30分", 20 * 60, 30 * 60)
+                        )
+                    }
+                    presetOptions.forEach { p ->
+                        val isSel = draft.singleSessionLimitSec == p.singleSessionLimitSec &&
+                            draft.cooldownSec == p.cooldownSec
+                        presetChipRow.addView(makePill(p.name, isSel) {
+                            updateCurrentDraft(
+                                currentDraft().copy(
+                                    blocked = false,
+                                    singleSessionLimitSec = p.singleSessionLimitSec,
+                                    cooldownSec = p.cooldownSec,
+                                    mergeWindowSec = p.mergeWindowSec
+                                )
+                            )
+                            renderUi()
+                        })
+                    }
+
+                    dailyChipRow.removeAllViews()
+                    val dailyChoices = listOf(0 to "不限总量", 30 to "30 分钟", 45 to "45 分钟", 60 to "60 分钟", 90 to "90 分钟")
+                    dailyChoices.forEach { (mins, lbl) ->
+                        val isSel = draft.dailyQuotaSec == mins * 60
+                        dailyChipRow.addView(makePill(lbl, isSel) {
+                            updateCurrentDraft(currentDraft().copy(blocked = false, dailyQuotaSec = mins * 60))
+                            renderUi()
+                        })
+                    }
+                }
+                else -> {
+                    tvModeHint.visibility = View.GONE
+                    presetPane.visibility = View.GONE
+                    customPane.visibility = View.VISIBLE
+                    etSingleMin.setText((draft.singleSessionLimitSec / 60).toString())
+                    etCooldownMin.setText((draft.cooldownSec / 60).toString())
+                    etDailyMin.setText((draft.dailyQuotaSec / 60).toString())
+                }
+            }
         }
 
+        modeViews.forEach { (code, tv) ->
+            tv.setOnClickListener {
+                flushCustomInputsToDraft()
+                currentMode = code
+                val cur = currentDraft()
+                if (code == "PRESET" && cur.singleSessionLimitSec <= 0) {
+                    val defP = presets.firstOrNull() ?: TimePreset("p20", "20分/休20分", 20 * 60, 20 * 60)
+                    updateCurrentDraft(
+                        cur.copy(
+                            blocked = false,
+                            singleSessionLimitSec = defP.singleSessionLimitSec,
+                            cooldownSec = defP.cooldownSec
+                        )
+                    )
+                } else if (code == "BLOCKED") {
+                    updateCurrentDraft(ScheduleRule.blocked())
+                } else if (code == "UNLIMITED") {
+                    updateCurrentDraft(ScheduleRule.unlimited())
+                }
+                renderUi()
+            }
+        }
+
+        cbSplit.setOnCheckedChangeListener { _, isChecked ->
+            flushCustomInputsToDraft()
+            splitWeekdayWeekend = isChecked
+            if (!isChecked) {
+                editingWeekend = false
+            }
+            currentMode = inferMode(currentDraft())
+            renderUi()
+        }
+
+        tabWeekday.setOnClickListener {
+            if (editingWeekend) {
+                flushCustomInputsToDraft()
+                editingWeekend = false
+                currentMode = inferMode(currentDraft())
+                renderUi()
+            }
+        }
+        tabWeekend.setOnClickListener {
+            if (!editingWeekend) {
+                flushCustomInputsToDraft()
+                editingWeekend = true
+                currentMode = inferMode(currentDraft())
+                renderUi()
+            }
+        }
+
+        tvAdvToggle.setOnClickListener {
+            advancedExpanded = !advancedExpanded
+            advPane.visibility = if (advancedExpanded) View.VISIBLE else View.GONE
+            tvAdvToggle.text = if (advancedExpanded) {
+                "▾ 高级设置（开放时段 / 共享计时 / 特殊情景）"
+            } else {
+                "▸ 高级设置（开放时段 / 共享计时 / 特殊情景）"
+            }
+        }
+
+        renderUi()
+
         val dialog = AlertDialog.Builder(activity)
-            .setTitle("调整「${latestCat.name}」时长规则")
+            .setTitle("设置「${latestCat.name}」时长")
             .setView(ScrollView(activity).apply { addView(root) })
             .setPositiveButton("保存") { _, _ ->
+                flushCustomInputsToDraft()
                 val freshCat = store.getCategoryMap()[latestCat.id] ?: latestCat
-                if (useUnifiedMode) {
-                    val newRule = ScheduleRule(
-                        singleSessionLimitSec = (etSingleMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
-                        cooldownSec = (etCooldownMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
-                        mergeWindowSec = curRule.mergeWindowSec.coerceAtLeast(60),
-                        dailyQuotaSec = (etDailyMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
-                        allowedWindows = TimeWindow.parseList(etWindows.text.toString())
-                    )
-                    val updated = freshCat.copy(
+                val updated = if (!splitWeekdayWeekend) {
+                    freshCat.copy(
                         unifiedRuleEnabled = true,
-                        sharedTimingEnabled = cbSharedUnified.isChecked,
-                        scenarioRules = store.buildUnifiedScenarioRules(newRule)
+                        sharedTimingEnabled = cbShared.isChecked,
+                        scenarioRules = store.buildUnifiedScenarioRules(wdDraft)
                     )
-                    store.upsertCategory(updated)
-                    AuditLogStore.get(activity).logEvent(
-                        AuditEventType.POLICY_CHANGE,
-                        "更新分类「${updated.name}」全情景统一时长",
-                        "单次=${newRule.singleSessionLimitSec / 60}分，休息=${newRule.cooldownSec / 60}分，日限=${newRule.dailyQuotaSec / 60}分"
-                    )
-                    KioskController.syncEnforcementPolicies(activity)
-                    onUpdated()
-                    Toast.makeText(activity, "已保存「${updated.name}」统一时长（全情景生效）", Toast.LENGTH_SHORT).show()
                 } else {
-                    val updated = freshCat.copy(
+                    val map = freshCat.scenarioRules.toMutableMap()
+                    map[SpecialScenario.KEY_WEEKDAY] = wdDraft
+                    map[SpecialScenario.KEY_WEEKEND] = weDraft
+                    freshCat.copy(
                         unifiedRuleEnabled = false,
-                        sharedTimingEnabled = cbSharedPer.isChecked
+                        sharedTimingEnabled = cbShared.isChecked,
+                        scenarioRules = map
                     )
-                    store.upsertCategory(updated)
-                    KioskController.syncEnforcementPolicies(activity)
-                    onUpdated()
-                    Toast.makeText(activity, "已保存「${updated.name}」按情景设置", Toast.LENGTH_SHORT).show()
                 }
+                store.upsertCategory(updated)
+                val summary = if (!splitWeekdayWeekend) {
+                    "每天：${wdDraft.describeShort()}"
+                } else {
+                    "工作日：${wdDraft.describeShort()} / 周末：${weDraft.describeShort()}"
+                }
+                AuditLogStore.get(activity).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "更新分类「${updated.name}」时长",
+                    summary
+                )
+                KioskController.syncEnforcementPolicies(activity)
+                onUpdated()
+                Toast.makeText(activity, "已保存「${updated.name}」（$summary）", Toast.LENGTH_LONG).show()
             }
             .setNegativeButton("取消", null)
             .create()
