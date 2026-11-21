@@ -54,6 +54,7 @@ import com.tjz.padguard.policy.SpecialScenario
 import com.tjz.padguard.policy.TimePreset
 import com.tjz.padguard.policy.TimeWindow
 import com.tjz.padguard.security.ParentFaceStore
+import com.tjz.padguard.security.ParentSessionGuard
 import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.security.TotpExtensionVerifier
 import com.tjz.padguard.security.TotpWebExporter
@@ -83,6 +84,7 @@ class ParentDashboardActivity : AppCompatActivity() {
     }
 
     private lateinit var store: PolicyStore
+    private lateinit var sessionGuard: ParentSessionGuard
     private lateinit var llSidebarNav: LinearLayout
     private lateinit var tvSidebarVersion: TextView
     private lateinit var btnBackToKidsHome: TextView
@@ -198,6 +200,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
 
         store = PolicyStore.get(this)
+        sessionGuard = ParentSessionGuard(this).also { it.onCreate() }
 
         llSidebarNav = findViewById(R.id.llSidebarNav)
         tvSidebarVersion = findViewById(R.id.tvSidebarVersion)
@@ -293,14 +296,26 @@ class ParentDashboardActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::sessionGuard.isInitialized) sessionGuard.onDestroy()
         appLoadExecutor.shutdownNow()
         super.onDestroy()
     }
 
     override fun onResume() {
         super.onResume()
+        if (sessionGuard.onResume()) return
         KioskController.isParentSessionActive = true
         renderCurrentSection()
+    }
+
+    override fun onPause() {
+        sessionGuard.onPause()
+        super.onPause()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (::sessionGuard.isInitialized) sessionGuard.onUserInteraction()
     }
 
     private fun renderCurrentSection() {

@@ -23,12 +23,14 @@ import com.tjz.padguard.audit.AuditEvent
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.kiosk.OemCompatibility
+import com.tjz.padguard.security.ParentSessionGuard
 import java.io.File
 import java.time.LocalDate
 
 class UsageReportActivity : AppCompatActivity() {
 
     private lateinit var auditStore: AuditLogStore
+    private lateinit var sessionGuard: ParentSessionGuard
     private lateinit var btnPickDate: Button
     private lateinit var tvSummaryMetrics: TextView
     private lateinit var llCategoryBreakdown: LinearLayout
@@ -82,6 +84,7 @@ class UsageReportActivity : AppCompatActivity() {
         }
 
         auditStore = AuditLogStore.get(this)
+        sessionGuard = ParentSessionGuard(this).also { it.onCreate() }
 
         btnPickDate = findViewById(R.id.btnPickDate)
         tvSummaryMetrics = findViewById(R.id.tvSummaryMetrics)
@@ -121,6 +124,26 @@ class UsageReportActivity : AppCompatActivity() {
 
         rebuildFilterChips()
         loadDate(currentDate)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (sessionGuard.onResume()) return
+    }
+
+    override fun onPause() {
+        sessionGuard.onPause()
+        super.onPause()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (::sessionGuard.isInitialized) sessionGuard.onUserInteraction()
+    }
+
+    override fun onDestroy() {
+        if (::sessionGuard.isInitialized) sessionGuard.onDestroy()
+        super.onDestroy()
     }
 
     private fun showDatePickerList() {
