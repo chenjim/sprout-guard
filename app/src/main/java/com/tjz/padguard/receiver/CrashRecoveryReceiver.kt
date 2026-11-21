@@ -15,6 +15,14 @@ import com.tjz.padguard.service.UsageMonitorService
 class CrashRecoveryReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         runCatching {
+            val openEmergency = intent.getBooleanExtra(EXTRA_OPEN_EMERGENCY_RECOVERY, false)
+            if (openEmergency) {
+                KioskController.launchEmergencyRecovery(
+                    context,
+                    "检测到 30 秒内连续崩溃 3 次，已自动熔断并打开独立急救逃生页"
+                )
+                return
+            }
             val isLocked = PolicyStore.get(context).isKioskLockedMode
             KioskController.isParentSessionActive = false
             KioskController.syncEnforcementPolicies(context)
@@ -29,5 +37,6 @@ class CrashRecoveryReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_RECOVER_AFTER_CRASH = "com.tjz.padguard.ACTION_RECOVER_AFTER_CRASH"
+        const val EXTRA_OPEN_EMERGENCY_RECOVERY = "extra_open_emergency_recovery"
     }
 }

@@ -607,6 +607,13 @@ class PolicyStore private constructor(appContext: Context) {
         prefs.edit().putString(KEY_CATEGORIES_JSON, arr.toString()).apply()
     }
 
+    /** 可选「极致防破解模式」：锁定态禁用 USB 调试、USB 传文件与外接存储，解锁后自动放开 */
+    var strictAntiBypassEnabled: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_STRICT_ANTI_BYPASS, false) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putBoolean(KEY_STRICT_ANTI_BYPASS, value).apply()
+        }
+
     /** 首页点击时钟区域是否联动打开时钟 App（默认开启，并自动纳入白名单） */
     var clockAppEnabled: Boolean
         get() = synchronized(lock) { prefs.getBoolean(KEY_CLOCK_APP_ENABLED, true) }
@@ -743,6 +750,7 @@ class PolicyStore private constructor(appContext: Context) {
             put("autoSilentUpdateEnabled", autoSilentUpdateEnabled)
             put("clockAppEnabled", clockAppEnabled)
             put("clockAppPackageName", clockAppPackageName)
+            put("strictAntiBypassEnabled", strictAntiBypassEnabled)
         }
         root.toString(2)
     }
@@ -867,6 +875,9 @@ class PolicyStore private constructor(appContext: Context) {
             }
             if (root.has("clockAppPackageName")) {
                 clockAppPackageName = root.optString("clockAppPackageName", "")
+            }
+            if (root.has("strictAntiBypassEnabled")) {
+                strictAntiBypassEnabled = root.optBoolean("strictAntiBypassEnabled", false)
             }
             prefs.edit().putBoolean(KEY_MIGRATED_AUDIO_CATEGORY, true).apply()
 
@@ -1216,6 +1227,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_SIMULATION_BACKUP_DATE = "debug_simulation_backup_date"
         private const val KEY_CLOCK_APP_ENABLED = "clock_app_launch_enabled"
         private const val KEY_CLOCK_APP_PACKAGE = "clock_app_package_name"
+        private const val KEY_STRICT_ANTI_BYPASS = "strict_anti_bypass_enabled"
         private const val BACKUP_FORMAT_TAG = "pad_time_guard_backup"
         private const val BACKUP_SCHEMA_VERSION = 1
 

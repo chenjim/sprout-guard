@@ -74,8 +74,9 @@ class ParentDashboardActivity : AppCompatActivity() {
     private enum class NavSection(val title: String, val subtitle: String) {
         OVERVIEW("今日概览", "实时守护状态、今日使用统计与高频快捷控制"),
         APPS("应用与分类", "统一管理分类、分类排序、白名单开放及分类内应用排序"),
-        TIME_RULES("时间管理", "切换情景模式、睡眠保护、单应用专注与常用时间模板"),
-        SYSTEM("系统与安全", "多家长刷脸、边缘手势、时钟联动、配置备份与底层权限")
+        TIME_RULES("时间管理", "各分类时长总览、跨分类总上限池、情景、睡眠与专注"),
+        SECURITY("安全与家长", "多家长刷脸、密码、离线口令、极致防破解与紧急逃生"),
+        MAINTENANCE("通用与维护", "边缘手势、时钟联动、权限状态、配置备份、更新与诊断")
     }
 
     private lateinit var store: PolicyStore
@@ -270,7 +271,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         when (currentSection) {
             NavSection.OVERVIEW -> renderOverviewSection()
             NavSection.TIME_RULES -> renderTimeManagementSection()
-            NavSection.SYSTEM -> renderSystemSection()
+            NavSection.SECURITY -> renderSecuritySection()
+            NavSection.MAINTENANCE -> renderMaintenanceSection()
             NavSection.APPS -> Unit
         }
     }
@@ -1060,12 +1062,10 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
     }
 
-    // ==================== 5. 系统与安全面板 ====================
+    // ==================== 4. 安全与家长面板（身份 / 口令 / 防破解 / 高危解绑） ====================
 
-    private fun renderSystemSection() {
+    private fun renderSecuritySection() {
         val isDo = KioskController.isDeviceOwner(this)
-        val hasUsage = KioskController.hasUsageStatsPermission(this)
-        val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
         val faceStore = ParentFaceStore.get(this)
         val profiles = faceStore.getProfiles()
 
@@ -1095,7 +1095,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             addCardSwitchRow(
                 faceCard,
                 title = "优先使用家长刷脸验证",
-                subtitle = "点主桌面「家长」图标时直接刷脸进入，暗光可一键切换密码",
+                subtitle = "进入家长设置、切换情景或返回原桌面优先刷脸，暗光可一键切换密码",
                 checked = faceStore.faceUnlockEnabled,
                 addTopDivider = true
             ) { checked ->
@@ -1146,9 +1146,89 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
 
-        addSectionHeader("受控模式全面屏手势（LockTask 锁死 + 边缘手势）")
-        val gestureCard = createGroupedCard()
+        addSectionHeader("离线远程口令与家长密码")
+        val secCard = createGroupedCard()
+        addCardActionRow(
+            secCard,
+            title = "离线远程 6 位口令密钥",
+            subtitle = "查看 16 位共享密钥、当前 5 分钟实时口令或导出手机端离线网页"
+        ) {
+            showTotpSecretDialog()
+        }
+        addCardActionRow(
+            secCard,
+            title = "导出离线口令生成器网页 (.html)",
+            subtitle = "自动用家长密码加密绑定本机密钥与版本号，发到手机离线打开即可随时生成口令",
+            trailingText = "导出网页",
+            addTopDivider = true
+        ) {
+            startExportTotpWebPageFlow()
+        }
+        addCardActionRow(
+            secCard,
+            title = "修改家长管理密码",
+            subtitle = "更换进入家长设置、紧急逃生与返回原桌面的 4-8 位 PIN 码（连错 5 次锁定 60 秒）",
+            addTopDivider = true
+        ) {
+            showChangePinDialog()
+        }
+
+        addSectionHeader("防破解加固与永不卡死逃生保护")
+        val shieldCard = createGroupedCard()
+        addCardSwitchRow(
+            shieldCard,
+            title = "极致防破解模式（锁定态禁用 USB 调试与外接存储）",
+            subtitle = "开启后受控锁定态会封堵 ADB 调试、USB 传文件与 U 盘挂载；一旦临时解锁或永久解开立即自动放开",
+            checked = store.strictAntiBypassEnabled
+        ) { checked ->
+            store.strictAntiBypassEnabled = checked
+            KioskController.syncEnforcementPolicies(this)
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.POLICY_CHANGE,
+                if (checked) "开启极致防破解模式" else "关闭极致防破解模式",
+                if (checked) "锁定态已禁用 USB 调试、USB 传输与外接存储" else "已恢复默认 ADB 急救调试通道"
+            )
+            Toast.makeText(
+                this,
+                if (checked) "已开启极致防破解模式（紧急时可同时长按音量上下 5 秒逃生）" else "已关闭极致防破解模式",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        addCardActionRow(
+            shieldCard,
+            title = "物理双音量键逃生窗口 + 3 次崩溃自动熔断",
+            subtitle = "任意界面同时长按「音量上 + 音量下」5 秒，或 30 秒内连续崩溃 3 次，将自动弹出零依赖独立急救页（输家长密码即可脱困并开放 ADB）",
+            trailingText = "测试急救页",
+            addTopDivider = true
+        ) {
+            KioskController.launchEmergencyRecovery(this, "家长手动预览测试紧急逃生页")
+        }
+
+        if (isDo) {
+            addSectionHeader("高危权限退出（与日常维护隔离防误触）")
+            val dangerCard = createGroupedCard()
+            addCardActionRow(
+                dangerCard,
+                title = "解除 Device Owner 管控以允许卸载",
+                subtitle = "高危操作：将彻底清除 ADB 授权，之后必须重连电脑重新激活",
+                destructive = true
+            ) {
+                confirmReleaseDeviceOwner()
+            }
+        }
+    }
+
+    // ==================== 5. 通用与维护面板（手势 / 时钟 / 权限 / 备份 / 升级 / 诊断） ====================
+
+    private fun renderMaintenanceSection() {
+        val isDo = KioskController.isDeviceOwner(this)
+        val hasUsage = KioskController.hasUsageStatsPermission(this)
+        val hasMediaAccess = MediaControlNotificationListener.isNotificationAccessEnabled(this)
+        val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
         val a11yRunning = GuardAccessibilityService.isServiceConnected
+
+        addSectionHeader("桌面交互与内置边缘手势")
+        val gestureCard = createGroupedCard()
         addCardSwitchRow(
             gestureCard,
             title = "受控桌面启用内置边缘手势",
@@ -1172,9 +1252,9 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             gestureCard,
-            title = "内置边缘手势引擎（无障碍服务）",
+            title = "内置边缘手势与双音量键监听（无障碍服务）",
             subtitle = if (a11yRunning) {
-                "运行中：左右向内滑=返回，底部小白条上滑=回专注桌面（不读取任何屏幕内容）"
+                "运行中：支持全屏边缘手势及全局同时长按音量上下 5 秒紧急逃生（不读取屏幕内容）"
             } else {
                 "未开启：点击将临时放行系统设置，请在「无障碍」中开启「平板专注守护」"
             },
@@ -1188,7 +1268,6 @@ class ParentDashboardActivity : AppCompatActivity() {
                     "申请开启内置边缘手势无障碍服务",
                     "临时放行并跳转系统无障碍设置页"
                 )
-                // 若处于 LockTask 锁定，先临时切出锁定避免系统设置页被拦截，开启后点回本软件即自动恢复锁定
                 if (KioskController.isInLockTaskMode(this)) {
                     KioskController.switchToDesktopUnlockOnce(this)
                 }
@@ -1200,36 +1279,6 @@ class ParentDashboardActivity : AppCompatActivity() {
                 runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             }
         }
-
-        addSectionHeader("远程口令与账号安全")
-        val secCard = createGroupedCard()
-        addCardActionRow(
-            secCard,
-            title = "离线远程 6 位口令密钥",
-            subtitle = "查看 16 位共享密钥、当前 5 分钟实时口令或导出手机端离线网页"
-        ) {
-            showTotpSecretDialog()
-        }
-        addCardActionRow(
-            secCard,
-            title = "导出离线口令生成器网页 (.html)",
-            subtitle = "自动用家长密码加密绑定本机密钥与版本号，发到手机离线打开即可随时生成口令",
-            trailingText = "导出网页",
-            addTopDivider = true
-        ) {
-            startExportTotpWebPageFlow()
-        }
-        addCardActionRow(
-            secCard,
-            title = "修改家长管理密码",
-            subtitle = "更换进入家长设置与返回原桌面的 4-8 位 PIN 码",
-            addTopDivider = true
-        ) {
-            showChangePinDialog()
-        }
-
-        addSectionHeader("首页桌面快捷联动")
-        val clockCard = createGroupedCard()
         val effectiveClockPkg = store.resolveEffectiveClockPackage(this)
         val clockLabel = when {
             !store.clockAppEnabled -> "已关闭"
@@ -1242,90 +1291,21 @@ class ParentDashboardActivity : AppCompatActivity() {
             else -> "未检测到系统时钟"
         }
         addCardActionRow(
-            clockCard,
+            gestureCard,
             title = "点击首页时间打开时钟 App",
             subtitle = "用于闹钟、计时器与番茄钟；所选应用会自动内置进白名单，无需手动开放",
-            trailingText = clockLabel
+            trailingText = clockLabel,
+            addTopDivider = true
         ) {
             showClockAppPickerDialog()
         }
 
-        addSectionHeader("配置备份与迁移（防重装或换平板丢失配置）")
-        val backupCard = createGroupedCard()
-        addCardActionRow(
-            backupCard,
-            title = "导出全部设置",
-            subtitle = "导出分类、排序、应用白名单、多情景时长、睡眠与手势配置（不含密码与人脸）",
-            trailingText = "导出备份"
-        ) {
-            showExportBackupDialog()
-        }
-        addCardActionRow(
-            backupCard,
-            title = "导入并恢复设置",
-            subtitle = "支持从 .json 备份文件或剪贴板文本一键恢复全部策略，导入前先预览核对",
-            trailingText = "导入恢复",
-            addTopDivider = true
-        ) {
-            showImportBackupDialog()
-        }
-
-        addSectionHeader("应用内无感自动升级")
-        val updCard = createGroupedCard()
-        addCardActionRow(
-            updCard,
-            title = "检查更新与自动静默升级设置",
-            subtitle = if (isDo) "Device Owner 已就绪，支持零弹窗后台覆盖并自动重启" else "未激活 Device Owner，升级时将弹出系统安装确认页",
-            trailingText = "v$verName ($verCode)"
-        ) {
-            showAutoUpdateDialog()
-        }
-
-        addSectionHeader("开发与测试调试")
-        val debugCard = createGroupedCard()
-        val hasSimBackup = store.hasSimulationBackup(LocalDate.now())
-        addCardActionRow(
-            debugCard,
-            title = "模拟应用临近超时（快速实测提醒与遮罩）",
-            subtitle = "将指定限时应用的已用时长拨至仅剩 30 秒或 1 分钟，自动备份真实计时以便还原",
-            trailingText = "模拟测试"
-        ) {
-            showSimulateNearTimeoutDialog()
-        }
-        addCardActionRow(
-            debugCard,
-            title = "清理 / 还原模拟测试数据",
-            subtitle = if (hasSimBackup) {
-                "检测到模拟前快照：可一键还原到模拟前真实状态，或清空今日全部计时与冷却"
-            } else {
-                "清空今日全部应用的已用时长与冷却状态，方便重新测试"
-            },
-            trailingText = if (hasSimBackup) "可还原" else "清理计时",
-            addTopDivider = true
-        ) {
-            showCleanupSimulationDialog()
-        }
-        val crashRecords = CrashLogStore.get(this).getRecords()
-        addCardActionRow(
-            debugCard,
-            title = "崩溃日志与运行健康（三重加固守护）",
-            subtitle = if (crashRecords.isEmpty()) {
-                "运行稳定 · 已启用异常防崩溃捕获与 1.5 秒崩溃自愈重锁保护"
-            } else {
-                "最近记录：${crashRecords.first().timestamp} · ${crashRecords.first().summary}"
-            },
-            trailingText = if (crashRecords.isEmpty()) "0 条异常" else "${crashRecords.size} 条日志",
-            addTopDivider = true
-        ) {
-            showCrashLogsDialog()
-        }
-
-        addSectionHeader("设备底层权限与退出")
+        addSectionHeader("系统权限状态一览")
         val sysCard = createGroupedCard()
         addCardActionRow(
             sysCard,
             title = "Device Owner 硬件级管控权限",
-            subtitle = if (isDo) "已激活，支持锁定桌面、防卸载与静默自更新" else "未激活（连电脑执行 scripts/activate_pad5.sh 可激活）",
+            subtitle = if (isDo) "已激活，支持锁定桌面、防卸载与静默自更新" else "未激活（连电脑执行 scripts/activate_device_owner.sh 可激活）",
             trailingText = if (isDo) "已激活" else "未激活",
             showChevron = false
         ) {}
@@ -1342,7 +1322,6 @@ class ParentDashboardActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             }
         }
-        val hasMediaAccess = MediaControlNotificationListener.isNotificationAccessEnabled(this)
         addCardActionRow(
             sysCard,
             title = "后台播放歌名显示（通知使用权）",
@@ -1364,16 +1343,73 @@ class ParentDashboardActivity : AppCompatActivity() {
                 runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
             }
         }
-        if (isDo) {
-            addCardActionRow(
-                sysCard,
-                title = "解除 Device Owner 管控以允许卸载",
-                subtitle = "还原平板或卸载本软件前使用，清除全部底层锁定限制",
-                destructive = true,
-                addTopDivider = true
-            ) {
-                confirmReleaseDeviceOwner()
-            }
+
+        addSectionHeader("配置备份与无感自动升级")
+        val backupCard = createGroupedCard()
+        addCardActionRow(
+            backupCard,
+            title = "导出全部设置",
+            subtitle = "导出分类、排序、总上限池、应用白名单、情景与手势（不含密码与人脸）；每次升级也会自动备份到下载目录",
+            trailingText = "导出备份"
+        ) {
+            showExportBackupDialog()
+        }
+        addCardActionRow(
+            backupCard,
+            title = "导入并恢复设置",
+            subtitle = "支持从 .json 备份文件或剪贴板文本一键恢复全部策略，导入前先预览核对",
+            trailingText = "导入恢复",
+            addTopDivider = true
+        ) {
+            showImportBackupDialog()
+        }
+        addCardActionRow(
+            backupCard,
+            title = "检查更新与自动静默升级设置",
+            subtitle = if (isDo) "Device Owner 已就绪，支持零弹窗后台覆盖并自动重锁回到桌面" else "未激活 Device Owner，升级时将弹出系统安装确认页",
+            trailingText = "v$verName ($verCode)",
+            addTopDivider = true
+        ) {
+            showAutoUpdateDialog()
+        }
+
+        addSectionHeader("诊断与测试调试")
+        val debugCard = createGroupedCard()
+        val hasSimBackup = store.hasSimulationBackup(LocalDate.now())
+        val crashRecords = CrashLogStore.get(this).getRecords()
+        addCardActionRow(
+            debugCard,
+            title = "崩溃日志与运行健康（三重加固守护）",
+            subtitle = if (crashRecords.isEmpty()) {
+                "运行稳定 · 已启用异常防崩溃捕获、1.5 秒自愈重锁与 3 次崩溃熔断保护"
+            } else {
+                "最近记录：${crashRecords.first().timestamp} · ${crashRecords.first().summary}"
+            },
+            trailingText = if (crashRecords.isEmpty()) "0 条异常" else "${crashRecords.size} 条日志"
+        ) {
+            showCrashLogsDialog()
+        }
+        addCardActionRow(
+            debugCard,
+            title = "模拟应用临近超时（快速实测提醒与遮罩）",
+            subtitle = "将指定限时应用的已用时长拨至仅剩 30 秒或 1 分钟，自动备份真实计时以便还原",
+            trailingText = "模拟测试",
+            addTopDivider = true
+        ) {
+            showSimulateNearTimeoutDialog()
+        }
+        addCardActionRow(
+            debugCard,
+            title = "清理 / 还原模拟测试数据",
+            subtitle = if (hasSimBackup) {
+                "检测到模拟前快照：可一键还原到模拟前真实状态，或清空今日全部计时与冷却"
+            } else {
+                "清空今日全部应用的已用时长与冷却状态，方便重新测试"
+            },
+            trailingText = if (hasSimBackup) "可还原" else "清理计时",
+            addTopDivider = true
+        ) {
+            showCleanupSimulationDialog()
         }
     }
 
