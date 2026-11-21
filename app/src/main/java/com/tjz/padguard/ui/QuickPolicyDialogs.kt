@@ -119,13 +119,14 @@ object QuickPolicyDialogs {
         }
         val shareStateText = if (latestCat.sharedTimingEnabled) "已开启（点此改为单 App 独立）" else "未开启（点此改为分类共享联动休息）"
         items.add("分类共享计时与联动休息：$shareStateText")
+        items.add("⚡ 一键将全部情景设为不限时（像学习网课一样零遮拦）")
 
         AlertDialog.Builder(activity)
             .setTitle("调整「${latestCat.name}」规则与情景")
             .setItems(items.toTypedArray()) { _, which ->
                 if (which < keys.size) {
                     showCategorySingleScheduleEditor(activity, latestCat, keys[which], titles[which], onUpdated)
-                } else {
+                } else if (which == keys.size) {
                     val toggled = latestCat.copy(sharedTimingEnabled = !latestCat.sharedTimingEnabled)
                     store.upsertCategory(toggled)
                     AuditLogStore.get(activity).logEvent(
@@ -140,6 +141,19 @@ object QuickPolicyDialogs {
                         if (toggled.sharedTimingEnabled) "已开启「${toggled.name}」共享计时与联动休息" else "已关闭「${toggled.name}」共享计时",
                         Toast.LENGTH_SHORT
                     ).show()
+                } else {
+                    val unlimitedCat = latestCat.copy(
+                        scenarioRules = store.buildUnlimitedScenarioRules()
+                    )
+                    store.upsertCategory(unlimitedCat)
+                    AuditLogStore.get(activity).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        "一键设分类「${unlimitedCat.name}」全情景不限时",
+                        "工作日、周末及全部特殊情景均设为不限时零遮拦"
+                    )
+                    KioskController.syncEnforcementPolicies(activity)
+                    onUpdated()
+                    Toast.makeText(activity, "已将「${unlimitedCat.name}」全部情景设为不限时", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton("关闭", null)

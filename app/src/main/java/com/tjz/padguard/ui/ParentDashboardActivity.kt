@@ -112,6 +112,43 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
     }
 
+    private val exportBackupDocLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        runCatching {
+            val json = store.exportConfigBackupJson()
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(json.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: throw IllegalStateException("无法打开目标文件写入流")
+        }.onSuccess {
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.POLICY_CHANGE,
+                "导出配置备份文件",
+                "已保存全部策略配置为 JSON 文件"
+            )
+            Toast.makeText(this, "配置备份已成功导出为 JSON 文件", Toast.LENGTH_LONG).show()
+        }.onFailure { e ->
+            Toast.makeText(this, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val importBackupDocLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        runCatching {
+            contentResolver.openInputStream(uri)?.use { ins ->
+                String(ins.readBytes(), Charsets.UTF_8)
+            } ?: throw IllegalStateException("无法读取所选文件")
+        }.onSuccess { raw ->
+            confirmAndImportBackupJson(raw)
+        }.onFailure { e ->
+            Toast.makeText(this, "读取备份文件失败：${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_parent_dashboard)
@@ -960,6 +997,26 @@ class ParentDashboardActivity : AppCompatActivity() {
             showChangePinDialog()
         }
 
+        addSectionHeader("配置备份与迁移（防重装或换平板丢失配置）")
+        val backupCard = createGroupedCard()
+        addCardActionRow(
+            backupCard,
+            title = "导出全部设置",
+            subtitle = "导出分类、排序、应用白名单、多情景时长、睡眠与手势配置（不含密码与人脸）",
+            trailingText = "导出备份"
+        ) {
+            showExportBackupDialog()
+        }
+        addCardActionRow(
+            backupCard,
+            title = "导入并恢复设置",
+            subtitle = "支持从 .json 备份文件或剪贴板文本一键恢复全部策略，导入前先预览核对",
+            trailingText = "导入恢复",
+            addTopDivider = true
+        ) {
+            showImportBackupDialog()
+        }
+
         addSectionHeader("应用内无感自动升级")
         val updCard = createGroupedCard()
         addCardActionRow(
@@ -1413,13 +1470,26 @@ class ParentDashboardActivity : AppCompatActivity() {
         val cbHiddenCategory = CheckBox(ctx).apply {
             text = "不在儿童桌面显示此分类（分类下应用仍允许后台/分享调用，如打印服务、工具）"
             isChecked = existing?.hiddenFromLauncher ?: false
-            setPadding(0, 4, 0, 8)
+            setPadding(0, 4, 0, 4)
         }
         root.addView(cbHiddenCategory)
 
+        val wasAllUnlimited = existing?.let { store.isCategoryAllScenariosUnlimited(it) } ?: false
+        val cbAllUnlimited = CheckBox(ctx).apply {
+            text = "全情景不限时（像学习网课一样，零遮拦不限时长）"
+            isChecked = wasAllUnlimited
+            setPadding(0, 4, 0, 8)
+            setOnCheckedChangeListener { _, isChecked ->
+                if (isChecked) {
+                    cbShared.isChecked = false
+                }
+            }
+        }
+        root.addView(cbAllUnlimited)
+
         if (existing != null) {
             root.addView(Button(ctx).apply {
-                text = "配置本分类各情景时长（工作日 / 周末 / 特殊）"
+                text = "按情景单独微调时长（工作日 / 周末 / 特殊）"
                 setOnClickListener {
                     val latest = store.getCategoryMap()[existing.id] ?: existing
                     QuickPolicyDialogs.showCategoryScenarioRulesDialog(ctx, latest) {
@@ -1460,18 +1530,25 @@ class ParentDashboardActivity : AppCompatActivity() {
                 val chosenPalette = paletteRadioMap[rgColor.checkedRadioButtonId] ?: CategoryPalette.BLUE
                 val latest = existing?.let { store.getCategoryMap()[it.id] ?: it }
                 val newId = latest?.id ?: "cat_${System.currentTimeMillis()}"
+                val resolvedScenarioRules = when {
+                    cbAllUnlimited.isChecked -> store.buildUnlimitedScenarioRules()
+                    latest != null && wasAllUnlimited -> CategoryConfig.defaultScenarioRulesFor("TIMED_DEFAULT")
+                    latest != null -> latest.scenarioRules
+                    else -> CategoryConfig.defaultScenarioRulesFor(newId)
+                }
                 val target = latest?.copy(
                     name = name,
                     colorKey = chosenPalette.key,
                     sharedTimingEnabled = cbShared.isChecked,
-                    hiddenFromLauncher = cbHiddenCategory.isChecked
+                    hiddenFromLauncher = cbHiddenCategory.isChecked,
+                    scenarioRules = resolvedScenarioRules
                 ) ?: CategoryConfig(
                     id = newId,
                     name = name,
                     colorKey = chosenPalette.key,
                     sharedTimingEnabled = cbShared.isChecked,
                     hiddenFromLauncher = cbHiddenCategory.isChecked,
-                    scenarioRules = CategoryConfig.defaultScenarioRulesFor(newId)
+                    scenarioRules = resolvedScenarioRules
                 )
                 store.upsertCategory(target)
                 KioskController.syncEnforcementPolicies(ctx)
@@ -1490,6 +1567,140 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
         builder.show()
+    }
+
+    private fun showExportBackupDialog() {
+        val options = arrayOf(
+            "保存为 .json 备份文件（推荐，可存到下载目录或网盘）",
+            "复制配置文本到剪贴板（可粘贴到备忘录 / 微信保存）"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("导出全部设置")
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    val filename = "padguard-backup-${LocalDate.now()}.json"
+                    runCatching {
+                        exportBackupDocLauncher.launch(filename)
+                    }.onFailure {
+                        copyBackupToClipboard()
+                    }
+                } else {
+                    copyBackupToClipboard()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun copyBackupToClipboard() {
+        val json = store.exportConfigBackupJson()
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm?.setPrimaryClip(ClipData.newPlainText("PadTimeGuardBackup", json))
+        AuditLogStore.get(this).logEvent(
+            AuditEventType.POLICY_CHANGE,
+            "复制配置备份到剪贴板",
+            "已复制 JSON 配置文本（${json.length} 字符）"
+        )
+        Toast.makeText(this, "全部设置已复制到剪贴板，请粘贴保存到备忘录或电脑", Toast.LENGTH_LONG).show()
+    }
+
+    private fun showImportBackupDialog() {
+        val options = arrayOf(
+            "从本地 .json 备份文件导入",
+            "粘贴配置文本 / 从剪贴板导入"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("导入并恢复设置")
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    runCatching {
+                        importBackupDocLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    }.onFailure {
+                        showPasteBackupDialog()
+                    }
+                } else {
+                    showPasteBackupDialog()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showPasteBackupDialog() {
+        val cm = getSystemService(ClipboardManager::class.java)
+        val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty().trim()
+        val prefill = if (clipText.startsWith("{") && clipText.contains("categories")) clipText else ""
+
+        val etJson = EditText(this).apply {
+            hint = "粘贴之前导出的 JSON 备份内容..."
+            minLines = 6
+            maxLines = 12
+            gravity = Gravity.TOP or Gravity.START
+            textSize = 12.5f
+            setText(prefill)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(8))
+            addView(etJson)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("粘贴配置文本导入")
+            .setMessage(if (prefill.isNotEmpty()) "已自动识别剪贴板中的配置备份，点击下方校验并导入：" else "请粘贴之前导出的 JSON 配置文本：")
+            .setView(box)
+            .setPositiveButton("校验并导入") { _, _ ->
+                confirmAndImportBackupJson(etJson.text?.toString().orEmpty())
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmAndImportBackupJson(rawJson: String) {
+        val previewRes = store.previewConfigBackup(rawJson)
+        if (previewRes.isFailure) {
+            Toast.makeText(
+                this,
+                "备份校验失败：${previewRes.exceptionOrNull()?.message}",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val summary = previewRes.getOrThrow()
+        AlertDialog.Builder(this)
+            .setTitle("确认恢复此份配置？")
+            .setMessage(
+                "备份日期：${summary.exportedAt}\n" +
+                    "• 应用分类：${summary.categoryCount} 个\n" +
+                    "• 应用策略：${summary.appRuleCount} 条（其中已开放 ${summary.allowedAppCount} 个）\n" +
+                    "• 时间档位：${summary.presetCount} 个 · 特殊情景：${summary.scenarioCount} 个\n\n" +
+                    "导入将覆盖当前分类与应用规则，但会保留本机的家长密码、人脸数据与 Device Owner 授权。"
+            )
+            .setPositiveButton("确认导入") { _, _ ->
+                val importRes = store.importConfigBackupJson(rawJson)
+                if (importRes.isSuccess) {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        "导入恢复全部配置",
+                        "已恢复 ${summary.categoryCount} 个分类、${summary.appRuleCount} 条应用规则（备份日期 ${summary.exportedAt}）"
+                    )
+                    KioskController.syncEnforcementPolicies(this)
+                    renderCurrentSection()
+                    Toast.makeText(
+                        this,
+                        "配置已恢复（${summary.categoryCount} 个分类，${summary.allowedAppCount} 个已开放应用）",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "导入失败：${importRes.exceptionOrNull()?.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun showAutoUpdateDialog() {
