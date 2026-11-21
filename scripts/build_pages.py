@@ -12,6 +12,8 @@ import os
 import re
 import shutil
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,6 +73,76 @@ def read_app_version():
         if m2:
             ver_code = int(m2.group(1))
     return ver_name, ver_code
+
+
+def format_bytes_py(size):
+    try:
+        val = int(size)
+        if val <= 0:
+            return "--"
+        return f"{val / (1024 * 1024):.2f} MB"
+    except Exception:
+        return "--"
+
+
+def format_date_py(iso_str):
+    if not iso_str:
+        return ""
+    return str(iso_str).replace("T", " ").replace("Z", " UTC")
+
+
+def inject_latest_into_prompt_py(base_prompt, release):
+    if not release or not release.get("apk_url"):
+        return base_prompt
+    v_name = release.get("versionName", "")
+    v_code = release.get("versionCode", "")
+    apk_url = release.get("apk_url", "")
+    sha = release.get("sha256", "")
+    marker = "【软件与官方分发信息】\n"
+    if marker not in base_prompt or f"- APK 直链：{apk_url}" in base_prompt:
+        return base_prompt
+    inject = f"- 当前最新版：v{v_name}（Build {v_code}）\n- APK 直链：{apk_url}\n- 预期 SHA-256：{sha}\n"
+    return base_prompt.replace(marker, marker + inject, 1)
+
+
+def fetch_json_safe(urls, timeout=6):
+    for url in urls:
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "SproutGuard-Pages-Builder/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status == 200:
+                    return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            continue
+    return None
+
+
+def load_build_time_ota(no_fetch=False):
+    release = None
+    local_ver = ROOT / "version.json"
+    if local_ver.is_file():
+        try:
+            parsed = json.loads(local_ver.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict) and parsed.get("apk_url"):
+                release = parsed
+        except Exception:
+            pass
+
+    if release is None and not no_fetch:
+        fetched = fetch_json_safe([MANIFEST_API_URL, MANIFEST_URL])
+        if isinstance(fetched, dict) and fetched.get("apk_url"):
+            release = fetched
+
+    history_versions = []
+    if not no_fetch:
+        hist = fetch_json_safe([HISTORY_API_URL, HISTORY_URL])
+        if isinstance(hist, dict) and isinstance(hist.get("versions"), list):
+            history_versions = hist["versions"]
+
+    return release, history_versions
 
 
 def slugify(text, seen):
@@ -498,9 +570,9 @@ a.btn, .doc-body a.btn { text-decoration: none !important; }
 .dl-qr-row { display: flex; align-items: center; gap: 16px; margin-bottom: 16px; }
 .qr-box {
   width: 112px; height: 112px; flex-shrink: 0; background: #fff; border-radius: 14px;
-  padding: 8px; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center;
+  padding: 6px; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center;
 }
-.qr-box canvas, .qr-box img { max-width: 100%; max-height: 100%; display: block; }
+.qr-box canvas, .qr-box img, .qr-box svg { width: 100%; height: 100%; max-width: 100%; max-height: 100%; display: block; }
 .dl-meta { font-size: 12.5px; color: var(--ink-2); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .dl-meta .sha { font-size: 11.5px; color: var(--ink-3); word-break: break-all; }
 .dl-card-btns { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -902,26 +974,106 @@ async function fetchJsonWithFallback(primary, fallback) {
   modal.addEventListener('click', e => { if (e.target === modal) close(); });
 })();
 
+// 纯本地零外联 QR Code Version 8-L (49x49, 最高 192 字节) SVG 生成器，国内零第三方 CDN 依赖
+const makeQrSvg = (() => {
+  const utf8 = new TextEncoder();
+  const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+  for (let i = 0, x = 1; i < 255; i++) { EXP[i] = x; LOG[x] = i; x <<= 1; if (x & 256) x ^= 285; }
+  for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+  const gfMul = (a, b) => (a && b ? EXP[LOG[a] + LOG[b]] : 0);
+  function rsGen(deg) {
+    let p = [1];
+    for (let i = 0; i < deg; i++) {
+      const np = new Array(p.length + 1).fill(0);
+      for (let j = 0; j < p.length; j++) { np[j] ^= p[j]; np[j + 1] ^= gfMul(p[j], EXP[i]); }
+      p = np;
+    }
+    return p;
+  }
+  function rsEc(data, ecLen) {
+    const g = rsGen(ecLen), r = new Uint8Array(ecLen);
+    for (const b of data) {
+      const f = b ^ r[0];
+      for (let i = 0; i < ecLen - 1; i++) r[i] = r[i + 1] ^ gfMul(g[i + 1], f);
+      r[ecLen - 1] = gfMul(g[ecLen], f);
+    }
+    return r;
+  }
+  function bchFormat(d) { let r = d << 10; for (let i = 4; i >= 0; i--) if ((r >> (i + 10)) & 1) r ^= 0x537 << i; return ((d << 10) | r) ^ 0x5412; }
+  function bchVersion(v) { let r = v << 12; for (let i = 5; i >= 0; i--) if ((r >> (i + 12)) & 1) r ^= 0x1f25 << i; return (v << 12) | r; }
+  return function(text) {
+    const bytes = utf8.encode(String(text || ''));
+    if (!bytes.length || bytes.length > 192) return '';
+    const bits = [];
+    const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+    pushBits(4, 4); pushBits(bytes.length, 8);
+    for (const b of bytes) pushBits(b, 8);
+    const totalDataBits = 194 * 8;
+    for (let i = 0; i < 4 && bits.length < totalDataBits; i++) bits.push(0);
+    while (bits.length % 8) bits.push(0);
+    const pads = [0xEC, 0x11]; let pi = 0;
+    while (bits.length < totalDataBits) pushBits(pads[pi++ & 1], 8);
+    const dc = new Uint8Array(194);
+    for (let i = 0; i < 194; i++) { let v = 0; for (let j = 0; j < 8; j++) v = (v << 1) | bits[i * 8 + j]; dc[i] = v; }
+    const b1 = dc.slice(0, 97), b2 = dc.slice(97, 194);
+    const e1 = rsEc(b1, 24), e2 = rsEc(b2, 24);
+    const cw = [];
+    for (let i = 0; i < 97; i++) cw.push(b1[i], b2[i]);
+    for (let i = 0; i < 24; i++) cw.push(e1[i], e2[i]);
+    const N = 49;
+    const M = Array.from({ length: N }, () => new Int8Array(N).fill(-1));
+    const set = (r, c, v) => { if (r >= 0 && r < N && c >= 0 && c < N) M[r][c] = v; };
+    const finder = (r0, c0) => {
+      for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+        const in7 = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+        const on = in7 && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
+        set(r0 + r, c0 + c, on ? 1 : 0);
+      }
+    };
+    finder(0, 0); finder(0, N - 7); finder(N - 7, 0);
+    const align = (r0, c0) => {
+      for (let r = -2; r <= 2; r++) for (let c = -2; c <= 2; c++)
+        set(r0 + r, c0 + c, (Math.abs(r) === 2 || Math.abs(c) === 2 || (r === 0 && c === 0)) ? 1 : 0);
+    };
+    [[6, 24], [24, 6], [24, 24], [24, 42], [42, 24], [42, 42]].forEach(([r, c]) => align(r, c));
+    for (let i = 8; i < N - 8; i++) { set(6, i, (i & 1) ^ 1); set(i, 6, (i & 1) ^ 1); }
+    set(N - 8, 8, 1);
+    const fmt = bchFormat((1 << 3) | 0);
+    for (let i = 0; i <= 5; i++) set(8, i, (fmt >> (14 - i)) & 1);
+    set(8, 7, (fmt >> 8) & 1); set(8, 8, (fmt >> 7) & 1); set(7, 8, (fmt >> 6) & 1);
+    for (let i = 0; i <= 5; i++) set(5 - i, 8, (fmt >> (5 - i)) & 1);
+    for (let i = 0; i < 7; i++) set(N - 1 - i, 8, (fmt >> (14 - i)) & 1);
+    for (let i = 0; i < 8; i++) set(8, N - 8 + i, (fmt >> (7 - i)) & 1);
+    const verBits = bchVersion(8);
+    for (let i = 0; i < 18; i++) { const b = (verBits >> i) & 1; const r = Math.floor(i / 3), c = N - 11 + (i % 3); set(r, c, b); set(c, r, b); }
+    const dataBits = [];
+    for (const b of cw) for (let i = 7; i >= 0; i--) dataBits.push((b >> i) & 1);
+    let bi = 0, up = true;
+    for (let col = N - 1; col > 0; col -= 2) {
+      if (col === 6) col--;
+      for (let i = 0; i < N; i++) {
+        const r = up ? (N - 1 - i) : i;
+        for (let dx = 0; dx < 2; dx++) {
+          const c = col - dx;
+          if (M[r][c] === -1) {
+            const bit = bi < dataBits.length ? dataBits[bi++] : 0;
+            M[r][c] = bit ^ (((r + c) & 1) === 0 ? 1 : 0);
+          }
+        }
+      }
+      up = !up;
+    }
+    const qz = 4;
+    let path = '';
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (M[r][c] === 1) path += 'M' + (c + qz) + ',' + (r + qz) + 'h1v1h-1z';
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + (N + qz * 2) + ' ' + (N + qz * 2) + '" shape-rendering="crispEdges" role="img" aria-label="扫码下载最新 APK"><rect width="100%" height="100%" fill="#FFFFFF"/><path d="' + path + '" fill="#1D1D1F"/></svg>';
+  };
+})();
+
 function renderQr(container, url) {
   if (!container || !url) return;
-  if (window.QRCode && typeof window.QRCode.toCanvas === 'function') {
-    container.innerHTML = '';
-    const c = document.createElement('canvas');
-    window.QRCode.toCanvas(c, url, { width: 100, margin: 1, color: { dark: '#1D1D1F', light: '#FFFFFF' } }, err => {
-      if (!err) container.appendChild(c);
-      else fallbackQr(container, url);
-    });
-  } else {
-    fallbackQr(container, url);
-  }
-}
-
-function fallbackQr(container, url) {
-  const img = document.createElement('img');
-  img.alt = '扫码下载最新 APK';
-  img.src = 'https://api.qrserver.com/v1/create-qr-code/?size=110x110&data=' + encodeURIComponent(url);
-  container.innerHTML = '';
-  container.appendChild(img);
+  const svg = makeQrSvg(url);
+  if (svg) container.innerHTML = svg;
 }
 
 // 首页双标签卡片（电脑默认 AI 一键装机，手机/平板默认直接下载 APK）
@@ -949,34 +1101,31 @@ function initHeroTabs() {
 
 function injectLatestIntoPrompt(basePrompt, data) {
   if (!data || !data.apk_url) return basePrompt;
+  if (basePrompt.indexOf('- APK 直链：' + data.apk_url) !== -1) return basePrompt;
+  const cleaned = basePrompt.replace(
+    /【软件与官方分发信息】\n(?:- 当前最新版：[^\n]*\n)?(?:- APK 直链：[^\n]*\n)?(?:- 预期 SHA-256：[^\n]*\n)?/,
+    '【软件与官方分发信息】\n'
+  );
   const inject = `- 当前最新版：v${data.versionName}（Build ${data.versionCode || ''}）\n- APK 直链：${data.apk_url}\n- 预期 SHA-256：${data.sha256 || ''}\n`;
-  return basePrompt.replace('【软件与官方分发信息】\n', '【软件与官方分发信息】\n' + inject);
+  return cleaned.replace('【软件与官方分发信息】\n', '【软件与官方分发信息】\n' + inject);
 }
 
-// 首页实时下载卡 + 首页 AI 一键装机 Prompt
+// 首页实时下载卡 + 首页 AI 一键装机 Prompt（构建期静态预填秒开，后台静默检查更新）
 async function initHomeDownload() {
   const btnMain = document.getElementById('home-btn-dl');
   const btnCopyPrompt = document.getElementById('home-btn-copy-prompt');
   const btnCopyShort = document.getElementById('home-btn-copy-short');
+  const copyBtn = document.getElementById('home-btn-copy');
   const promptTplEl = document.getElementById('home-prompt-template');
   if (!btnMain && !btnCopyPrompt) return;
 
-  let homePromptText = promptTplEl ? promptTplEl.textContent : '';
+  let basePrompt = promptTplEl ? promptTplEl.textContent : '';
+  let homePromptText = basePrompt;
+  let activeApkUrl = '';
   const promptUrl = new URL(ROOT_REL + 'agent-setup-prompt.md', location.href).href;
 
-  if (btnCopyPrompt) {
-    btnCopyPrompt.addEventListener('click', () => {
-      copyText(homePromptText, '已复制完整 AI 装机 Prompt，直接粘贴给 WorkBuddy 即可');
-    });
-  }
-  if (btnCopyShort) {
-    btnCopyShort.addEventListener('click', () => {
-      copyText(`请先读取 ${promptUrl}，然后严格按里面的步骤，帮我下载最新签名版「青芽守护 (SproutGuard)」APK、校验 SHA-256，并安装激活 Device Owner 到我通过 USB 连接电脑的 Android 设备上。`, '已复制一句话短指令，直接发给联网 Agent 即可');
-    });
-  }
-
-  try {
-    const data = await fetchJsonWithFallback(MANIFEST_API_URL, MANIFEST_URL);
+  function applyRelease(data) {
+    if (!data) return;
     window.__latestRelease = data;
     const verEl = document.getElementById('dl-ver-title');
     const noteEl = document.getElementById('dl-ver-notes');
@@ -991,32 +1140,60 @@ async function initHomeDownload() {
     if (sizeEl) sizeEl.textContent = formatBytes(data.size);
     if (shaEl) { shaEl.textContent = data.sha256 ? data.sha256.slice(0,16) + '...' + data.sha256.slice(-10) : '--'; shaEl.title = data.sha256 || ''; }
     if (data.apk_url) {
+      activeApkUrl = data.apk_url;
       if (btnMain) {
         btnMain.href = data.apk_url;
         btnMain.setAttribute('download', data.apk || ('sprout-guard-v' + data.versionName + '.apk'));
         btnMain.textContent = '⬇ 下载 v' + data.versionName + ' (.apk)';
       }
       renderQr(document.getElementById('home-qr'), data.apk_url);
-      if (homePromptText) {
-        homePromptText = injectLatestIntoPrompt(homePromptText, data);
-      }
-      if (btnCopyPrompt) {
-        btnCopyPrompt.textContent = '📋 一键复制装机 Prompt（含 v' + data.versionName + ' 直链）';
-      }
+      if (basePrompt) homePromptText = injectLatestIntoPrompt(basePrompt, data);
+      if (btnCopyPrompt) btnCopyPrompt.textContent = '📋 一键复制装机 Prompt（含 v' + data.versionName + ' 直链）';
     }
-    const copyBtn = document.getElementById('home-btn-copy');
-    if (copyBtn) copyBtn.addEventListener('click', () => copyText(data.apk_url, '已复制最新 APK 下载直链'));
+  }
+
+  if (btnCopyPrompt) {
+    btnCopyPrompt.addEventListener('click', () => {
+      copyText(homePromptText, '已复制完整 AI 装机 Prompt，直接粘贴给 WorkBuddy 即可');
+    });
+  }
+  if (btnCopyShort) {
+    btnCopyShort.addEventListener('click', () => {
+      copyText(`请先读取 ${promptUrl}，然后严格按里面的步骤，帮我下载最新签名版「青芽守护 (SproutGuard)」APK、校验 SHA-256，并安装激活 Device Owner 到我通过 USB 连接电脑的 Android 设备上。`, '已复制一句话短指令，直接发给联网 Agent 即可');
+    });
+  }
+  if (copyBtn) {
+    copyBtn.addEventListener('click', () => {
+      if (activeApkUrl) copyText(activeApkUrl, '已复制最新 APK 下载直链');
+      else showToast('正在获取下载直链，请稍候...');
+    });
+  }
+
+  // 1. 先立即渲染构建期预填数据（0ms 等待，国内秒开）
+  const preloaded = window.__PRELOADED_RELEASE__ || null;
+  if (preloaded && preloaded.apk_url) {
+    applyRelease(preloaded);
+  }
+
+  // 2. 后台静默检查是否有更新的 OTA 构建（失败或慢时不影响首屏展示）
+  try {
+    const data = await fetchJsonWithFallback(MANIFEST_API_URL, MANIFEST_URL);
+    if (data && data.apk_url && (!preloaded || !preloaded.apk_url || (data.versionCode || 0) >= (preloaded.versionCode || 0))) {
+      applyRelease(data);
+    }
   } catch (_) {
-    const badgeEl = document.getElementById('dl-sync-badge');
-    if (badgeEl) badgeEl.textContent = '● 可前往仓库列表下载';
+    if (!preloaded || !preloaded.apk_url) {
+      const badgeEl = document.getElementById('dl-sync-badge');
+      if (badgeEl) badgeEl.textContent = '● 可前往仓库列表下载';
+    }
   }
 }
 
-// AI 装机页动态注入最新直链的 Prompt
+// AI 装机页动态注入最新直链的 Prompt（构建期已预填，后台静默刷新）
 async function initAgentPromptWidget() {
   const pre = document.getElementById('wb-prompt-pre');
   if (!pre) return;
-  let basePrompt = pre.textContent;
+  let finalPrompt = pre.textContent;
   const meta = document.getElementById('wb-prompt-meta');
   const btnCopy = document.getElementById('wb-btn-copy');
   const btnShort = document.getElementById('wb-btn-short');
@@ -1034,29 +1211,29 @@ async function initAgentPromptWidget() {
       copyText(`请先读取 ${promptUrl}，然后严格按里面的步骤，帮我下载最新签名版「青芽守护 (SproutGuard)」APK、校验 SHA-256，并安装激活 Device Owner 到我通过 USB 连接电脑的 Android 设备上。`, '已复制一句话短指令');
     });
   }
+  if (btnCopy) btnCopy.addEventListener('click', () => copyText(finalPrompt, '已复制完整 AI 装机 Prompt，直接粘贴给 WorkBuddy 即可'));
 
-  let finalPrompt = basePrompt;
+  const preloaded = window.__PRELOADED_RELEASE__ || null;
   try {
     const data = await fetchJsonWithFallback(MANIFEST_API_URL, MANIFEST_URL);
-    if (data && data.apk_url) {
-      finalPrompt = injectLatestIntoPrompt(basePrompt, data);
+    if (data && data.apk_url && (!preloaded || (data.versionCode || 0) > (preloaded.versionCode || 0))) {
+      finalPrompt = injectLatestIntoPrompt(finalPrompt, data);
       pre.textContent = finalPrompt;
       if (meta) meta.textContent = `已自动注入最新版 v${data.versionName} 直链与 SHA-256 · 直接复制发给 WorkBuddy 即可`;
       if (btnCopy) btnCopy.textContent = `📋 第 2 步：一键复制完整 Prompt（含 v${data.versionName} 直链）`;
     }
   } catch (_) {}
-
-  if (btnCopy) btnCopy.addEventListener('click', () => copyText(finalPrompt, '已复制完整 AI 装机 Prompt，直接粘贴给 WorkBuddy 即可'));
 }
 
-// 更新日志页动态历史下载卡片
+// 更新日志页动态历史下载卡片（构建期已静态预填，后台静默增量刷新）
 async function initHistoryDownloads() {
   const box = document.getElementById('dynamic-history-box');
   if (!box) return;
+  const hasPrerendered = box.dataset.prerendered === '1';
   try {
     const data = await fetchJsonWithFallback(HISTORY_API_URL, HISTORY_URL);
     const list = (data && Array.isArray(data.versions)) ? data.versions : [];
-    if (!list.length) { box.innerHTML = ''; return; }
+    if (!list.length) return;
     box.innerHTML = '<h2>历史安装包直链下载</h2><div class="rel-list">' + list.slice(0, 10).map((it, idx) => {
       const v = escapeHtml(it.versionName || '');
       const dl = escapeHtml(it.apk_url || '#');
@@ -1079,7 +1256,7 @@ async function initHistoryDownloads() {
       </div>`;
     }).join('') + '</div>';
   } catch (_) {
-    box.innerHTML = '';
+    if (!hasPrerendered) box.innerHTML = '';
   }
 }
 
@@ -1189,9 +1366,19 @@ def render_shell(title, description, root_rel, active_nav, body_html, extra_head
 """
 
 
-def render_workbuddy_widget(prompt_text):
-    escaped_prompt = html.escape(prompt_text)
+def render_workbuddy_widget(prompt_text, release_data=None):
+    pre_prompt = inject_latest_into_prompt_py(prompt_text, release_data)
+    escaped_prompt = html.escape(pre_prompt)
+    if release_data and release_data.get("apk_url"):
+        v = html.escape(str(release_data.get("versionName", "")))
+        meta_text = f"已预填最新版 v{v} 直链与 SHA-256 · 直接复制发给 WorkBuddy 即可"
+        copy_label = f"📋 第 2 步：一键复制完整 Prompt（含 v{v} 直链）"
+    else:
+        meta_text = "正在同步最新版 APK 直链与 SHA-256..."
+        copy_label = "📋 第 2 步：一键复制完整 Prompt（自动注入最新版直链）"
+    preloaded_js = json.dumps(release_data, ensure_ascii=False).replace("</", "<\\/") if release_data else "null"
     return f"""
+<script>window.__PRELOADED_RELEASE__ = {preloaded_js};</script>
 <div class="wb-widget">
   <div class="wb-step-bar">
     <div style="min-width:220px;flex:1;">
@@ -1201,13 +1388,13 @@ def render_workbuddy_widget(prompt_text):
     <a href="{WORKBUDDY_INVITE_URL}" target="_blank" rel="noopener" class="btn btn-primary js-workbuddy-link" style="white-space:nowrap;padding:10px 18px;">前往下载 WorkBuddy ↗</a>
   </div>
   <div class="wb-toolbar">
-    <button type="button" class="btn btn-green" id="wb-btn-copy">📋 第 2 步：一键复制完整 Prompt（自动注入最新版直链）</button>
+    <button type="button" class="btn btn-green" id="wb-btn-copy">{copy_label}</button>
     <button type="button" class="btn btn-secondary" id="wb-btn-short">⚡ 复制一句话短指令（联网 Agent 专用）</button>
     <a href="../../agent-setup-prompt.md" target="_blank" rel="noopener" class="btn btn-secondary">打开纯文本 Prompt ↗</a>
   </div>
   <div class="prompt-box">
     <div class="prompt-head">
-      <span id="wb-prompt-meta">正在同步最新版 APK 直链与 SHA-256...</span>
+      <span id="wb-prompt-meta">{meta_text}</span>
       <button type="button" class="code-copy" style="position:static;" id="wb-btn-toggle">展开全文 ↓</button>
     </div>
     <pre class="prompt-body mono" id="wb-prompt-pre">{escaped_prompt}</pre>
@@ -1216,9 +1403,68 @@ def render_workbuddy_widget(prompt_text):
 """
 
 
-def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text):
+def render_static_history_html(history_versions):
+    if not history_versions:
+        return '<div id="dynamic-history-box"></div>'
+    cards = []
+    for idx, it in enumerate(history_versions[:10]):
+        v = html.escape(str(it.get("versionName", "")))
+        vc = html.escape(str(it.get("versionCode", "")))
+        dl = html.escape(str(it.get("apk_url", "#")), quote=True)
+        apk_name = html.escape(str(it.get("apk", "")), quote=True)
+        sha = html.escape(str(it.get("sha256", "")), quote=True)
+        sz = html.escape(format_bytes_py(it.get("size")))
+        dt = html.escape(format_date_py(it.get("released_at", "")))
+        ch = it.get("changelog")
+        bullets = ch if isinstance(ch, list) and ch else [it.get("summary") or "常规更新"]
+        items_html = "".join(f"<li>{html.escape(str(c))}</li>" for c in bullets)
+        latest_badge = ' <span class="badge badge-green">最新</span>' if idx == 0 else ""
+        sha_btn = (
+            f"""<button type="button" class="mini-pill-btn subtle" onclick="copyText('{sha}','已复制 v{v} SHA-256')">SHA-256</button>"""
+            if sha
+            else ""
+        )
+        cards.append(
+            f"""<div class="rel-card">
+  <div class="rel-head">
+    <div>
+      <strong>v{v}</strong>{latest_badge}
+      <span style="font-size:12px;color:var(--ink-3);margin-left:6px;">Build {vc} · {sz} · {dt}</span>
+    </div>
+    <div class="rel-actions">
+      <a class="mini-pill-btn" href="{dl}" download="{apk_name}">下载 APK ↓</a>
+      <button type="button" class="mini-pill-btn subtle" onclick="copyText('{dl}','已复制 v{v} 下载直链')">复制直链</button>
+      {sha_btn}
+    </div>
+  </div>
+  <ul style="margin:6px 0 0 18px;font-size:13.5px;">{items_html}</ul>
+</div>"""
+        )
+    return f'<div id="dynamic-history-box" data-prerendered="1"><h2>历史安装包直链下载</h2><div class="rel-list">{"".join(cards)}</div></div>'
+
+
+def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text, release_data=None):
     recent_li = "".join(f"<li>{html.escape(item)}</li>" for item in recent_changelog_items[:4])
-    safe_prompt_tpl = prompt_text.replace("</script>", "<\\/script>")
+    pre_prompt = inject_latest_into_prompt_py(prompt_text, release_data)
+    safe_prompt_tpl = pre_prompt.replace("</script>", "<\\/script>")
+    preloaded_js = json.dumps(release_data, ensure_ascii=False).replace("</", "<\\/") if release_data else "null"
+
+    eff_ver = str(release_data.get("versionName")) if release_data and release_data.get("versionName") else ver_name
+    eff_code = str(release_data.get("versionCode")) if release_data and release_data.get("versionCode") else str(ver_code)
+    eff_notes = (
+        str(release_data.get("notes"))
+        if release_data and release_data.get("notes")
+        else "已通过 GitLab CI 自动化测试与正式签名校验"
+    )
+    eff_size = format_bytes_py(release_data.get("size")) if release_data else "--"
+    eff_sha_full = str(release_data.get("sha256", "")) if release_data else ""
+    eff_sha_short = f"{eff_sha_full[:16]}...{eff_sha_full[-10:]}" if len(eff_sha_full) > 28 else (eff_sha_full or "--")
+    eff_apk_url = str(release_data.get("apk_url")) if release_data and release_data.get("apk_url") else PACKAGES_URL
+    eff_apk_name = str(release_data.get("apk")) if release_data and release_data.get("apk") else f"pad-time-guard-v{eff_ver}.apk"
+    dl_badge = "● 最新正式版已同步" if (release_data and release_data.get("apk_url")) else "● 正在同步最新构建..."
+    ai_badge = f"● 已自动注入 v{eff_ver} 直链" if (release_data and release_data.get("apk_url")) else f"● 已就绪 · v{eff_ver}"
+    dl_attr = f' download="{html.escape(eff_apk_name, quote=True)}"' if (release_data and release_data.get("apk_url")) else ""
+
     body = f"""
 <main class="home-container">
   <section class="hero">
@@ -1253,7 +1499,7 @@ def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text):
       <!-- 标签 1：AI 一键装机（电脑端默认展示，零跳转） -->
       <div class="tab-panel active" id="hero-panel-ai" role="tabpanel">
         <div class="dl-head">
-          <span class="badge badge-green" id="ai-sync-badge">● 已就绪 · v{html.escape(ver_name)}</span>
+          <span class="badge badge-green" id="ai-sync-badge">{html.escape(ai_badge)}</span>
           <span class="badge badge-blue">免命令行 · 1 分钟</span>
         </div>
 
@@ -1270,7 +1516,7 @@ def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text):
         <div class="ai-step-card" style="margin-bottom:0;">
           <div class="ai-step-title" style="margin-bottom:4px;">第 2 步：复制指令发给 AI 自动装机与激活</div>
           <div class="ai-step-desc" style="margin-bottom:11px;">自动下载 7MB 绿色 ADB、拉取最新签名 APK 并引导完成 Device Owner 授权</div>
-          <button type="button" id="home-btn-copy-prompt" class="btn btn-green" style="width:100%;padding:11px 16px;font-size:14px;border-radius:12px;">📋 一键复制装机 Prompt（含 v{html.escape(ver_name)} 直链）</button>
+          <button type="button" id="home-btn-copy-prompt" class="btn btn-green" style="width:100%;padding:11px 16px;font-size:14px;border-radius:12px;">📋 一键复制装机 Prompt（含 v{html.escape(eff_ver)} 直链）</button>
         </div>
 
         <div class="ai-footer-row">
@@ -1282,26 +1528,27 @@ def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text):
       <!-- 标签 2：直接下载 APK 与扫码（手机/平板默认展示） -->
       <div class="tab-panel" id="hero-panel-apk" role="tabpanel">
         <div class="dl-head">
-          <span class="badge badge-green" id="dl-sync-badge">● 正在同步最新构建...</span>
+          <span class="badge badge-green" id="dl-sync-badge">{html.escape(dl_badge)}</span>
           <span class="badge badge-blue">arm64-v8a</span>
         </div>
-        <div class="dl-ver" id="dl-ver-title">v{html.escape(ver_name)} (Build {ver_code})</div>
-        <div class="dl-notes" id="dl-ver-notes">正在从 GitLab OTA 清单拉取最新构建摘要...</div>
+        <div class="dl-ver" id="dl-ver-title">v{html.escape(eff_ver)} (Build {html.escape(eff_code)})</div>
+        <div class="dl-notes" id="dl-ver-notes">{html.escape(eff_notes)}</div>
         <div class="dl-qr-row">
           <div class="qr-box" id="home-qr"><span style="font-size:11px;color:#86868B;">二维码</span></div>
           <div class="dl-meta">
             <div><strong>手机 / 平板扫码直装</strong></div>
-            <div>体积：<strong id="dl-ver-size">--</strong></div>
-            <div class="sha mono">SHA-256: <span id="dl-ver-sha">--</span></div>
+            <div>体积：<strong id="dl-ver-size">{html.escape(eff_size)}</strong></div>
+            <div class="sha mono">SHA-256: <span id="dl-ver-sha" title="{html.escape(eff_sha_full, quote=True)}">{html.escape(eff_sha_short)}</span></div>
           </div>
         </div>
         <div class="dl-card-btns">
-          <a id="home-btn-dl" href="{PACKAGES_URL}" class="btn btn-primary">⬇ 下载 v{html.escape(ver_name)} (.apk)</a>
+          <a id="home-btn-dl" href="{html.escape(eff_apk_url, quote=True)}"{dl_attr} class="btn btn-primary">⬇ 下载 v{html.escape(eff_ver)} (.apk)</a>
           <button type="button" id="home-btn-copy" class="btn btn-secondary">复制 APK 直链</button>
         </div>
       </div>
     </div>
   </section>
+  <script>window.__PRELOADED_RELEASE__ = {preloaded_js};</script>
   <script type="text/plain" id="home-prompt-template">{safe_prompt_tpl}</script>
 
   <section class="home-sec">
@@ -1383,11 +1630,8 @@ def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text):
   </section>
 </main>
 """
-    # 兜底转发旧版根路径远程二维码（/#cfg=... -> /remote/#cfg=...）
-    extra_head = (
-        '<script>if(location.hash&&location.hash.indexOf("cfg=")!==-1){location.replace("./remote/"+location.hash);}</script>\n'
-        '  <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js" defer></script>'
-    )
+    # 兜底转发旧版根路径远程二维码（/#cfg=... -> /remote/#cfg=...），全站零第三方 CDN 外链
+    extra_head = '<script>if(location.hash&&location.hash.indexOf("cfg=")!==-1){location.replace("./remote/"+location.hash);}</script>'
     return render_shell(
         title="青芽守护 SproutGuard — 开源 Android 手机 & 平板专注成长桌面",
         description="免 Root · Device Owner 硬件级防退出 · 四维精准控时与冷却 · 双通道 E2EE 远程家长控制台",
@@ -1399,16 +1643,19 @@ def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text):
     )
 
 
-def build_doc_page(slug, title, md_text, flat_pages, prompt_text):
+def build_doc_page(slug, title, md_text, flat_pages, prompt_text, release_data=None, history_versions=None):
     depth = slug.count("/") + 1
     root_rel = "../" * depth
     html_body, toc = render_markdown(md_text)
 
     if "<!-- WORKBUDDY_PROMPT_WIDGET -->" in html_body:
-        html_body = html_body.replace("<!-- WORKBUDDY_PROMPT_WIDGET -->", render_workbuddy_widget(prompt_text))
+        html_body = html_body.replace(
+            "<!-- WORKBUDDY_PROMPT_WIDGET -->",
+            render_workbuddy_widget(prompt_text, release_data),
+        )
 
     if slug == "reference/changelog":
-        html_body = '<div id="dynamic-history-box"></div>' + html_body
+        html_body = render_static_history_html(history_versions or []) + html_body
 
     # Sidebar HTML
     side_parts = []
@@ -1475,12 +1722,13 @@ def extract_latest_changelog_bullets(changelog_md):
     return bullets or ["全新统一官网、文档中心与远程控制台上线"]
 
 
-def build_site(out_dir: Path):
+def build_site(out_dir: Path, no_fetch: bool = False):
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     ver_name, ver_code = read_app_version()
+    release_data, history_versions = load_build_time_ota(no_fetch=no_fetch)
     prompt_path = ROOT / "docs/public/agent-setup-prompt.md"
     prompt_text = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
     changelog_md = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8") if (ROOT / "CHANGELOG.md").is_file() else ""
@@ -1532,7 +1780,10 @@ def build_site(out_dir: Path):
         if not src_file.is_file():
             raise FileNotFoundError(f"Missing doc source: {rel_path}")
         md_text = src_file.read_text(encoding="utf-8")
-        page_html = build_doc_page(slug, title, md_text, flat_pages, prompt_text)
+        page_html = build_doc_page(
+            slug, title, md_text, flat_pages, prompt_text,
+            release_data=release_data, history_versions=history_versions
+        )
         target_dir = out_dir / slug
         target_dir.mkdir(parents=True, exist_ok=True)
         (target_dir / "index.html").write_text(page_html, encoding="utf-8")
@@ -1555,17 +1806,20 @@ def build_site(out_dir: Path):
     # 4. Build Home page
     recent_bullets = extract_latest_changelog_bullets(changelog_md)
     (out_dir / "index.html").write_text(
-        build_home_html(ver_name, ver_code, recent_bullets, prompt_text), encoding="utf-8"
+        build_home_html(ver_name, ver_code, recent_bullets, prompt_text, release_data=release_data),
+        encoding="utf-8",
     )
 
-    print(f"✅ SproutGuard 统一官网 + 文档中心 + /remote/ 构建成功: {out_dir} (v{ver_name}, {len(flat_pages)} 篇文档)")
+    prefill_state = f"已预填 v{release_data.get('versionName')}" if release_data else "未预填 OTA（运行时拉取）"
+    print(f"✅ SproutGuard 统一官网 + 文档中心 + /remote/ 构建成功: {out_dir} (v{ver_name}, {len(flat_pages)} 篇文档, {prefill_state})")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Build SproutGuard GitLab Pages site")
     parser.add_argument("--out", default=str(ROOT / "public"), help="Output directory")
+    parser.add_argument("--no-fetch", action="store_true", help="Skip network OTA prefill during build")
     args = parser.parse_args()
-    build_site(Path(args.out))
+    build_site(Path(args.out), no_fetch=args.no_fetch)
 
 
 if __name__ == "__main__":

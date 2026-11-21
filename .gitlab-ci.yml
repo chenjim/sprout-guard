@@ -21,6 +21,7 @@ workflow:
 
 stages:
   - build
+  - deploy
 
 variables:
   # 与平板当前已安装版本（PC debug.keystore）一致的证书 SHA-256 指纹，防止误发签名不一致的包
@@ -46,7 +47,7 @@ branch-verify:
       set -euo pipefail
       T_START=$(date +%s)
       $GRADLE --no-daemon --build-cache testDebugUnitTest compileDebugKotlin
-      python3 scripts/build_pages.py --out /tmp/sprout-pages-verify
+      python3 scripts/build_pages.py --out /tmp/sprout-pages-verify --no-fetch
       rm -rf /tmp/sprout-pages-verify
       T_END=$(date +%s)
       echo "⏱️ 分支快速校验 (Kotlin 编译 + 单元测试 + 文档站构建) 耗时: $((T_END - T_START))s"
@@ -357,11 +358,16 @@ test-build-publish:
     name: ota
     url: https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json
 
-# GitLab Pages 统一站点：官网首页 + 文档中心 + /remote/ 在线远程控制台 + /agent-setup-prompt.md
-# 网址：https://altjz.gitlab.io/sprout-guard/
+# GitLab Pages 统一站点（兼可选自动同步腾讯云 EdgeOne Pages）：
+# 官网首页 + 文档中心 + /remote/ 在线远程控制台 + /agent-setup-prompt.md
+# 排在 deploy 阶段，自动复用 test-build-publish 刚产出的最新 version.json 做构建期静态预填
 pages:
   tags: [home]
-  stage: build
+  stage: deploy
+  needs:
+    - job: test-build-publish
+      artifacts: true
+      optional: true
   rules:
     - if: '$CI_COMMIT_BRANCH == "main"'
     - when: never
@@ -370,6 +376,20 @@ pages:
       set -euo pipefail
       python3 scripts/build_pages.py --out public
       ls -la public/ public/remote/
+      if [ -n "${EDGEONE_API_TOKEN:-}" ] && [ -n "${EDGEONE_PROJECT_NAME:-}" ]; then
+        echo "🚀 检测到 EdgeOne Pages 配置，正在同步部署到项目: $EDGEONE_PROJECT_NAME ..."
+        if command -v edgeone >/dev/null 2>&1; then
+          edgeone pages deploy public -n "$EDGEONE_PROJECT_NAME" -t "$EDGEONE_API_TOKEN"
+        elif command -v npx >/dev/null 2>&1; then
+          npx -y edgeone pages deploy public -n "$EDGEONE_PROJECT_NAME" -t "$EDGEONE_API_TOKEN"
+        else
+          echo "[ERROR] 未在 Runner 宿主机找到 edgeone 或 npx，请先在宿主机安装 Node.js 18+ 与 edgeone CLI" >&2
+          exit 1
+        fi
+        echo "✅ EdgeOne Pages 同步部署完成"
+      else
+        echo "ℹ️ 未配置 EDGEONE_API_TOKEN / EDGEONE_PROJECT_NAME，本次仅发布到 GitLab Pages"
+      fi
   artifacts:
     paths:
       - public
