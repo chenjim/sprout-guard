@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import com.tjz.padguard.BuildConfig
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.policy.PolicyStore
@@ -88,7 +87,7 @@ object WxPusherClient {
 
     fun canChildRequestBonus(
         context: Context,
-        builtInAppToken: String = BuildConfig.WXPUSHER_DEFAULT_APP_TOKEN
+        builtInAppToken: String = WxPusherConfig.builtInDefaultAppToken()
     ): Boolean {
         val cfg = PolicyStore.get(context).getWxPusherConfig()
         return cfg.isActive(builtInAppToken) && cfg.notifyBonusRequest
@@ -309,7 +308,7 @@ object WxPusherClient {
         summary: String,
         htmlContent: String,
         consoleBaseUrl: String,
-        builtInAppToken: String = BuildConfig.WXPUSHER_DEFAULT_APP_TOKEN
+        builtInAppToken: String = WxPusherConfig.builtInDefaultAppToken()
     ): Result<String> {
         val token = cfg.effectiveAppToken(builtInAppToken)
         val uids = if (token.isNotBlank()) cfg.parents.map { it.uid }.distinct() else emptyList()

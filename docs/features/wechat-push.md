@@ -37,7 +37,7 @@
      * Key：`WXPUSHER_APP_TOKEN`
      * Value：粘贴你的 `AT_xxxxxxxxxxxx`
      * 建议勾选 **Masked**（日志脱敏）与 **Protected**（仅保护分支 `main` 打包注入）。
-  3. 之后每次 CI 编译发版，APK 会自动内置该 Token，**公开代码仓库中永远不会出现你的明文 Token**。
+  3. 之后每次 CI 编译发版，APK 会通过 **编译期 XOR + 位置盐字节混淆** 将该 Token 编入字节数组（APK 字符串池与 JADX 中均搜不到明文 `AT_`，公开源码库中也永不出现明文 Token）；若未来发现异常，随时可在 WxPusher 后台一键点击「重置 appToken」并更新 CI 变量重新发版止损。
 * **方式 B（直接在平板上填一次）**：
   * 打开平板 **青芽守护 → 家长设置 → 安全与家长 → 手机远程控制 → 微信消息推送（扫码绑定）→ 高级：配置 AppToken / SPT**，粘贴 `AT_xxx` 点保存即可。
 

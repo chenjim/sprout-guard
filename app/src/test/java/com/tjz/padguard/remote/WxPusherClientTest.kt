@@ -122,6 +122,20 @@ class WxPusherClientTest {
     }
 
     @Test
+    fun obfuscatedBuiltInTokenRoundTripAndHidesPlaintext() {
+        val raw = "AT_demoSecretToken9876543210"
+        val mask = intArrayOf(0x3A, 0x91, 0xC4, 0x17, 0x5E, 0x82, 0xF0, 0x29)
+        val encoded = WxPusherConfig.encodeObfuscatedToken(raw, mask)
+        assertEquals(raw.length, encoded.size)
+        // 混淆后字节数组不应直接暴露明文前缀 "AT_"
+        assertFalse(
+            encoded[0] == 'A'.code && encoded[1] == 'T'.code && encoded[2] == '_'.code
+        )
+        assertEquals(raw, WxPusherConfig.decodeObfuscatedToken(mask, encoded))
+        assertEquals("", WxPusherConfig.decodeObfuscatedToken(IntArray(0), IntArray(0)))
+    }
+
+    @Test
     fun throttleCooldownBlocksRepeatedRequestsUntilWindowExpires() {
         val throttle = WxPusherClient.PushThrottle(cooldownMs = 60_000L)
         assertEquals(0L, throttle.tryAcquire("bonus:com.demo", nowMs = 10_000L))
