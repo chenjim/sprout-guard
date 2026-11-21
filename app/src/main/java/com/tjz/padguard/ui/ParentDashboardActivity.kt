@@ -53,6 +53,7 @@ import com.tjz.padguard.policy.SleepScheduleConfig
 import com.tjz.padguard.policy.SpecialScenario
 import com.tjz.padguard.policy.TimePreset
 import com.tjz.padguard.policy.TimeWindow
+import com.tjz.padguard.remote.LanRemoteServer
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.ParentSessionGuard
 import com.tjz.padguard.security.TotpAction
@@ -1493,6 +1494,49 @@ class ParentDashboardActivity : AppCompatActivity() {
             addTopDivider = true
         ) {
             KioskController.launchEmergencyRecovery(this, "家长手动预览测试紧急逃生页")
+        }
+
+        addSectionHeader("远程控制（局域网 / Tailscale 端到端加密）")
+        val remoteCard = createGroupedCard()
+        val lanOn = store.lanRemoteEnabled
+        addCardSwitchRow(
+            remoteCard,
+            title = "开启局域网远程控制台（端口 ${store.lanRemotePort}）",
+            subtitle = "同一 Wi-Fi 或 Tailscale 组网下手机浏览器直开，应用层端到端加密（零证书警告、明文密码不走网络）",
+            checked = lanOn
+        ) { checked ->
+            store.lanRemoteEnabled = checked
+            com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.POLICY_CHANGE,
+                if (checked) "开启局域网远程控制台" else "关闭局域网远程控制台",
+                "端口=${store.lanRemotePort}"
+            )
+            Toast.makeText(
+                this,
+                if (checked) "局域网远程控制台已启动（端口 ${store.lanRemotePort}）" else "局域网远程控制台已关闭",
+                Toast.LENGTH_SHORT
+            ).show()
+            renderCurrentSection()
+        }
+        if (lanOn) {
+            val ips = LanRemoteServer.listLocalAccessIps()
+            val primaryIp = ips.firstOrNull()?.second
+            val port = store.lanRemotePort
+            val secret = store.getLanRemoteSecret()
+            addCardActionRow(
+                remoteCard,
+                title = "查看远程访问地址与配对密钥",
+                subtitle = if (primaryIp != null) {
+                    "当前可用地址：http://$primaryIp:$port（共检测到 ${ips.size} 个内网/组网地址）"
+                } else {
+                    "暂未检测到局域网 IP，请确认设备已连接 Wi-Fi 或 Tailscale"
+                },
+                trailingText = "复制链接",
+                addTopDivider = true
+            ) {
+                showLanRemoteInfoDialog(ips, port, secret)
+            }
         }
 
         if (isDo) {
@@ -3180,6 +3224,40 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
         builder.show()
+    }
+
+    private fun showLanRemoteInfoDialog(
+        ips: List<Pair<String, String>>,
+        port: Int,
+        secret: String
+    ) {
+        val urls = ips.map { (tag, ip) -> "$tag：\nhttp://$ip:$port/#k=$secret" }
+        val primaryUrl = ips.firstOrNull()?.let { "http://${it.second}:$port/#k=$secret" }
+            ?: "http://<设备IP>:$port/#k=$secret"
+        val msg = buildString {
+            append("在家长手机浏览器打开下方链接，输入家长管理密码即可加密连接（链接中的 #k=... 仅本地自动填密钥，不会随 HTTP 发送）：\n\n")
+            if (urls.isEmpty()) {
+                append("未检测到有效 Wi-Fi / Tailscale 地址，请联网后重试。\n")
+            } else {
+                append(urls.joinToString("\n\n"))
+            }
+            append("\n\n当前访问密钥：$secret")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("局域网 / Tailscale 远程控制台")
+            .setMessage(msg)
+            .setPositiveButton("一键复制主链接") { _, _ ->
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("SproutTimeRemoteUrl", primaryUrl))
+                Toast.makeText(this, "已复制远程控制链接（含自动配对密钥）", Toast.LENGTH_LONG).show()
+            }
+            .setNeutralButton("重置密钥") { _, _ ->
+                store.regenerateLanRemoteSecret()
+                Toast.makeText(this, "已生成全新访问密钥，旧链接立即失效", Toast.LENGTH_SHORT).show()
+                renderCurrentSection()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
     }
 
     private fun showCrashLogsDialog() {

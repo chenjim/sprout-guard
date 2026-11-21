@@ -95,6 +95,7 @@ object SessionStateMachine {
             schedule = schedule,
             rawState = rawState,
             appBonusGraceUntilEpochSec = rawState.bonusGraceUntilEpochSec,
+            appBonusExcludeSharedUntilEpochSec = rawState.bonusExcludeSharedUntilEpochSec,
             sleepSchedule = SleepScheduleConfig(enabled = false),
             sleepBypassUntilEpochSec = 0L,
             nowEpochSec = nowEpochSec,
@@ -121,7 +122,8 @@ object SessionStateMachine {
         minuteOfDay: Int,
         isForegroundTick: Boolean,
         deltaSec: Int = 1,
-        warningLeadSec: Int = 60
+        warningLeadSec: Int = 60,
+        appBonusExcludeSharedUntilEpochSec: Long = rawState.bonusExcludeSharedUntilEpochSec
     ): AppEvaluation {
         val todayKey = today.toString()
 
@@ -155,14 +157,18 @@ object SessionStateMachine {
             }
         }
 
-        // 1. 最高优先级：临时加时/单次访问令牌（1 个 6 位口令即可同时绕过睡眠时段 + 冷却休息 + 当日上限 + 开放时段！）
+        // 1. 最高优先级：临时加时/单次访问令牌（1 个口令或家长当面临时解锁即可同时绕过睡眠+冷却+日限额+开放时段）
         val effectiveBonusUntil = maxOf(state.bonusGraceUntilEpochSec, appBonusGraceUntilEpochSec)
         if (effectiveBonusUntil > nowEpochSec) {
+            val excludeSharedNow = maxOf(
+                state.bonusExcludeSharedUntilEpochSec,
+                appBonusExcludeSharedUntilEpochSec
+            ) > nowEpochSec
             var graceRem = (effectiveBonusUntil - nowEpochSec).toInt()
             var fireWarn = false
             if (isForegroundTick && deltaSec > 0) {
                 state = state.copy(
-                    todayUsedSec = state.todayUsedSec + deltaSec,
+                    todayUsedSec = if (excludeSharedNow) state.todayUsedSec else state.todayUsedSec + deltaSec,
                     lastForegroundEpochSec = nowEpochSec
                 )
                 graceRem = (effectiveBonusUntil - nowEpochSec).toInt().coerceAtLeast(0)

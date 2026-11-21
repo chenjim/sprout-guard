@@ -242,9 +242,42 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         flBlockMaskOverlay.setOnClickListener { hideBlockMask() }
         btnMaskDismiss.setOnClickListener { hideBlockMask() }
+        btnMaskEnterPin.text = "家长临时解锁 / 口令"
         btnMaskEnterPin.setOnClickListener {
-            val targetRule = activeMaskPkg?.let { store.getAllRules()[it] }
-            showTotpUnlockDialog(targetRule)
+            val targetPkg = activeMaskPkg
+            val targetRule = targetPkg?.let { store.getAllRules()[it] }
+            val targetLabel = targetRule?.appLabel?.ifBlank { activeMaskFallbackLabel }
+                ?: activeMaskFallbackLabel.ifBlank { "当前应用" }
+            if (targetPkg.isNullOrBlank()) {
+                showTotpUnlockDialog(targetRule)
+                return@setOnClickListener
+            }
+            AlertDialog.Builder(this)
+                .setTitle("临时解锁「$targetLabel」")
+                .setItems(
+                    arrayOf(
+                        "家长当面验证（刷脸 / 密码，可调时长与不计共享）",
+                        "输入 6 位远程离线口令"
+                    )
+                ) { _, which ->
+                    if (which == 0) {
+                        verifyPinThen("临时放行「$targetLabel」") {
+                            ParentTempUnlockDialog.show(this, targetPkg, targetLabel) { _, _ ->
+                                hideBlockMask()
+                                refreshCards()
+                                val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)
+                                if (launchIntent != null) {
+                                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                                    runCatching { startActivity(launchIntent) }
+                                }
+                            }
+                        }
+                    } else {
+                        showTotpUnlockDialog(targetRule)
+                    }
+                }
+                .setNegativeButton("取消", null)
+                .show()
         }
 
         findViewById<View>(R.id.btnMediaPrev).setOnClickListener {

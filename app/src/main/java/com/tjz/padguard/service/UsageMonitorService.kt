@@ -30,6 +30,7 @@ import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.remote.LanRemoteServer
 import com.tjz.padguard.security.CrashGuardHandler
 import com.tjz.padguard.ui.BlockOverlayActivity
 import com.tjz.padguard.ui.KidsLauncherActivity
@@ -42,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class UsageMonitorService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var lanRemoteServer: LanRemoteServer? = null
     private var activeForegroundPkg: String? = null
     private var lastQueryEndMs: Long = 0L
     private var lastPolicySyncEpochSec: Long = 0L
@@ -102,11 +104,13 @@ class UsageMonitorService : Service() {
             registerReceiver(screenReceiver, filter)
         }
         AuditLogStore.get(this).pruneOldLogs(60L)
+        syncLanRemoteServerLocked()
         startTickLoop()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         promoteToForeground()
+        syncLanRemoteServerLocked()
         startTickLoop()
         if (intent?.getBooleanExtra(EXTRA_FORCE_RELOCK_LAUNCHER, false) == true) {
             val store = PolicyStore.get(this)
@@ -129,6 +133,8 @@ class UsageMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        lanRemoteServer?.stop()
+        lanRemoteServer = null
         flushTrackedSession(System.currentTimeMillis() / 1000L)
         stopTickLoop()
         runCatching { unregisterReceiver(screenReceiver) }
@@ -533,6 +539,19 @@ class UsageMonitorService : Service() {
             pkg.contains("inputmethod")
     }
 
+    private fun syncLanRemoteServerLocked() {
+        val store = PolicyStore.get(this)
+        if (store.lanRemoteEnabled) {
+            val srv = lanRemoteServer ?: LanRemoteServer(applicationContext).also { lanRemoteServer = it }
+            if (!srv.isRunning()) {
+                srv.start(store.lanRemotePort)
+            }
+        } else {
+            lanRemoteServer?.stop()
+            lanRemoteServer = null
+        }
+    }
+
     companion object {
         const val ACTION_RUNTIME_STATE_TICK = "com.tjz.padguard.ACTION_RUNTIME_STATE_TICK"
         const val EXTRA_FORCE_RELOCK_LAUNCHER = "extra_force_relock_launcher"
@@ -547,6 +566,10 @@ class UsageMonitorService : Service() {
                 }
             }
             context.startForegroundService(intent)
+        }
+
+        fun syncLanRemoteServer(context: Context) {
+            runCatching { start(context, forceRelockLauncher = false) }
         }
     }
 }

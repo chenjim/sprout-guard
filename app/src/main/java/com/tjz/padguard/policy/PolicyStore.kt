@@ -104,6 +104,39 @@ class PolicyStore private constructor(appContext: Context) {
         TotpExtensionVerifier.constantTimeEquals(TotpExtensionVerifier.hashPin(inputPin, salt), expectedHash)
     }
 
+    /** 供局域网/远程 Challenge-Response 认证使用（绝不暴露明文密码） */
+    fun getPinSaltAndHash(): Pair<String, String>? = synchronized(lock) {
+        val salt = prefs.getString(KEY_PIN_SALT, null)?.takeIf { it.isNotBlank() } ?: return null
+        val hash = prefs.getString(KEY_PIN_HASH, null)?.takeIf { it.isNotBlank() } ?: return null
+        salt to hash
+    }
+
+    var lanRemoteEnabled: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_LAN_REMOTE_ENABLED, false) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putBoolean(KEY_LAN_REMOTE_ENABLED, value).apply()
+        }
+
+    var lanRemotePort: Int
+        get() = synchronized(lock) { prefs.getInt(KEY_LAN_REMOTE_PORT, DEFAULT_LAN_REMOTE_PORT).coerceIn(1024, 65535) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putInt(KEY_LAN_REMOTE_PORT, value.coerceIn(1024, 65535)).apply()
+        }
+
+    fun getLanRemoteSecret(): String = synchronized(lock) {
+        val cur = prefs.getString(KEY_LAN_REMOTE_SECRET, null)
+        if (!cur.isNullOrBlank()) return cur
+        val fresh = TotpExtensionVerifier.generateRandomSecret(16)
+        prefs.edit().putString(KEY_LAN_REMOTE_SECRET, fresh).apply()
+        fresh
+    }
+
+    fun regenerateLanRemoteSecret(): String = synchronized(lock) {
+        val fresh = TotpExtensionVerifier.generateRandomSecret(16)
+        prefs.edit().putString(KEY_LAN_REMOTE_SECRET, fresh).apply()
+        fresh
+    }
+
     /** 安全加固版家长密码校验：连续输错 5 次锁定 60 秒，防止暴力穷举 */
     fun verifyPinWithLockout(
         inputPin: String,
@@ -996,6 +1029,7 @@ class PolicyStore private constructor(appContext: Context) {
         val stateKey = stateKeyFor(rule, category)
         val targetState = states[stateKey] ?: AppRuntimeState(stateKey, today.toString())
         val appOwnBonus = states[rule.packageName]?.bonusGraceUntilEpochSec ?: 0L
+        val appOwnExcludeShared = states[rule.packageName]?.bonusExcludeSharedUntilEpochSec ?: 0L
 
         if (singleFocus.active && singleFocus.packageName.isNotBlank()) {
             if (rule.packageName != singleFocus.packageName) {
@@ -1015,6 +1049,7 @@ class PolicyStore private constructor(appContext: Context) {
                 schedule = focusSchedule,
                 rawState = targetState,
                 appBonusGraceUntilEpochSec = appOwnBonus,
+                appBonusExcludeSharedUntilEpochSec = appOwnExcludeShared,
                 sleepSchedule = getSleepSchedule(),
                 sleepBypassUntilEpochSec = sleepBypassUntilEpochSec,
                 nowEpochSec = nowEpochSec,
@@ -1034,6 +1069,7 @@ class PolicyStore private constructor(appContext: Context) {
             schedule = effectiveSchedule,
             rawState = targetState,
             appBonusGraceUntilEpochSec = appOwnBonus,
+            appBonusExcludeSharedUntilEpochSec = appOwnExcludeShared,
             sleepSchedule = getSleepSchedule(),
             sleepBypassUntilEpochSec = sleepBypassUntilEpochSec,
             nowEpochSec = nowEpochSec,
@@ -1072,19 +1108,30 @@ class PolicyStore private constructor(appContext: Context) {
         return stateKey to eval
     }
 
-    fun grantTemporaryBonus(packageName: String, minutes: Int, nowEpochSec: Long, today: LocalDate) =
-        synchronized(lock) {
-            val all = getAllStates().toMutableMap()
-            val existing = all[packageName] ?: AppRuntimeState(packageName, today.toString())
-            val baseEpoch = maxOf(nowEpochSec, existing.bonusGraceUntilEpochSec)
-            all[packageName] = existing.copy(
-                cooldownUntilEpochSec = 0L,
-                currentSessionUsedSec = 0,
-                bonusGraceUntilEpochSec = baseEpoch + minutes * 60L,
-                warnedInCurrentSession = false
-            )
-            saveStates(all)
-        }
+    fun grantTemporaryBonus(
+        packageName: String,
+        minutes: Int,
+        nowEpochSec: Long,
+        today: LocalDate,
+        excludeFromShared: Boolean = false
+    ) = synchronized(lock) {
+        val all = getAllStates().toMutableMap()
+        val existing = all[packageName] ?: AppRuntimeState(packageName, today.toString())
+        val baseEpoch = maxOf(nowEpochSec, existing.bonusGraceUntilEpochSec)
+        val newUntil = baseEpoch + minutes * 60L
+        all[packageName] = existing.copy(
+            cooldownUntilEpochSec = 0L,
+            currentSessionUsedSec = 0,
+            bonusGraceUntilEpochSec = newUntil,
+            bonusExcludeSharedUntilEpochSec = if (excludeFromShared) {
+                maxOf(existing.bonusExcludeSharedUntilEpochSec, newUntil)
+            } else {
+                existing.bonusExcludeSharedUntilEpochSec
+            },
+            warnedInCurrentSession = false
+        )
+        saveStates(all)
+    }
 
     fun resetAppTodayState(packageName: String, today: LocalDate) = synchronized(lock) {
         val all = getAllStates().toMutableMap()
@@ -1236,6 +1283,10 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_CLOCK_APP_PACKAGE = "clock_app_package_name"
         private const val KEY_STRICT_ANTI_BYPASS = "strict_anti_bypass_enabled"
         private const val KEY_PHONE_GRID_COLUMNS = "phone_grid_columns"
+        private const val KEY_LAN_REMOTE_ENABLED = "lan_remote_enabled"
+        private const val KEY_LAN_REMOTE_PORT = "lan_remote_port"
+        private const val KEY_LAN_REMOTE_SECRET = "lan_remote_secret"
+        const val DEFAULT_LAN_REMOTE_PORT = 8765
         private const val BACKUP_FORMAT_TAG = "pad_time_guard_backup"
         private const val BACKUP_SCHEMA_VERSION = 1
 

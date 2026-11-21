@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.tjz.padguard.R
@@ -17,8 +18,10 @@ import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
+import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.TotpVerifyOutcome
+import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
 import java.time.LocalDate
 import java.time.LocalTime
@@ -27,6 +30,15 @@ class BlockOverlayActivity : AppCompatActivity() {
 
     private var targetPkg: String = ""
     private var targetLabel: String = "当前应用"
+
+    private val faceVerifyLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        when (result.resultCode) {
+            RESULT_OK -> openParentTempUnlockSheet()
+            FaceAuthActivity.RESULT_FALLBACK_PIN -> showParentPinForTempUnlock()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,8 +60,92 @@ class BlockOverlayActivity : AppCompatActivity() {
             navigateBackToKidsLauncher()
         }
 
-        findViewById<Button>(R.id.btnEnterTotpCode).setOnClickListener {
-            promptTotpBonusDialog()
+        findViewById<Button>(R.id.btnEnterTotpCode).apply {
+            text = "家长临时解锁 / 口令"
+            setOnClickListener {
+                AlertDialog.Builder(this@BlockOverlayActivity)
+                    .setTitle("临时解锁「$targetLabel」")
+                    .setItems(
+                        arrayOf(
+                            "家长当面验证（刷脸 / 密码，可调时长与不计共享）",
+                            "输入 6 位远程离线口令"
+                        )
+                    ) { _, which ->
+                        if (which == 0) {
+                            startParentAuthForTempUnlock()
+                        } else {
+                            promptTotpBonusDialog()
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun startParentAuthForTempUnlock() {
+        val store = PolicyStore.get(this)
+        if (!store.isPinConfigured()) {
+            openParentTempUnlockSheet()
+            return
+        }
+        val faceStore = ParentFaceStore.get(this)
+        if (faceStore.faceUnlockEnabled && faceStore.getProfiles().isNotEmpty()) {
+            val intent = Intent(this, FaceAuthActivity::class.java).apply {
+                putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_VERIFY)
+                putExtra(FaceAuthActivity.EXTRA_PURPOSE, "临时放行「$targetLabel」")
+            }
+            faceVerifyLauncher.launch(intent)
+        } else {
+            showParentPinForTempUnlock()
+        }
+    }
+
+    private fun showParentPinForTempUnlock() {
+        val store = PolicyStore.get(this)
+        ApplePinDialog.show(
+            context = this,
+            title = "验证家长身份",
+            subtitle = "操作：临时放行「$targetLabel」",
+            fixedLength = 6,
+            maskDigits = true,
+            minLength = 4,
+            maxLength = 8
+        ) { pin, dismiss, showError ->
+            when (val outcome = store.verifyPinWithLockout(pin)) {
+                is PinVerifyOutcome.Success -> {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.PIN_SUCCESS,
+                        "拦截页家长密码验证通过",
+                        "用于临时放行「$targetLabel」",
+                        targetPkg
+                    )
+                    dismiss()
+                    openParentTempUnlockSheet()
+                }
+                is PinVerifyOutcome.LockedOut -> {
+                    showError("连续输错过多，请 ${outcome.remainingSec} 秒后再试")
+                }
+                is PinVerifyOutcome.Invalid -> {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.PIN_FAIL,
+                        "拦截页家长密码验证失败",
+                        "目标应用：「$targetLabel」",
+                        targetPkg
+                    )
+                    showError("密码错误（还可重试 ${outcome.remainingAttempts} 次）")
+                }
+            }
+        }
+    }
+
+    private fun openParentTempUnlockSheet() {
+        if (targetPkg.isBlank()) {
+            navigateBackToKidsLauncher()
+            return
+        }
+        ParentTempUnlockDialog.show(this, targetPkg, targetLabel) { _, _ ->
+            relaunchTargetOrHome()
         }
     }
 

@@ -656,6 +656,7 @@ data class AppRuntimeState(
     val lastForegroundEpochSec: Long = 0L,
     val cooldownUntilEpochSec: Long = 0L,
     val bonusGraceUntilEpochSec: Long = 0L,
+    val bonusExcludeSharedUntilEpochSec: Long = 0L,
     val warnedInCurrentSession: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -666,6 +667,7 @@ data class AppRuntimeState(
         put("lastForegroundEpochSec", lastForegroundEpochSec)
         put("cooldownUntilEpochSec", cooldownUntilEpochSec)
         put("bonusGraceUntilEpochSec", bonusGraceUntilEpochSec)
+        put("bonusExcludeSharedUntilEpochSec", bonusExcludeSharedUntilEpochSec)
         put("warnedInCurrentSession", warnedInCurrentSession)
     }
 
@@ -682,6 +684,7 @@ data class AppRuntimeState(
             lastForegroundEpochSec = obj.optLong("lastForegroundEpochSec", 0L),
             cooldownUntilEpochSec = obj.optLong("cooldownUntilEpochSec", 0L),
             bonusGraceUntilEpochSec = obj.optLong("bonusGraceUntilEpochSec", 0L),
+            bonusExcludeSharedUntilEpochSec = obj.optLong("bonusExcludeSharedUntilEpochSec", 0L),
             warnedInCurrentSession = obj.optBoolean("warnedInCurrentSession", false)
         )
     }
