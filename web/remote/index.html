@@ -107,14 +107,17 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
   </div>
 
   <div id="loginBox" class="card hide">
-    <div style="font-size:16px;font-weight:700;margin-bottom:4px">输入远程口令连接设备</div>
-    <div class="sub" id="loginHint" style="margin-bottom:14px">口令仅在本地浏览器派生端到端密钥，公共 MQTT 节点与网页服务器均不可见</div>
-    <input id="inPin" type="password" autocomplete="current-password" placeholder="输入远程口令">
-    <button class="btn btn-primary" id="btnConnect" onclick="connectMqtt()">安全加密连接</button>
-    <div class="row" style="margin-top:10px">
-      <div id="loginErr" style="color:var(--red);font-size:12.5px"></div>
-      <button class="link-btn" onclick="openPairBox()">添加 / 重新绑定设备</button>
-    </div>
+    <div style="font-size:16px;font-weight:700;margin-bottom:4px">连接设备（免输口令）</div>
+    <div class="sub" id="loginHint" style="margin-bottom:14px">手机端请直接用相机扫平板「扫码绑定手机」二维码即可免密直连；电脑端点击下方按钮让平板扫一扫即可直接控制。</div>
+    <button class="btn btn-primary" onclick="openPairBox();startReverseQrLogin()">平板扫一扫免密登录（推荐 · 无需输口令）</button>
+    <div id="loginErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
+    <details style="margin-top:14px">
+      <summary>▸ 或使用 12 位远程口令手动登录（备用）</summary>
+      <div style="margin-top:10px">
+        <input id="inPin" type="password" autocomplete="current-password" placeholder="输入 12 位专属远程口令">
+        <button class="btn btn-soft" id="btnConnect" onclick="connectMqtt()">口令加密连接</button>
+      </div>
+    </details>
   </div>
 
   <div id="dashBox" class="hide">
@@ -165,8 +168,8 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
 <div class="toast" id="toast"></div>
 
 <script>
-const CONSOLE_VERSION = '3.24.1';
-const CONSOLE_VER_CODE = 242;
+const CONSOLE_VERSION = '3.24.3';
+const CONSOLE_VER_CODE = 244;
 const STORAGE_KEY_V2 = 'sprout_remote_devices_v2';
 const DEFAULT_PAIR_HOST = 'broker.emqx.io';
 const DEFAULT_PAIR_WSS = 'wss://broker.emqx.io:8084/mqtt';
@@ -428,8 +431,8 @@ function applyConfig(cfg,save){
   const inPin=document.getElementById('inPin');
   const lh=document.getElementById('loginHint');
   inPin.removeAttribute('inputmode');
-  inPin.placeholder='输入 12 位专属远程口令（支持浏览器密码管理器）';
-  lh.textContent='强加密模式 · 忘记口令可在平板「扫码绑定手机」查看，或点下方重新反向扫码免密登录';
+  inPin.placeholder='输入 12 位专属远程口令';
+  lh.textContent='当前设备尚未保存免密授权（或已退出），点击下方按钮用平板扫一扫即可直接免密登录控制。';
   document.getElementById('pairBox').classList.add('hide');
   document.getElementById('dashBox').classList.add('hide');
   document.getElementById('btnRefresh').classList.add('hide');

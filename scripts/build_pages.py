@@ -1492,13 +1492,19 @@ def build_site(out_dir: Path):
             if item.is_file():
                 shutil.copy2(item, out_dir / item.name)
 
-    # 2. Copy online remote console to /remote/
+    # 2. Copy online remote console to /remote/ and sync console version automatically
     remote_src = ROOT / "web/remote"
     remote_dst = out_dir / "remote"
     if remote_src.is_dir():
         shutil.copytree(remote_src, remote_dst)
     else:
         remote_dst.mkdir(parents=True, exist_ok=True)
+    remote_index = remote_dst / "index.html"
+    if remote_index.is_file():
+        r_html = remote_index.read_text(encoding="utf-8")
+        r_html = re.sub(r"const CONSOLE_VERSION\s*=\s*'[^']*';", f"const CONSOLE_VERSION = '{ver_name}';", r_html)
+        r_html = re.sub(r"const CONSOLE_VER_CODE\s*=\s*\d+;", f"const CONSOLE_VER_CODE = {ver_code};", r_html)
+        remote_index.write_text(r_html, encoding="utf-8")
     commit_sha = os.environ.get("CI_COMMIT_SHORT_SHA", "local")
     (remote_dst / "version.json").write_text(
         json.dumps({"versionName": ver_name, "versionCode": ver_code, "commit": commit_sha}, ensure_ascii=False) + "\n",
