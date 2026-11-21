@@ -54,6 +54,8 @@ import com.tjz.padguard.policy.SpecialScenario
 import com.tjz.padguard.policy.TimePreset
 import com.tjz.padguard.policy.TimeWindow
 import com.tjz.padguard.remote.LanRemoteServer
+import com.tjz.padguard.remote.MqttRemoteConfig
+import com.tjz.padguard.remote.MqttRemoteWebExporter
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.ParentSessionGuard
 import com.tjz.padguard.security.TotpAction
@@ -153,6 +155,30 @@ class ParentDashboardActivity : AppCompatActivity() {
     }
 
     private var pendingTotpWebHtml: String? = null
+    private var pendingMqttWebHtml: String? = null
+
+    private val exportMqttHtmlLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        val html = pendingMqttWebHtml
+        pendingMqttWebHtml = null
+        if (uri == null || html.isNullOrBlank()) return@registerForActivityResult
+        runCatching {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(html.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: throw IllegalStateException("无法打开目标文件写入流")
+        }.onSuccess {
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.POLICY_CHANGE,
+                "导出公网 MQTT 远程控制台网页",
+                "已导出单文件 .html 公网 E2EE 远程网页（不含明文密码）"
+            )
+            Toast.makeText(this, "公网远程网页已导出，发到手机浏览器即可 4G/5G 远程控制", Toast.LENGTH_LONG).show()
+        }.onFailure { e ->
+            Toast.makeText(this, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
 
     private val exportTotpHtmlLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/html")
@@ -1535,6 +1561,58 @@ class ParentDashboardActivity : AppCompatActivity() {
                 addTopDivider = true
             ) {
                 showLanRemoteInfoDialog(ips, port, secret)
+            }
+        }
+
+        addSectionHeader("公网远程控制（可插拔 MQTT · 4G/5G 可用）")
+        val mqttCard = createGroupedCard()
+        val mqttCfg = store.getMqttRemoteConfig()
+        addCardSwitchRow(
+            mqttCard,
+            title = "开启公网 MQTT 远程通道",
+            subtitle = "不绑死私有服务器，可一键接入免费公共节点或自建 Broker；全程端到端加密，公共节点仅见密文",
+            checked = mqttCfg.enabled
+        ) { checked ->
+            store.saveMqttRemoteConfig(mqttCfg.copy(enabled = checked))
+            com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.POLICY_CHANGE,
+                if (checked) "开启公网 MQTT 远程通道" else "关闭公网 MQTT 远程通道",
+                "节点=${mqttCfg.host}:${mqttCfg.tcpPort}"
+            )
+            Toast.makeText(
+                this,
+                if (checked) "公网 MQTT 远程通道已启动（${mqttCfg.presetName}）" else "公网 MQTT 远程通道已关闭",
+                Toast.LENGTH_SHORT
+            ).show()
+            renderCurrentSection()
+        }
+        addCardActionRow(
+            mqttCard,
+            title = "配置 MQTT 接入节点（免费预设 / 自定义）",
+            subtitle = "${mqttCfg.presetName} · ${mqttCfg.host}:${mqttCfg.tcpPort}",
+            trailingText = "配置",
+            addTopDivider = true
+        ) {
+            showMqttConfigDialog(mqttCfg)
+        }
+        addCardActionRow(
+            mqttCard,
+            title = "导出手机端公网远程控制台 (.html)",
+            subtitle = "单文件零依赖网页（不含明文密码），发到手机浏览器即可随时 4G/5G 查看统计与远程加时锁屏",
+            trailingText = "导出网页",
+            addTopDivider = true
+        ) {
+            val saltAndHash = store.getPinSaltAndHash()
+            if (saltAndHash == null) {
+                Toast.makeText(this, "请先设置家长管理密码后再导出公网远程网页", Toast.LENGTH_LONG).show()
+            } else {
+                pendingMqttWebHtml = MqttRemoteWebExporter.buildStandaloneHtml(mqttCfg, saltAndHash.first)
+                runCatching {
+                    exportMqttHtmlLauncher.launch("青芽-公网远程控制台.html")
+                }.onFailure {
+                    Toast.makeText(this, "无法调起系统保存器：${it.message}", Toast.LENGTH_LONG).show()
+                }
             }
         }
 
@@ -3223,6 +3301,126 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
         builder.show()
+    }
+
+    private fun showMqttConfigDialog(current: MqttRemoteConfig) {
+        val ctx = this
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(8))
+        }
+        val etHost = EditText(ctx).apply {
+            hint = "Broker 主机名，如 broker.emqx.io"
+            setText(current.host)
+        }
+        val etPort = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            hint = "TLS 端口（默认 8883）"
+            setText(current.tcpPort.toString())
+        }
+        val etWss = EditText(ctx).apply {
+            hint = "浏览器 WebSocket 地址（wss://...）"
+            setText(current.wssUrl)
+        }
+        val etUser = EditText(ctx).apply {
+            hint = "用户名（公共节点留空即可）"
+            setText(current.username)
+        }
+        val etPass = EditText(ctx).apply {
+            hint = "密码（公共节点留空即可）"
+            setText(current.password)
+        }
+        val cbTls = CheckBox(ctx).apply {
+            text = "启用 TLS 加密连接（推荐，端口 8883）"
+            isChecked = current.useTls
+        }
+        var chosenPreset = current.presetName
+
+        val presetRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        presetRow.addView(Button(ctx).apply {
+            text = "EMQX 免费"
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                chosenPreset = MqttRemoteConfig.PRESET_EMQX_NAME
+                etHost.setText(MqttRemoteConfig.PRESET_EMQX_HOST)
+                etPort.setText("8883")
+                etWss.setText(MqttRemoteConfig.PRESET_EMQX_WSS)
+                etUser.setText("")
+                etPass.setText("")
+                cbTls.isChecked = true
+            }
+        })
+        presetRow.addView(Button(ctx).apply {
+            text = "HiveMQ 免费"
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                chosenPreset = MqttRemoteConfig.PRESET_HIVEMQ_NAME
+                etHost.setText(MqttRemoteConfig.PRESET_HIVEMQ_HOST)
+                etPort.setText("8883")
+                etWss.setText(MqttRemoteConfig.PRESET_HIVEMQ_WSS)
+                etUser.setText("")
+                etPass.setText("")
+                cbTls.isChecked = true
+            }
+        })
+        root.addView(TextView(ctx).apply { text = "一键填入免费公共节点（或下方填自建地址）："; textSize = 12.5f })
+        root.addView(presetRow)
+        root.addView(TextView(ctx).apply { text = "MQTT 主机地址："; textSize = 12.5f })
+        root.addView(etHost)
+        root.addView(TextView(ctx).apply { text = "TCP/TLS 端口："; textSize = 12.5f })
+        root.addView(etPort)
+        root.addView(cbTls)
+        root.addView(TextView(ctx).apply { text = "浏览器 WSS 地址（供导出网页直连）："; textSize = 12.5f })
+        root.addView(etWss)
+        root.addView(TextView(ctx).apply { text = "账号 / 密码（可选）："; textSize = 12.5f })
+        root.addView(etUser)
+        root.addView(etPass)
+
+        AlertDialog.Builder(ctx)
+            .setTitle("配置可插拔 MQTT 节点")
+            .setView(ScrollView(ctx).apply { addView(root) })
+            .setPositiveButton("保存并重连") { _, _ ->
+                val host = etHost.text?.toString()?.trim().orEmpty()
+                val port = (etPort.text?.toString()?.toIntOrNull() ?: 8883).coerceIn(1, 65535)
+                val wss = etWss.text?.toString()?.trim().orEmpty()
+                val preset = if (host != MqttRemoteConfig.PRESET_EMQX_HOST && host != MqttRemoteConfig.PRESET_HIVEMQ_HOST) {
+                    "自定义 MQTT 节点"
+                } else {
+                    chosenPreset
+                }
+                val updated = current.copy(
+                    presetName = preset,
+                    host = host,
+                    tcpPort = port,
+                    useTls = cbTls.isChecked,
+                    wssUrl = wss,
+                    username = etUser.text?.toString()?.trim().orEmpty(),
+                    password = etPass.text?.toString().orEmpty()
+                )
+                store.saveMqttRemoteConfig(updated)
+                com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(ctx)
+                Toast.makeText(ctx, "MQTT 节点配置已保存", Toast.LENGTH_SHORT).show()
+                renderCurrentSection()
+            }
+            .setNeutralButton("重置频道密钥") { _, _ ->
+                val rotated = current.copy(
+                    channelKey = com.tjz.padguard.security.TotpExtensionVerifier.generateRandomSecret(20)
+                )
+                store.saveMqttRemoteConfig(rotated)
+                com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(ctx)
+                Toast.makeText(ctx, "已重置频道密钥，请重新导出公网远程网页", Toast.LENGTH_LONG).show()
+                renderCurrentSection()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun showLanRemoteInfoDialog(
