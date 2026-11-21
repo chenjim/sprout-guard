@@ -103,6 +103,9 @@ object KioskController {
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_USB_FILE_TRANSFER)
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA)
             }
             GuardAccessibilityService.refreshOverlayState()
             restoreFullScreenGestureIfNeeded(context)
@@ -151,6 +154,15 @@ object KioskController {
             dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+            if (store.strictAntiBypassEnabled && mode == GuardMode.LOCKED) {
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_USB_FILE_TRANSFER)
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA)
+            } else {
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_USB_FILE_TRANSFER)
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA)
+            }
         }
         syncNavigationMode(context)
 
@@ -415,6 +427,38 @@ object KioskController {
         }
     }
 
+    /** 紧急逃生专用：绕开后台限制拉起零依赖急救恢复页 */
+    fun launchEmergencyRecovery(context: Context, reason: String) {
+        val appCtx = context.applicationContext
+        val intent = Intent(appCtx, com.tjz.padguard.ui.EmergencyRecoveryActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(com.tjz.padguard.ui.EmergencyRecoveryActivity.EXTRA_REASON, reason)
+        }
+        val opts = ActivityOptions.makeBasic().apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+            }
+        }
+        val bundle = opts.toBundle()
+        val ok = runCatching {
+            val pi = PendingIntent.getActivity(
+                appCtx,
+                9098,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                bundle
+            )
+            pi.send()
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            runCatching { appCtx.startActivity(intent, bundle) }
+                .onFailure { runCatching { appCtx.startActivity(intent) } }
+        }
+    }
+
     fun releaseDeviceOwnerForUninstall(activity: Activity): Boolean {
         val store = PolicyStore.get(activity)
         store.guardMode = GuardMode.PERMANENT_UNLOCKED
@@ -439,6 +483,9 @@ object KioskController {
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_USB_FILE_TRANSFER)
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA)
             restoreFullScreenGestureIfNeeded(activity)
             AuditLogStore.get(activity).logEvent(
                 AuditEventType.PERM_ACTION,

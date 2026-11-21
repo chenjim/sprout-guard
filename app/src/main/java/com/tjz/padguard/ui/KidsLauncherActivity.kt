@@ -21,8 +21,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -61,6 +63,7 @@ import com.tjz.padguard.policy.SpecialScenario
 import com.tjz.padguard.policy.TotpVerifyOutcome
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
+import com.tjz.padguard.security.VolumeComboEscapeDetector
 import com.tjz.padguard.service.GuardAccessibilityService
 import com.tjz.padguard.service.MediaControlNotificationListener
 import com.tjz.padguard.service.UsageMonitorService
@@ -110,6 +113,12 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var btnMaskDismiss: TextView
 
     private val uiHandler = Handler(Looper.getMainLooper())
+    private val volumeEscapeDetector = VolumeComboEscapeDetector(VolumeComboEscapeDetector.DEFAULT_HOLD_MS)
+    private val localEscapeTimer = Runnable {
+        if (volumeEscapeDetector.checkTimerElapsed(SystemClock.elapsedRealtime())) {
+            KioskController.launchEmergencyRecovery(this, "物理双音量键同时长按 5 秒触发紧急逃生")
+        }
+    }
     private var selectedCategoryId: String? = null
     private lateinit var gridLayoutManager: GridLayoutManager
     private lateinit var adapter: KidAppGridAdapter
@@ -516,8 +525,35 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     override fun onPause() {
         uiHandler.removeCallbacks(periodicRefresh)
+        uiHandler.removeCallbacks(localEscapeTimer)
+        volumeEscapeDetector.reset()
         runCatching { unregisterReceiver(tickReceiver) }
         super.onPause()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isUp = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        val isDown = event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (isUp || isDown) {
+            val now = SystemClock.elapsedRealtime()
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    val fired = volumeEscapeDetector.onKeyDown(isUp, isDown, now)
+                    if (fired) {
+                        uiHandler.removeCallbacks(localEscapeTimer)
+                        KioskController.launchEmergencyRecovery(this, "物理双音量键同时长按 5 秒触发紧急逃生")
+                    } else if (volumeEscapeDetector.isBothHeld()) {
+                        uiHandler.removeCallbacks(localEscapeTimer)
+                        uiHandler.postDelayed(localEscapeTimer, VolumeComboEscapeDetector.DEFAULT_HOLD_MS)
+                    }
+                }
+                KeyEvent.ACTION_UP -> {
+                    volumeEscapeDetector.onKeyUp(isUp, isDown)
+                    uiHandler.removeCallbacks(localEscapeTimer)
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

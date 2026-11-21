@@ -43,8 +43,13 @@ object CrashGuardHandler {
                     "${throwable.javaClass.simpleName}: ${throwable.message ?: "unknown"}"
                 )
                 val recentCrashes = crashStore.markFatalCrashAndCountRecent(System.currentTimeMillis())
-                if (recentCrashes < 3 && PolicyStore.get(ctx).isKioskLockedMode) {
-                    scheduleCrashAutoRecovery(ctx, delayMs = 1500L)
+                if (PolicyStore.get(ctx).isKioskLockedMode) {
+                    if (recentCrashes >= 3) {
+                        // 30 秒内连续崩溃 3 次：自动熔断，拉起零依赖独立急救逃生页防止死循环卡死
+                        scheduleCrashAutoRecovery(ctx, delayMs = 1200L, openEmergencyRecovery = true)
+                    } else {
+                        scheduleCrashAutoRecovery(ctx, delayMs = 1500L, openEmergencyRecovery = false)
+                    }
                 }
             }
             if (previous != null) {
@@ -56,10 +61,15 @@ object CrashGuardHandler {
         }
     }
 
-    fun scheduleCrashAutoRecovery(context: Context, delayMs: Long = 1500L) {
+    fun scheduleCrashAutoRecovery(
+        context: Context,
+        delayMs: Long = 1500L,
+        openEmergencyRecovery: Boolean = false
+    ) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
         val recoveryIntent = Intent(context, CrashRecoveryReceiver::class.java).apply {
             action = CrashRecoveryReceiver.ACTION_RECOVER_AFTER_CRASH
+            putExtra(CrashRecoveryReceiver.EXTRA_OPEN_EMERGENCY_RECOVERY, openEmergencyRecovery)
         }
         val pi = PendingIntent.getBroadcast(
             context,

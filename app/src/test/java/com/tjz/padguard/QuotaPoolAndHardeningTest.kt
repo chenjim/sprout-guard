@@ -7,6 +7,7 @@ import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.policy.AppRuntimeState
 import com.tjz.padguard.policy.QuotaPoolConfig
+import com.tjz.padguard.security.VolumeComboEscapeDetector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -134,5 +135,28 @@ class QuotaPoolAndHardeningTest {
         val exported = CrashLogStore.formatRecordsForExport(trimmed)
         assertTrue(exported.contains("共 30 条"))
         assertTrue(exported.contains("Err #1"))
+    }
+
+    @Test
+    fun volumeComboEscapeDetector_requiresBothKeysHeldForFullFiveSeconds() {
+        val detector = VolumeComboEscapeDetector(holdDurationMs = 5000L)
+        // 单按音量上 6 秒绝不触发
+        assertFalse(detector.onKeyDown(isVolumeUp = true, isVolumeDown = false, nowMs = 1000L))
+        assertFalse(detector.checkTimerElapsed(nowMs = 7000L))
+        detector.onKeyUp(isVolumeUp = true, isVolumeDown = false)
+
+        // 双键同时按下但 4.9 秒时松手：不触发
+        assertFalse(detector.onKeyDown(isVolumeUp = true, isVolumeDown = false, nowMs = 10_000L))
+        assertFalse(detector.onKeyDown(isVolumeUp = false, isVolumeDown = true, nowMs = 10_100L))
+        assertFalse(detector.checkTimerElapsed(nowMs = 15_000L))
+        detector.onKeyUp(isVolumeUp = false, isVolumeDown = true)
+        assertFalse(detector.checkTimerElapsed(nowMs = 20_000L))
+
+        // 双键同时持续按满 5 秒：精准触发一次
+        assertFalse(detector.onKeyDown(isVolumeUp = true, isVolumeDown = false, nowMs = 30_000L))
+        assertFalse(detector.onKeyDown(isVolumeUp = false, isVolumeDown = true, nowMs = 30_200L))
+        assertTrue(detector.checkTimerElapsed(nowMs = 35_200L))
+        // 同一次按住不重复触发
+        assertFalse(detector.checkTimerElapsed(nowMs = 36_000L))
     }
 }

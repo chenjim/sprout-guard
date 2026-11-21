@@ -4,15 +4,27 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.security.VolumeComboEscapeDetector
 import com.tjz.padguard.ui.BlockOverlayActivity
 
 class GuardAccessibilityService : AccessibilityService() {
 
     private var edgeGestureManager: EdgeGestureOverlayManager? = null
+    private val keyHandler = Handler(Looper.getMainLooper())
+    private val volumeEscapeDetector = VolumeComboEscapeDetector(VolumeComboEscapeDetector.DEFAULT_HOLD_MS)
+    private val escapeTimerRunnable = Runnable {
+        if (volumeEscapeDetector.checkTimerElapsed(SystemClock.elapsedRealtime())) {
+            KioskController.launchEmergencyRecovery(this, "物理双音量键同时长按 5 秒触发紧急逃生")
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -38,6 +50,8 @@ class GuardAccessibilityService : AccessibilityService() {
     }
 
     private fun teardownEdgeGestures() {
+        keyHandler.removeCallbacks(escapeTimerRunnable)
+        volumeEscapeDetector.reset()
         isServiceConnected = false
         if (activeInstance === this) {
             activeInstance = null
@@ -46,6 +60,34 @@ class GuardAccessibilityService : AccessibilityService() {
         edgeGestureManager = null
         // 无障碍服务被关闭或系统重启掉线时，立刻回退底部安全两键，确保绝不卡死在子应用内
         KioskController.syncNavigationMode(this)
+    }
+
+    override fun onKeyEvent(event: KeyEvent?): Boolean {
+        if (event != null) {
+            val isUp = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+            val isDown = event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+            if (isUp || isDown) {
+                val now = SystemClock.elapsedRealtime()
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        val fired = volumeEscapeDetector.onKeyDown(isUp, isDown, now)
+                        if (fired) {
+                            keyHandler.removeCallbacks(escapeTimerRunnable)
+                            KioskController.launchEmergencyRecovery(this, "物理双音量键同时长按 5 秒触发紧急逃生")
+                        } else if (volumeEscapeDetector.isBothHeld()) {
+                            keyHandler.removeCallbacks(escapeTimerRunnable)
+                            keyHandler.postDelayed(escapeTimerRunnable, VolumeComboEscapeDetector.DEFAULT_HOLD_MS)
+                        }
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        volumeEscapeDetector.onKeyUp(isUp, isDown)
+                        keyHandler.removeCallbacks(escapeTimerRunnable)
+                    }
+                }
+            }
+        }
+        // 不拦截常规单按音量键，保持系统音量调节完全正常
+        return false
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

@@ -96,6 +96,15 @@
             android:launchMode="singleInstance"
             android:lockTaskMode="if_whitelisted" />
 
+        <activity
+            android:name=".ui.EmergencyRecoveryActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:directBootAware="true"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:lockTaskMode="if_whitelisted" />
+
         <service
             android:name=".service.UsageMonitorService"
             android:directBootAware="true"
