@@ -499,6 +499,184 @@ class PolicyStore private constructor(appContext: Context) {
         prefs.edit().putString(KEY_CATEGORIES_JSON, arr.toString()).apply()
     }
 
+    /** 生成覆盖工作日、周末及全部特殊情景的「不限时」规则映射 */
+    fun buildUnlimitedScenarioRules(): Map<String, ScheduleRule> {
+        val map = linkedMapOf<String, ScheduleRule>(
+            SpecialScenario.KEY_WEEKDAY to ScheduleRule.unlimited(),
+            SpecialScenario.KEY_WEEKEND to ScheduleRule.unlimited()
+        )
+        getSpecialScenarios().forEach { sp ->
+            map[sp.id] = ScheduleRule.unlimited()
+        }
+        return map
+    }
+
+    /** 判断某分类在工作日、周末及所有特殊情景下是否均为「不限时」 */
+    fun isCategoryAllScenariosUnlimited(cat: CategoryConfig): Boolean {
+        val keys = mutableListOf(SpecialScenario.KEY_WEEKDAY, SpecialScenario.KEY_WEEKEND)
+        getSpecialScenarios().forEach { keys.add(it.id) }
+        return keys.all { key -> cat.ruleForScenario(key).isCompletelyUnlimited }
+    }
+
+    data class ConfigBackupSummary(
+        val schemaVersion: Int,
+        val exportedAt: String,
+        val categoryCount: Int,
+        val appRuleCount: Int,
+        val allowedAppCount: Int,
+        val presetCount: Int,
+        val scenarioCount: Int
+    )
+
+    /**
+     * 导出全部策略配置为可迁移 JSON（含分类/排序/隐藏/多情景规则、应用白名单、档位预设、情景、睡眠、手势与更新设置；
+     * 不含家长密码、人脸特征与临时计时，安全可放心备份或跨平板迁移）。
+     */
+    fun exportConfigBackupJson(): String = synchronized(lock) {
+        val root = JSONObject().apply {
+            put("format", BACKUP_FORMAT_TAG)
+            put("schemaVersion", BACKUP_SCHEMA_VERSION)
+            put("exportedAt", LocalDate.now().toString())
+
+            val catsArr = JSONArray()
+            getCategories().forEach { catsArr.put(it.toJson()) }
+            put("categories", catsArr)
+
+            val rulesArr = JSONArray()
+            getAllRules().values.forEach { rulesArr.put(it.toJson()) }
+            put("appRules", rulesArr)
+
+            val presetsArr = JSONArray()
+            getTimePresets().forEach { presetsArr.put(it.toJson()) }
+            put("timePresets", presetsArr)
+
+            val scenariosArr = JSONArray()
+            getSpecialScenarios().forEach { scenariosArr.put(it.toJson()) }
+            put("specialScenarios", scenariosArr)
+
+            put("sleepSchedule", getSleepSchedule().toJson())
+            put("activeScenarioId", activeScenarioId)
+            put("warningLeadSec", warningLeadSec)
+            put("preserveFullScreenGesture", preserveFullScreenGesture)
+            put("edgeGestureInLockedMode", edgeGestureInLockedMode)
+            put("updateManifestUrl", updateManifestUrl)
+            put("autoSilentUpdateEnabled", autoSilentUpdateEnabled)
+        }
+        root.toString(2)
+    }
+
+    /** 校验并预览备份 JSON 的概要信息（不写入本地存储） */
+    fun previewConfigBackup(rawJson: String): Result<ConfigBackupSummary> {
+        return runCatching {
+            val trimmed = rawJson.trim()
+            if (trimmed.isEmpty()) throw IllegalArgumentException("备份内容为空")
+            val root = JSONObject(trimmed)
+            val format = root.optString("format", "")
+            if (format.isNotBlank() && format != BACKUP_FORMAT_TAG) {
+                throw IllegalArgumentException("不是平板专注守护的配置文件（format=$format）")
+            }
+            val catsArr = root.optJSONArray("categories")
+                ?: throw IllegalArgumentException("配置文件缺少分类数据（categories）")
+            val rulesArr = root.optJSONArray("appRules") ?: JSONArray()
+            val presetsArr = root.optJSONArray("timePresets") ?: JSONArray()
+            val scenariosArr = root.optJSONArray("specialScenarios") ?: JSONArray()
+
+            var allowedCount = 0
+            for (i in 0 until rulesArr.length()) {
+                val obj = rulesArr.optJSONObject(i) ?: continue
+                if (obj.optBoolean("allowedInLauncher", false)) allowedCount++
+            }
+            ConfigBackupSummary(
+                schemaVersion = root.optInt("schemaVersion", 1),
+                exportedAt = root.optString("exportedAt", "未知日期"),
+                categoryCount = catsArr.length(),
+                appRuleCount = rulesArr.length(),
+                allowedAppCount = allowedCount,
+                presetCount = presetsArr.length(),
+                scenarioCount = scenariosArr.length()
+            )
+        }
+    }
+
+    /** 导入并覆盖恢复全部策略配置（保留本机家长密码、人脸特征与设备授权状态） */
+    fun importConfigBackupJson(rawJson: String): Result<ConfigBackupSummary> = synchronized(lock) {
+        val preview = previewConfigBackup(rawJson)
+        if (preview.isFailure) return preview
+
+        runCatching {
+            val root = JSONObject(rawJson.trim())
+
+            val catsArr = root.optJSONArray("categories") ?: JSONArray()
+            val parsedCats = buildList {
+                for (i in 0 until catsArr.length()) {
+                    catsArr.optJSONObject(i)?.let { add(CategoryConfig.fromJson(it)) }
+                }
+            }.sortedBy { it.sortOrder }.mapIndexed { idx, cat -> cat.copy(sortOrder = idx) }
+            if (parsedCats.isEmpty()) {
+                throw IllegalArgumentException("备份中的分类列表为空，已中止导入")
+            }
+            persistCategoriesLocked(parsedCats)
+
+            val validCatIds = parsedCats.map { it.id }.toSet()
+            val fallbackCatId = parsedCats.first().id
+            val rulesArr = root.optJSONArray("appRules") ?: JSONArray()
+            val parsedRules = buildList {
+                for (i in 0 until rulesArr.length()) {
+                    rulesArr.optJSONObject(i)?.let { obj ->
+                        val r = AppRule.fromJson(obj)
+                        val fixedCat = if (r.categoryId in validCatIds) r.categoryId else fallbackCatId
+                        add(r.copy(categoryId = fixedCat))
+                    }
+                }
+            }
+            persistRulesLocked(parsedRules)
+
+            root.optJSONArray("timePresets")?.let { arr ->
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { add(TimePreset.fromJson(it)) }
+                    }
+                }
+                if (list.isNotEmpty()) persistTimePresetsLocked(list)
+            }
+
+            root.optJSONArray("specialScenarios")?.let { arr ->
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { add(SpecialScenario.fromJson(it)) }
+                    }
+                }
+                if (list.isNotEmpty()) persistSpecialScenariosLocked(list)
+            }
+
+            root.optJSONObject("sleepSchedule")?.let {
+                saveSleepSchedule(SleepScheduleConfig.fromJson(it))
+            }
+            if (root.has("activeScenarioId")) {
+                activeScenarioId = root.optString("activeScenarioId", SpecialScenario.ACTIVE_AUTO)
+            }
+            if (root.has("warningLeadSec")) {
+                warningLeadSec = root.optInt("warningLeadSec", 60)
+            }
+            if (root.has("preserveFullScreenGesture")) {
+                preserveFullScreenGesture = root.optBoolean("preserveFullScreenGesture", true)
+            }
+            if (root.has("edgeGestureInLockedMode")) {
+                edgeGestureInLockedMode = root.optBoolean("edgeGestureInLockedMode", true)
+            }
+            if (root.has("updateManifestUrl")) {
+                val url = root.optString("updateManifestUrl", "").trim()
+                if (url.isNotBlank()) updateManifestUrl = url
+            }
+            if (root.has("autoSilentUpdateEnabled")) {
+                autoSilentUpdateEnabled = root.optBoolean("autoSilentUpdateEnabled", true)
+            }
+            prefs.edit().putBoolean(KEY_MIGRATED_AUDIO_CATEGORY, true).apply()
+
+            preview.getOrThrow()
+        }
+    }
+
     // ---- 应用规则与运行状态 ----
 
     fun getAllRules(): Map<String, AppRule> = synchronized(lock) {
@@ -782,6 +960,8 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_STATES_JSON = "app_states_json"
         private const val KEY_SIMULATION_BACKUP_JSON = "debug_simulation_backup_states_json"
         private const val KEY_SIMULATION_BACKUP_DATE = "debug_simulation_backup_date"
+        private const val BACKUP_FORMAT_TAG = "pad_time_guard_backup"
+        private const val BACKUP_SCHEMA_VERSION = 1
 
         @Volatile
         private var instance: PolicyStore? = null
