@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 柔和磨砂玻璃内光晕圆 -->
+    <path
+        android:fillColor="#20FFFFFF"
+        android:pathData="M54,29 A25,25 0 1,1 53.99,29 Z" />
+
+    <!-- 精致主时间环 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,23.5 A30.5,30.5 0 1,1 53.99,23.5"
+        android:strokeColor="#6EFFFFFF"
+        android:strokeWidth="2.6" />
+
+    <!-- 右上象限高亮时间刻度三段弧 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,23.5 A30.5,30.5 0 0,1 67.2,26.5"
+        android:strokeColor="#F5FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M71.5,29.0 A30.5,30.5 0 0,1 78.6,35.8"
+        android:strokeColor="#E8FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M81.1,40.0 A30.5,30.5 0 0,1 83.6,46.4"
+        android:strokeColor="#D4FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+
+    <!-- 极简几何嫩芽茎干（从圆环底部自然生长向上） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,84.5 L54,57.5 C54,52.5 55.6,49.0 58.6,46.2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+
+    <!-- 左侧柔和嫩叶 -->
+    <path
+        android:fillColor="#EBFFFFFF"
+        android:pathData="M53.2,58.5 C45.8,58.8 40.8,54.2 40.4,47.0 C47.6,46.6 52.8,51.0 53.2,58.5 Z" />
+
+    <!-- 右侧主叶（舒展向上） -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54.6,53.8 C54.2,44.2 60.4,37.8 69.8,37.6 C69.8,47.0 63.6,53.4 54.6,53.8 Z" />
+</vector>
