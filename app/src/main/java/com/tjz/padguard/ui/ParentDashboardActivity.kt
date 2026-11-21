@@ -63,6 +63,9 @@ import com.tjz.padguard.updater.SilentApkUpdater
 import com.tjz.padguard.util.TimeFormatters
 import java.time.LocalDate
 import java.time.LocalTime
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Apple iPadOS 分栏设置风格家长管理台：
@@ -93,6 +96,13 @@ class ParentDashboardActivity : AppCompatActivity() {
     private lateinit var llSelectedCategoryBanner: LinearLayout
     private lateinit var rvAllInstalledApps: RecyclerView
     private lateinit var adapter: InstalledAppRuleAdapter
+    private var llAppsLoadingView: LinearLayout? = null
+
+    private val appLoadExecutor = Executors.newSingleThreadExecutor()
+    private val appLoadSeq = AtomicInteger(0)
+    @Volatile
+    private var cachedScannedApps: List<Pair<String, String>>? = null
+    private val appIconCache = ConcurrentHashMap<String, Drawable>()
 
     private var currentSection: NavSection = NavSection.OVERVIEW
     private var appFilterKey: String = "ALL" // ALL, OPEN, HIDDEN, or categoryId
@@ -244,7 +254,47 @@ class ParentDashboardActivity : AppCompatActivity() {
         )
         rvAllInstalledApps.adapter = adapter
 
+        // 在应用列表容器内插入原生感「加载中」占位提示（手机与平板均自动生效，零阻塞主线程）
+        llAppsLoadingView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            addView(ProgressBar(this@ParentDashboardActivity).apply {
+                isIndeterminate = true
+                indeterminateTintList = android.content.res.ColorStateList.valueOf(
+                    ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary)
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            })
+            addView(TextView(this@ParentDashboardActivity).apply {
+                text = "正在加载应用列表…"
+                textSize = 13.5f
+                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+            })
+        }
+        val rvIdx = llAppsPane.indexOfChild(rvAllInstalledApps)
+        if (rvIdx >= 0) {
+            llAppsPane.addView(llAppsLoadingView, rvIdx)
+        } else {
+            llAppsPane.addView(llAppsLoadingView)
+        }
+
         renderCurrentSection()
+    }
+
+    override fun onDestroy() {
+        appLoadExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -308,7 +358,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 val tab = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    setPadding(dp(2), dp(4), dp(2), dp(2))
+                    setPadding(dp(2), dp(5), dp(2), dp(3))
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     isClickable = true
                     isFocusable = true
@@ -322,14 +372,23 @@ class ParentDashboardActivity : AppCompatActivity() {
                 tab.addView(ImageView(this).apply {
                     setImageResource(iconRes)
                     setColorFilter(tintColor)
-                    layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+                    layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                    }
                 })
                 tab.addView(TextView(this).apply {
                     text = shortLabel
                     textSize = 10.5f
+                    gravity = Gravity.CENTER
                     typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                     setTextColor(tintColor)
-                    setPadding(0, dp(2), 0, 0)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        topMargin = dp(2)
+                    }
                 })
                 llSidebarNav.addView(tab)
             }
@@ -507,42 +566,47 @@ class ParentDashboardActivity : AppCompatActivity() {
             it.type == AuditEventType.PIN_FAIL || it.type == AuditEventType.TOTP_FAIL
         }
 
-        // 顶部 3 枚 iPadOS 风格统计白卡
+        // 顶部 3 枚统计白卡（手机端等高紧凑，平板端保持原间距）
+        val isPhone = OemCompatibility.isPhone(this)
         val kpiRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(4); bottomMargin = dp(8) }
         }
         fun addKpiCard(label: String, value: String, accentRes: Int, marginEndDp: Int) {
+            val padH = if (isPhone) dp(13) else dp(20)
+            val padV = if (isPhone) dp(14) else dp(18)
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = GradientDrawable().apply {
                     cornerRadius = dp(16).toFloat()
                     setColor(Color.WHITE)
                 }
-                setPadding(dp(20), dp(18), dp(20), dp(18))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setPadding(padH, padV, padH, padV)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                     marginEnd = dp(marginEndDp)
                 }
             }
             box.addView(TextView(this).apply {
                 text = label
-                textSize = 13f
+                textSize = if (isPhone) 12f else 13f
                 setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
             })
             box.addView(TextView(this).apply {
                 text = value
-                textSize = 24f
+                textSize = if (isPhone) 19f else 24f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, accentRes))
                 setPadding(0, dp(6), 0, 0)
             })
             kpiRow.addView(box)
         }
-        addKpiCard("今日总使用时长", auditStore.formatDurationDetail(report.totalUsageSec), R.color.brand_primary, 12)
-        addKpiCard("启动 / 休息拦截", "${report.totalLaunches} 次 / ${report.totalBlocks} 次", R.color.ink_primary, 12)
+        val kpiGap = if (isPhone) 8 else 12
+        addKpiCard("今日总使用时长", auditStore.formatDurationDetail(report.totalUsageSec), R.color.brand_primary, kpiGap)
+        addKpiCard("启动 / 休息拦截", "${report.totalLaunches} / ${report.totalBlocks}", R.color.ink_primary, kpiGap)
         addKpiCard(
             "安全验证提醒",
             if (securityAlerts == 0) "一切正常" else "输错 $securityAlerts 次",
@@ -809,9 +873,12 @@ class ParentDashboardActivity : AppCompatActivity() {
     }
 
     private fun loadInstalledApps() {
-        val pm = packageManager
-        val launcherQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolves = pm.queryIntentActivities(launcherQuery, PackageManager.MATCH_ALL)
+        val seq = appLoadSeq.incrementAndGet()
+        val filterKeySnapshot = appFilterKey
+        val isSpecificCategory = filterKeySnapshot != "ALL" &&
+            filterKeySnapshot != "OPEN" &&
+            filterKeySnapshot != "HIDDEN"
+
         val existingRules = store.getAllRules()
         val states = store.getAllStates()
         val categoryMap = store.getCategoryMap()
@@ -821,15 +888,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         val activeScenario = store.resolveEffectiveScenarioId(today)
         val rewardOv = store.getTodayRewardQuotaOverrideSec(today)
 
-        val isSpecificCategory = appFilterKey != "ALL" && appFilterKey != "OPEN" && appFilterKey != "HIDDEN"
-
-        val items = resolves
-            .map { it.activityInfo.packageName }
-            .distinct()
-            .filter { it != packageName && !OemCompatibility.isSystemHomePackage(this, it) }
-            .mapNotNull { pkg ->
-                val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
-                val label = appInfo.loadLabel(pm).toString()
+        fun buildItemsFromScanned(scanned: List<Pair<String, String>>): List<InstalledAppItem> {
+            return scanned.map { (pkg, label) ->
                 val rule = existingRules[pkg] ?: AppRule(
                     packageName = pkg,
                     appLabel = label,
@@ -844,30 +904,70 @@ class ParentDashboardActivity : AppCompatActivity() {
                 InstalledAppItem(
                     packageName = pkg,
                     label = label,
-                    icon = appInfo.loadIcon(pm),
+                    icon = appIconCache[pkg],
                     rule = rule,
                     categoryName = cat.name,
                     effectiveSchedule = effSchedule,
                     usedTodayMinutes = usedTodayMin
                 )
             }
-            .filter { item ->
-                when (appFilterKey) {
-                    "ALL" -> true
-                    "OPEN" -> item.rule.allowedInLauncher
-                    "HIDDEN" -> !item.rule.allowedInLauncher
-                    else -> item.rule.allowedInLauncher && item.rule.categoryId == appFilterKey
+                .filter { item ->
+                    when (filterKeySnapshot) {
+                        "ALL" -> true
+                        "OPEN" -> item.rule.allowedInLauncher
+                        "HIDDEN" -> !item.rule.allowedInLauncher
+                        else -> item.rule.allowedInLauncher && item.rule.categoryId == filterKeySnapshot
+                    }
                 }
-            }
-            .let { list ->
-                if (isSpecificCategory) {
-                    list.sortedWith(compareBy<InstalledAppItem>({ it.rule.sortOrder }, { it.label }))
-                } else {
-                    list.sortedWith(compareByDescending<InstalledAppItem> { it.rule.allowedInLauncher }.thenBy { it.label })
+                .let { list ->
+                    if (isSpecificCategory) {
+                        list.sortedWith(compareBy<InstalledAppItem>({ it.rule.sortOrder }, { it.label }))
+                    } else {
+                        list.sortedWith(compareByDescending<InstalledAppItem> { it.rule.allowedInLauncher }.thenBy { it.label })
+                    }
                 }
-            }
+        }
 
-        adapter.submitList(items, showSortControls = isSpecificCategory)
+        val cached = cachedScannedApps
+        if (cached != null) {
+            llAppsLoadingView?.visibility = View.GONE
+            rvAllInstalledApps.visibility = View.VISIBLE
+            adapter.submitList(buildItemsFromScanned(cached), showSortControls = isSpecificCategory)
+            return
+        }
+
+        // 首次进入「应用与分类」：立即展示加载提示，后台线程扫描已安装应用，彻底消除主线程卡顿
+        llAppsLoadingView?.visibility = View.VISIBLE
+        rvAllInstalledApps.visibility = View.GONE
+
+        val appCtx = applicationContext
+        val selfPkg = packageName
+        appLoadExecutor.execute {
+            val pm = appCtx.packageManager
+            val launcherQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolves = runCatching {
+                pm.queryIntentActivities(launcherQuery, PackageManager.MATCH_ALL)
+            }.getOrDefault(emptyList())
+
+            val scanned = resolves
+                .map { it.activityInfo.packageName }
+                .distinct()
+                .filter { it != selfPkg && !OemCompatibility.isSystemHomePackage(appCtx, it) }
+                .mapNotNull { pkg ->
+                    val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
+                    val label = runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkg)
+                    pkg to label
+                }
+            cachedScannedApps = scanned
+            val items = buildItemsFromScanned(scanned)
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed || appLoadSeq.get() != seq) return@runOnUiThread
+                llAppsLoadingView?.visibility = View.GONE
+                rvAllInstalledApps.visibility = View.VISIBLE
+                adapter.submitList(items, showSortControls = isSpecificCategory)
+            }
+        }
     }
 
     // ==================== 3. 时间管理面板（各分类时长总览 / 情景 / 睡眠 / 专注 / 常用时间模板） ====================
@@ -3050,7 +3150,7 @@ class ParentDashboardActivity : AppCompatActivity() {
     private data class InstalledAppItem(
         val packageName: String,
         val label: String,
-        val icon: Drawable,
+        val icon: Drawable?,
         val rule: AppRule,
         val categoryName: String,
         val effectiveSchedule: ScheduleRule,
@@ -3083,7 +3183,25 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = list[position]
-            holder.ivRowIcon.setImageDrawable(item.icon)
+            val pkg = item.packageName
+            holder.ivRowIcon.tag = pkg
+            val cachedIcon = item.icon ?: appIconCache[pkg]
+            if (cachedIcon != null) {
+                holder.ivRowIcon.setImageDrawable(cachedIcon)
+            } else {
+                holder.ivRowIcon.setImageResource(R.drawable.ic_shield_logo)
+                appLoadExecutor.execute {
+                    val loaded = runCatching {
+                        applicationContext.packageManager.getApplicationIcon(pkg)
+                    }.getOrNull() ?: return@execute
+                    appIconCache[pkg] = loaded
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && holder.ivRowIcon.tag == pkg) {
+                            holder.ivRowIcon.setImageDrawable(loaded)
+                        }
+                    }
+                }
+            }
             holder.tvRowAppName.text = item.label
 
             val r = item.rule
