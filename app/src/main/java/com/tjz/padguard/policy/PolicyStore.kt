@@ -480,6 +480,12 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putLong(KEY_SLEEP_BYPASS_UNTIL, value).apply()
         }
 
+    var homeworkStudyOnlyEnabled: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_HOMEWORK_STUDY_ONLY, false) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putBoolean(KEY_HOMEWORK_STUDY_ONLY, value).apply()
+        }
+
     // ---- 单应用专注锁定（只允许使用这 1 个软件，其它全部禁止） ----
 
     fun getSingleAppFocus(): SingleAppFocusConfig = synchronized(lock) {
@@ -1111,8 +1117,19 @@ class PolicyStore private constructor(appContext: Context) {
             warningLeadSec = warningLeadSec
         )
 
-        // 叠加可选的「跨分类总时长上限池」约束（口令临时加时期间豁免）
+        // 叠加「写作业模式（一键仅留学习）」约束（家长临时加时期间豁免）
         val hasActiveBonus = maxOf(eval.updatedState.bonusGraceUntilEpochSec, appOwnBonus) > nowEpochSec
+        if (eval.isAllowedNow && homeworkStudyOnlyEnabled) {
+            eval = SessionStateMachine.applyHomeworkStudyOnlyCap(
+                eval = eval,
+                homeworkStudyOnlyEnabled = true,
+                isStudyCategory = rule.categoryId == CategoryConfig.ID_STUDY,
+                hasActiveBonusGrace = hasActiveBonus,
+                isForegroundTick = isForegroundTick
+            )
+        }
+
+        // 叠加可选的「跨分类总时长上限池」约束（口令临时加时期间豁免）
         if (eval.isAllowedNow && !hasActiveBonus) {
             val matchingPools = getQuotaPools().filter { it.enabled && rule.categoryId in it.categoryIds && it.dailyLimitSec > 0 }
             val todayKey = today.toString()
@@ -1303,6 +1320,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_SLEEP_SCHEDULE_JSON = "sleep_schedule_json"
         private const val KEY_SLEEP_BYPASS_UNTIL = "sleep_bypass_until_epoch_sec"
         private const val KEY_SINGLE_APP_FOCUS_JSON = "single_app_focus_json"
+        private const val KEY_HOMEWORK_STUDY_ONLY = "homework_study_only_enabled"
         private const val KEY_TIME_PRESETS_JSON = "time_presets_json"
         private const val KEY_CATEGORIES_JSON = "categories_json"
         private const val KEY_MIGRATED_AUDIO_CATEGORY = "migrated_audio_category_v1"

@@ -166,6 +166,7 @@ class GuardAccessibilityService : AccessibilityService() {
                 is BlockReason.DailyQuotaExhausted -> "今日可用时长已满 ${r.quotaSec / 60} 分钟，明天 00:00 重置"
                 is BlockReason.SharedPoolExhausted -> "「${r.poolName}」今日合计额度已用完"
                 is BlockReason.OutsideTimeWindow -> "当前不在允许时段（开放时段：${r.allowedDesc}）"
+                is BlockReason.HomeworkStudyOnly -> "写作业专注中，当前仅开放「学习」分类应用"
                 is BlockReason.SingleAppFocusOnly -> "当前单应用专注中，仅允许使用「${r.focusAppLabel}」"
                 else -> "当前应用暂不可用，请返回青芽守护桌面"
             }

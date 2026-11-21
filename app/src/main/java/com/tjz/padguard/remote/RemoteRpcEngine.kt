@@ -34,6 +34,7 @@ object RemoteRpcEngine {
                 "switch_scenario" -> handleSwitchScenario(context, req)
                 "set_single_focus" -> handleSetSingleFocus(context, req)
                 "clear_single_focus" -> handleClearSingleFocus(context)
+                "set_homework_mode" -> handleSetHomeworkMode(context, req)
                 "lock_now" -> handleLockNow(context)
                 "set_guard_mode" -> handleSetGuardMode(context, req)
                 else -> errorJson("未知远程指令：$action")
@@ -122,6 +123,7 @@ object RemoteRpcEngine {
             put("activeScenarioDesc", store.describeActiveScenario(today))
             put("singleFocusActive", singleFocus.active)
             put("singleFocusLabel", singleFocus.appLabel)
+            put("homeworkStudyOnly", store.homeworkStudyOnlyEnabled)
             put("todayUsageText", auditStore.formatDurationDetail(report.totalUsageSec))
             put("todayLaunches", report.totalLaunches)
             put("todayBlocks", report.totalBlocks)
@@ -203,6 +205,28 @@ object RemoteRpcEngine {
         return JSONObject().apply {
             put("ok", true)
             put("message", "已结束单应用专注")
+        }
+    }
+
+    private fun handleSetHomeworkMode(context: Context, req: JSONObject): JSONObject {
+        val enabled = req.optBoolean("enabled", true)
+        val store = PolicyStore.get(context)
+        store.homeworkStudyOnlyEnabled = enabled
+        AuditLogStore.get(context).logEvent(
+            AuditEventType.POLICY_CHANGE,
+            if (enabled) "远程开启写作业模式（仅留学习）" else "远程结束写作业模式",
+            if (enabled) "通过远程控制台一键锁住除「学习」外全部应用" else "通过远程控制台恢复正常分类规则"
+        )
+        KioskController.syncEnforcementPolicies(context)
+        if (enabled && store.isKioskLockedMode) {
+            KioskController.launchKidsLauncherFromBackground(context)
+        }
+        return JSONObject().apply {
+            put("ok", true)
+            put(
+                "message",
+                if (enabled) "已开启写作业模式：仅保留「学习」，其余已全部锁住" else "已结束写作业模式，恢复正常规则"
+            )
         }
     }
 

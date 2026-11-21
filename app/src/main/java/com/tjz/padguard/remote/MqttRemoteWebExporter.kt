@@ -100,6 +100,9 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
         <select id="selScenario" style="margin:0;flex:1"></select>
         <button class="btn btn-soft" style="width:auto;white-space:nowrap" onclick="switchScenario()">切换情景</button>
       </div>
+      <div class="row" style="margin-bottom:10px">
+        <button class="btn btn-primary" id="btnHomework" onclick="toggleHomework()" style="background:var(--green)">一键写作业模式（仅留学习）</button>
+      </div>
       <div class="row">
         <button class="btn btn-primary" onclick="sendRpc({action:'lock_now'})">立即锁回桌面</button>
         <button class="btn btn-gray" onclick="sendRpc({action:'set_guard_mode',mode:'TEMP_DESKTOP_UNLOCKED'})">临时解锁一次</button>
@@ -142,7 +145,7 @@ function mqttConnectPkt(cid,u,p){let f=2;if(u)f|=128;if(p)f|=64;const vh=cat(utf
 function mqttSubPkt(pid,topic){const body=cat(new Uint8Array([(pid>>8)&255,pid&255]),utf8Field(topic),new Uint8Array([0]));return cat(new Uint8Array([0x82]),encRemLen(body.length),body)}
 function mqttPubPkt(topic,msg){const body=cat(utf8Field(topic),enc.encode(msg));return cat(new Uint8Array([0x30]),encRemLen(body.length),body)}
 
-let ws=null,e2eeKey=null,pending=new Map(),pingTimer=null;
+let ws=null,e2eeKey=null,pending=new Map(),pingTimer=null,homeworkOn=false;
 function showToast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2200)}
 
 function connectMqtt(){
@@ -228,6 +231,10 @@ async function refreshStatus(){
   mp.textContent=d.guardMode==='LOCKED'?'锁定中':(d.guardMode==='PERMANENT_UNLOCKED'?'永久解开':'临时解锁');
   const sel=document.getElementById('selScenario');sel.innerHTML='';
   (d.scenarios||[]).forEach(s=>{const o=document.createElement('option');o.value=s.id;o.textContent=s.name;sel.appendChild(o)});
+  homeworkOn=!!d.homeworkStudyOnly;
+  const bh=document.getElementById('btnHomework');
+  bh.textContent=homeworkOn?'结束写作业模式（当前仅留学习）':'一键写作业模式（仅留学习）';
+  bh.style.background=homeworkOn?'var(--orange)':'var(--green)';
   const fr=document.getElementById('focusRow');
   if(d.singleFocusActive){fr.classList.remove('hide');document.getElementById('btnClearFocus').textContent='结束专注（'+d.singleFocusLabel+'）'}else{fr.classList.add('hide')}
   const al=document.getElementById('appList');al.innerHTML='';
@@ -240,6 +247,7 @@ async function refreshStatus(){
   const ll=document.getElementById('logList');
   ll.innerHTML=(d.recentLogs||[]).map(l=>'<div><b>'+l.time+'</b> '+l.title+(l.detail?' · '+l.detail:'')+'</div>').join('')||'暂无日志';
 }
+function toggleHomework(){sendRpc({action:'set_homework_mode',enabled:!homeworkOn})}
 function bonusApp(pkg,min){sendRpc({action:'grant_bonus',packageName:pkg,minutes:min,excludeShared:document.getElementById('chkExcludeShared').checked})}
 function focusApp(pkg){sendRpc({action:'set_single_focus',packageName:pkg,unlimited:true})}
 function switchScenario(){sendRpc({action:'switch_scenario',scenarioId:document.getElementById('selScenario').value})}

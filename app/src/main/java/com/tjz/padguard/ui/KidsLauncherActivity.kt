@@ -518,6 +518,13 @@ class KidsLauncherActivity : AppCompatActivity() {
                 countdownText = null
                 statusDetail = "允许开放时段：${reason.allowedDesc}"
             }
+            is BlockReason.HomeworkStudyOnly -> {
+                badgeText = "写作业专注中"
+                badgeColorRes = R.color.apple_green
+                badgeBgColor = Color.parseColor("#E8F8ED")
+                countdownText = null
+                statusDetail = "写作业时间，当前仅开放「学习」类应用，其它应用已暂停"
+            }
             is BlockReason.SingleAppFocusOnly -> {
                 badgeText = "单应用专注锁定"
                 badgeColorRes = R.color.apple_green
@@ -946,6 +953,30 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         val actions = listOf(
             AppleMenuAction(
+                title = "写作业模式（仅留学习）",
+                iconRes = R.drawable.ic_menu_focus,
+                iconBgColorRes = R.color.apple_green,
+                valueText = if (store.homeworkStudyOnlyEnabled) "已开启" else "未开启",
+                valueColorRes = if (store.homeworkStudyOnlyEnabled) R.color.apple_green else R.color.ink_muted
+            ) {
+                val target = !store.homeworkStudyOnlyEnabled
+                verifyPinThen(if (target) "开启写作业模式（仅留学习）" else "结束写作业模式") {
+                    store.homeworkStudyOnlyEnabled = target
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        if (target) "开启写作业模式（仅留学习）" else "结束写作业模式",
+                        if (target) "一键锁住除「学习」外全部应用" else "已恢复正常分类规则"
+                    )
+                    KioskController.syncEnforcementPolicies(this)
+                    Toast.makeText(
+                        this,
+                        if (target) "已开启写作业模式：仅开放「学习」类应用" else "已结束写作业模式",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    refreshCards()
+                }
+            },
+            AppleMenuAction(
                 title = "家长设置",
                 iconRes = R.drawable.ic_parent_lock,
                 iconBgColorRes = R.color.brand_primary,
@@ -1280,6 +1311,11 @@ class KidsLauncherActivity : AppCompatActivity() {
                 llStatusBanner.visibility = View.VISIBLE
                 val limitDesc = if (singleFocus.unlimitedDuringFocus) "本次不限时" else "按原规则计时"
                 tvPermissionBanner.text = "单应用专注中：仅开放「${singleFocus.appLabel}」（$limitDesc）"
+                btnBannerAction.visibility = View.GONE
+            }
+            store.homeworkStudyOnlyEnabled -> {
+                llStatusBanner.visibility = View.VISIBLE
+                tvPermissionBanner.text = "写作业专注中：仅开放「学习」分类，其它应用已全部锁定"
                 btnBannerAction.visibility = View.GONE
             }
             inSleep -> {
@@ -1885,6 +1921,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                     is BlockReason.InCooldown -> "冷却 ${TimeFormatters.formatRemainShort(r.remainingCooldownSec)}"
                     is BlockReason.DailyQuotaExhausted -> if (isCompactPhone) "今日已满" else "今日额度已用满"
                     is BlockReason.SharedPoolExhausted -> if (isCompactPhone) "总池已满" else "「${r.poolName}」今日已满"
+                    is BlockReason.HomeworkStudyOnly -> if (isCompactPhone) "写作业锁定" else "写作业仅留学习"
                     is BlockReason.OutsideTimeWindow -> if (isCompactPhone) "未到时段" else "开放 ${r.allowedDesc}"
                     else -> if (isCompactPhone) "暂不可用" else "当前暂不可用"
                 }

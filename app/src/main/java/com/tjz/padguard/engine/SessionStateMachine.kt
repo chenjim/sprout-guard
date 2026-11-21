@@ -8,6 +8,7 @@ import java.time.LocalDate
 
 sealed class BlockReason {
     data object NotAllowlisted : BlockReason()
+    data object HomeworkStudyOnly : BlockReason()
     data class SingleAppFocusOnly(val focusAppLabel: String) : BlockReason()
     data class SleepTime(val windowDesc: String) : BlockReason()
     data class OutsideTimeWindow(val allowedDesc: String) : BlockReason()
@@ -27,6 +28,31 @@ data class AppEvaluation(
 )
 
 object SessionStateMachine {
+
+    /**
+     * 叠加「写作业专注模式（一键仅留学习）」约束（纯函数，便于 JVM 单测验证）：
+     * - 开启后仅放行「学习」分类（CategoryConfig.ID_STUDY），其余音频/视频/游戏/工具一律锁死；
+     * - 家长当面或远程临时放行（hasActiveBonusGrace = true）仍优先豁免。
+     */
+    fun applyHomeworkStudyOnlyCap(
+        eval: AppEvaluation,
+        homeworkStudyOnlyEnabled: Boolean,
+        isStudyCategory: Boolean,
+        hasActiveBonusGrace: Boolean,
+        isForegroundTick: Boolean
+    ): AppEvaluation {
+        if (!homeworkStudyOnlyEnabled || isStudyCategory || hasActiveBonusGrace || !eval.isAllowedNow) {
+            return eval
+        }
+        return eval.copy(
+            isAllowedNow = false,
+            blockReason = BlockReason.HomeworkStudyOnly,
+            effectiveRemainingSec = 0,
+            shouldWarnHeadsUp = false,
+            justTriggeredFuse = isForegroundTick,
+            isUnlimitedAndFree = false
+        )
+    }
 
     /**
      * 叠加可选「跨分类总时长上限池」约束（纯函数，便于单元测试验证）：

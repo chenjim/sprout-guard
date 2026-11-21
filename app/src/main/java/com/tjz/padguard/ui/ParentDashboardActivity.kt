@@ -830,6 +830,28 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             quickCard,
+            title = if (store.homeworkStudyOnlyEnabled) "写作业模式运行中（仅开放学习）" else "一键开启写作业模式（仅留学习）",
+            subtitle = "写作业时一键锁住音频、视频、游戏与工具，仅保留「学习」分类可用",
+            trailingText = if (store.homeworkStudyOnlyEnabled) "已开启" else "未开启",
+            addTopDivider = true
+        ) {
+            val next = !store.homeworkStudyOnlyEnabled
+            store.homeworkStudyOnlyEnabled = next
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.POLICY_CHANGE,
+                if (next) "管理台开启写作业模式（仅留学习）" else "管理台关闭写作业模式",
+                if (next) "一键锁住除「学习」外全部应用" else "已恢复正常管控"
+            )
+            KioskController.syncEnforcementPolicies(this)
+            Toast.makeText(
+                this,
+                if (next) "已开启写作业模式：除「学习」外全部锁定" else "已关闭写作业模式",
+                Toast.LENGTH_SHORT
+            ).show()
+            renderCurrentSection()
+        }
+        addCardActionRow(
+            quickCard,
             title = if (singleFocus.active) "单应用专注锁定中：${singleFocus.appLabel}" else "开启单应用专注锁定",
             subtitle = "只允许使用指定的 1 个网课或学习软件，其它应用全部暂停",
             trailingText = if (singleFocus.active) "进行中" else "未开启",
