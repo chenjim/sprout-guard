@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
+import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.policy.PolicyStore
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -150,6 +152,9 @@ class SilentApkUpdater(private val ctx: Context) {
             }
 
             onStatus("正在静默安装更新（无需手动确认）...")
+            if (PolicyStore.get(ctx).isKioskLockedMode) {
+                KioskController.syncEnforcementPolicies(ctx)
+            }
             commitPackageInstallerSession(apkFile)
             Result.success(Unit)
         } catch (e: Exception) {
