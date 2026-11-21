@@ -196,7 +196,6 @@ class BlockOverlayActivity : AppCompatActivity() {
             .setTitle("微信向家长申请「$targetLabel」加时")
             .setItems(options) { _, which ->
                 val minutes = minutesList[which]
-                val store = PolicyStore.get(this)
                 val todayUsedSec = AuditLogStore.get(this)
                     .getDailyReport(LocalDate.now().toString())
                     .apps[targetPkg]?.totalSec ?: 0

@@ -39,10 +39,12 @@ object WxPusherClient {
     private const val READ_TIMEOUT_MS = 12_000
     private const val MAX_URL_LENGTH = 380
 
-    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "SproutGuard-WxPusher").apply { isDaemon = true }
+    private val ioExecutor by lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "SproutGuard-WxPusher").apply { isDaemon = true }
+        }
     }
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     val bonusRequestThrottle = PushThrottle(cooldownMs = 60_000L)
     val securityAlertThrottle = PushThrottle(cooldownMs = 300_000L)

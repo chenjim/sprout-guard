@@ -466,7 +466,7 @@ object WxPusherUiHelper {
             text = "请保持本窗口打开，扫码关注后约 3~10 秒自动完成绑定"
             textSize = 12f
             gravity = Gravity.CENTER
-            setTextColor(ContextCompat.getColor(activity, R.color.ink_tertiary))
+            setTextColor(ContextCompat.getColor(activity, R.color.ink_muted))
         }
         root.addView(tvGuide)
         root.addView(progress)
@@ -737,7 +737,7 @@ object WxPusherUiHelper {
             text = url
             textSize = 12f
             gravity = Gravity.CENTER
-            setTextColor(ContextCompat.getColor(activity, R.color.ink_tertiary))
+            setTextColor(ContextCompat.getColor(activity, R.color.ink_muted))
         })
 
         AlertDialog.Builder(activity)
