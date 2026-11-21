@@ -46,8 +46,10 @@ branch-verify:
       set -euo pipefail
       T_START=$(date +%s)
       $GRADLE --no-daemon --build-cache testDebugUnitTest compileDebugKotlin
+      python3 scripts/build_pages.py --out /tmp/sprout-pages-verify
+      rm -rf /tmp/sprout-pages-verify
       T_END=$(date +%s)
-      echo "⏱️ 分支快速校验 (Kotlin 编译 + 单元测试) 耗时: $((T_END - T_START))s"
+      echo "⏱️ 分支快速校验 (Kotlin 编译 + 单元测试 + 文档站构建) 耗时: $((T_END - T_START))s"
   artifacts:
     when: always
     reports:
@@ -355,8 +357,8 @@ test-build-publish:
     name: ota
     url: https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json
 
-# GitLab Pages 固定在线远程控制台（https://altjz.gitlab.io/sprout-guard/）
-# 仅发布静态前端页面与 version.json，不含任何密钥或密码；所有配对参数仅存于家长浏览器本地
+# GitLab Pages 统一站点：官网首页 + 文档中心 + /remote/ 在线远程控制台 + /agent-setup-prompt.md
+# 网址：https://altjz.gitlab.io/sprout-guard/
 pages:
   tags: [home]
   stage: build
@@ -366,13 +368,8 @@ pages:
   script:
     - |
       set -euo pipefail
-      rm -rf public
-      mkdir -p public
-      cp -r web/remote/* public/
-      VER_NAME="$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -1)"
-      VER_CODE="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)"
-      printf '{"versionName":"%s","versionCode":%s,"commit":"%s"}\n' "${VER_NAME:-3.19.0}" "${VER_CODE:-235}" "${CI_COMMIT_SHORT_SHA:-local}" > public/version.json
-      echo "✅ GitLab Pages 在线远程控制台已准备就绪 (v${VER_NAME:-unknown})"
+      python3 scripts/build_pages.py --out public
+      ls -la public/ public/remote/
   artifacts:
     paths:
       - public
