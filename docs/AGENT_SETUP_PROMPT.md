@@ -1,6 +1,6 @@
 # AI Agent 一键安装与授权指南（适用于 WorkBuddy / Cursor / Claude Code / Antigravity）
 
-> 不会用命令行、电脑没装 ADB 也没关系！下载腾讯官方桌面 AI 助手 **[WorkBuddy（官网直达 ↗）](https://www.workbuddy.cn/)**（支持 Windows / Mac），用数据线连上 Android 手机或平板，把下方 **Prompt** 完整复制发给它，它会自动从官方 CDN 下载约 7MB 绿色版 ADB（即下即用、免配环境变量）、下载最新版青芽守护 APK、校验 SHA-256 并一步步带你完成 Device Owner 激活。
+> 不会用命令行、电脑没装 ADB 也没关系！下载腾讯官方桌面 AI 助手 **[WorkBuddy（邀请链接直达 ↗）](https://www.workbuddy.cn/events/invite?inviteCode=zk9gtlqezctw5d6z)**（支持 Windows / Mac；青芽守护完全免费开源无广告，通过此邀请链接下载注册可顺手帮作者增加积分，感谢支持！），用数据线连上 Android 手机或平板，把下方 **Prompt** 完整复制发给它，它会自动从官方 CDN 下载约 7MB 绿色版 ADB（即下即用、免配环境变量）、下载最新版青芽守护 APK、校验 SHA-256 并一步步带你完成 Device Owner 激活。
 >
 > **在线门户一键复制（已自动注入最新版直链）**：<https://altjz.gitlab.io/apk-dist/#install>  
 > **纯文本 Prompt 公开直链**：<https://altjz.gitlab.io/apk-dist/agent-setup-prompt.md>
