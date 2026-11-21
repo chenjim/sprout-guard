@@ -564,10 +564,13 @@ class UsageMonitorService : Service() {
         }
 
         val mqttCfg = store.getMqttRemoteConfig()
-        if (mqttCfg.enabled && mqttCfg.host.isNotBlank()) {
+        if (mqttCfg.enabled && mqttCfg.host.isBlank().not()) {
+            val desiredSig = "${mqttCfg.host}:${mqttCfg.tcpPort}:${mqttCfg.cmdTopic()}:${mqttCfg.e2eeKeyHex}"
             val client = mqttRemoteClient ?: MqttRemoteClient(applicationContext).also { mqttRemoteClient = it }
             if (!client.isRunning()) {
                 client.start()
+            } else if (client.activeConfigSignature.isNotBlank() && client.activeConfigSignature != desiredSig) {
+                client.restart()
             }
         } else {
             mqttRemoteClient?.stop()

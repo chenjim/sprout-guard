@@ -52,9 +52,13 @@ object QuickPolicyDialogs {
     /**
      * 统一守护模式切换弹窗（图标式九宫格卡片）：
      * 将「日常自动 / 写作业 / 单应用专注 / 整机停用 / 特殊情景」收口到同一个清爽图标网格，
-     * 正常短标题 + 灰色小字说明，告别冗长文字列表。
+     * 正常短标题 + 灰色小字说明；支持传入 requireAuth 实现「先选目标模式、再验证家长身份」。
      */
-    fun showUnifiedGuardModeDialog(activity: Activity, onUpdated: () -> Unit) {
+    fun showUnifiedGuardModeDialog(
+        activity: Activity,
+        requireAuth: ((purpose: String, onVerified: () -> Unit) -> Unit)? = null,
+        onUpdated: () -> Unit
+    ) {
         val store = PolicyStore.get(activity)
         val today = LocalDate.now()
         val nowEpoch = System.currentTimeMillis() / 1000L
@@ -148,8 +152,7 @@ object QuickPolicyDialogs {
 
         var dialogRef: AlertDialog? = null
 
-        fun handleTileClick(chosen: ModeTile) {
-            dialogRef?.dismiss()
+        fun executeTileSwitch(chosen: ModeTile) {
             when {
                 chosen.id == "AUTO" -> {
                     store.deviceFrozenEnabled = false
@@ -249,6 +252,20 @@ object QuickPolicyDialogs {
             }
         }
 
+        fun handleTileClick(chosen: ModeTile) {
+            dialogRef?.dismiss()
+            if (chosen.active && chosen.id != "FREEZE" && chosen.id != "SINGLE_FOCUS") {
+                Toast.makeText(activity, "当前已是「${chosen.title}」模式", Toast.LENGTH_SHORT).show()
+                return
+            }
+            if (requireAuth != null) {
+                val actionLabel = if (chosen.id == "FREEZE" && isFrozen) "解除整机停用" else "切换为：${chosen.title}"
+                requireAuth(actionLabel) { executeTileSwitch(chosen) }
+            } else {
+                executeTileSwitch(chosen)
+            }
+        }
+
         val rows = tiles.chunked(cols)
         rows.forEachIndexed { rIdx, rowTiles ->
             val rowView = LinearLayout(activity).apply {
@@ -335,8 +352,12 @@ object QuickPolicyDialogs {
             .show()
     }
 
-    fun showSwitchScenarioDialog(activity: Activity, onUpdated: () -> Unit) {
-        showUnifiedGuardModeDialog(activity, onUpdated)
+    fun showSwitchScenarioDialog(
+        activity: Activity,
+        requireAuth: ((purpose: String, onVerified: () -> Unit) -> Unit)? = null,
+        onUpdated: () -> Unit
+    ) {
+        showUnifiedGuardModeDialog(activity, requireAuth = requireAuth, onUpdated = onUpdated)
     }
 
     fun showQuickCategoryRulesEntry(

@@ -266,11 +266,12 @@ class KidsLauncherActivity : AppCompatActivity() {
             showCategoryDropdownMenu()
         }
         llScenarioQuickPill.setOnClickListener {
-            verifyPinThen("切换情景") {
-                QuickPolicyDialogs.showSwitchScenarioDialog(this) {
-                    rebuildCategoryFilterBar()
-                    refreshCards()
-                }
+            QuickPolicyDialogs.showSwitchScenarioDialog(
+                activity = this,
+                requireAuth = { purpose, onVerified -> verifyPinThen(purpose, onVerified) }
+            ) {
+                rebuildCategoryFilterBar()
+                refreshCards()
             }
         }
         llNowPlayingBar = findViewById(R.id.llNowPlayingBar)
@@ -994,11 +995,12 @@ class KidsLauncherActivity : AppCompatActivity() {
                 valueText = unifiedModeDesc,
                 valueColorRes = R.color.brand_primary
             ) {
-                verifyPinThen("切换守护模式") {
-                    QuickPolicyDialogs.showUnifiedGuardModeDialog(this) {
-                        rebuildCategoryFilterBar()
-                        refreshCards()
-                    }
+                QuickPolicyDialogs.showUnifiedGuardModeDialog(
+                    activity = this,
+                    requireAuth = { purpose, onVerified -> verifyPinThen(purpose, onVerified) }
+                ) {
+                    rebuildCategoryFilterBar()
+                    refreshCards()
                 }
             },
             if (store.isPermanentUnlocked) {

@@ -30,11 +30,19 @@ class MqttRemoteClient(private val appContext: Context) {
     @Volatile
     var lastStatusText: String = "未连接"
         private set
+    @Volatile
+    var activeConfigSignature: String = ""
+        private set
 
     private var lastProcessedTsMs: Long = 0L
     private val bruteForceGuard = MqttBruteForceGuard()
 
     fun isRunning(): Boolean = running.get()
+
+    fun restart() {
+        stop()
+        start()
+    }
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -64,9 +72,11 @@ class MqttRemoteClient(private val appContext: Context) {
             val cfg = store.getMqttRemoteConfig()
             if (!cfg.enabled || cfg.host.isBlank()) {
                 isConnected = false
+                activeConfigSignature = ""
                 lastStatusText = "未启用"
                 break
             }
+            activeConfigSignature = "${cfg.host}:${cfg.tcpPort}:${cfg.cmdTopic()}:${cfg.e2eeKeyHex}"
             val nowMs = System.currentTimeMillis()
             if (bruteForceGuard.isLockedOut(nowMs)) {
                 isConnected = false
@@ -162,8 +172,9 @@ class MqttRemoteClient(private val appContext: Context) {
         val nowMs = System.currentTimeMillis()
         if (bruteForceGuard.isLockedOut(nowMs)) return true
 
-        if (!cfg.hasHardenedPassphrase()) return false
-        val e2eeKey: ByteArray = LanRemoteCrypto.hexToBytes(cfg.e2eeKeyHex) ?: return false
+        val latestCfg = PolicyStore.get(appContext).getMqttRemoteConfig()
+        if (!latestCfg.hasHardenedPassphrase()) return false
+        val e2eeKey: ByteArray = LanRemoteCrypto.hexToBytes(latestCfg.e2eeKeyHex) ?: return false
 
         val reqObj = runCatching { JSONObject(rawPayload) }.getOrNull() ?: return false
         val reqId = reqObj.optString("reqId", "")
@@ -173,8 +184,8 @@ class MqttRemoteClient(private val appContext: Context) {
             ctHex = reqObj.optString("ct", ""),
             macHex = reqObj.optString("mac", "")
         )
-        // 严格防重放：要求 seq（毫秒时间戳）严格递增且在当前时间 ±60 秒内
-        if (env.seq <= lastProcessedTsMs || kotlin.math.abs(nowMs - env.seq) > 60_000L) {
+        // 严格防重放：要求 seq（毫秒时间戳）严格递增且在当前时间 ±180 秒内（容忍电脑与平板轻微时钟偏差）
+        if (env.seq <= lastProcessedTsMs || kotlin.math.abs(nowMs - env.seq) > 180_000L) {
             return false
         }
         val plaintext = LanRemoteCrypto.decrypt(e2eeKey, env)
@@ -203,7 +214,7 @@ class MqttRemoteClient(private val appContext: Context) {
             put("mac", respEnv.macHex)
         }.toString()
         runCatching {
-            writeSync(out, MqttPacketCodec.encodePublish(cfg.respTopic(), wrapper))
+            writeSync(out, MqttPacketCodec.encodePublish(latestCfg.respTopic(), wrapper))
         }
         return false
     }
