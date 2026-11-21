@@ -1,88 +1,143 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/llUsageReportRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg_canvas"
     android:orientation="vertical">
 
-    <!-- 手机竖屏版 (< sw600dp)：紧凑顶栏 + 日期切换条 + 上下白卡 -->
+    <!-- 手机竖屏 iPhone 风格 (< sw600dp)：顶栏 + 日期胶囊 + 分段控制器单屏滚动 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="10dp"
-        android:paddingTop="12dp"
-        android:paddingEnd="14dp"
+        android:paddingStart="6dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="10dp"
         android:paddingBottom="4dp">
 
         <Button
             android:id="@+id/btnReportBack"
             style="@style/Widget.MaterialComponents.Button.TextButton"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="38dp"
+            android:minWidth="0dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:text="‹ 返回"
-            android:textSize="14sp" />
+            android:textSize="15sp" />
 
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:gravity="center"
             android:text="使用报告"
             android:textColor="@color/ink_primary"
-            android:textSize="18sp"
+            android:textSize="17sp"
             android:textStyle="bold" />
 
         <Button
             android:id="@+id/btnExportReport"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
             android:layout_width="wrap_content"
-            android:layout_height="34dp"
+            android:layout_height="38dp"
+            android:minWidth="0dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:text="导出"
-            android:textSize="12.5sp" />
+            android:textSize="14.5sp" />
     </LinearLayout>
 
+    <!-- 紧凑日期切换胶囊 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="8dp">
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="10dp">
 
         <Button
             android:id="@+id/btnPrevDate"
             style="@style/Widget.MaterialComponents.Button.TextButton"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
+            android:minWidth="0dp"
             android:text="‹ 前一天"
-            android:textSize="12.5sp" />
+            android:textSize="13sp" />
 
         <Button
             android:id="@+id/btnPickDate"
             style="@style/Widget.MaterialComponents.Button.OutlinedButton"
             android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:text="2026-11-20"
-            android:textSize="12.5sp" />
+            android:layout_height="36dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:text="2026-11-21"
+            android:textSize="13sp" />
 
         <Button
             android:id="@+id/btnNextDate"
             style="@style/Widget.MaterialComponents.Button.TextButton"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
+            android:minWidth="0dp"
             android:text="后一天 ›"
-            android:textSize="12.5sp" />
+            android:textSize="13sp" />
     </LinearLayout>
 
+    <!-- iOS 分段控制器（使用统计 | 安全日志） -->
+    <LinearLayout
+        android:id="@+id/llReportSegmentBar"
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="12dp"
+        android:background="@drawable/bg_segment_track"
+        android:orientation="horizontal"
+        android:padding="3dp">
+
+        <TextView
+            android:id="@+id/tvSegStats"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="使用统计"
+            android:textColor="@color/ink_primary"
+            android:textSize="13.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvSegLogs"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="安全审计日志"
+            android:textColor="@color/ink_secondary"
+            android:textSize="13.5sp" />
+    </LinearLayout>
+
+    <!-- 分段 1：使用统计整屏滚动 -->
     <ScrollView
+        android:id="@+id/svReportStatsPane"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginStart="14dp"
-        android:layout_marginEnd="14dp"
-        android:layout_marginBottom="10dp"
-        android:layout_weight="46"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="14dp"
+        android:layout_weight="1"
         android:background="@drawable/bg_surface_card"
+        android:clipToPadding="false"
         android:padding="16dp">
 
         <LinearLayout
@@ -95,7 +150,7 @@
                 android:layout_height="wrap_content"
                 android:text="当日总览"
                 android:textColor="@color/ink_primary"
-                android:textSize="15.5sp"
+                android:textSize="16sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -112,10 +167,10 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="16dp"
                 android:text="分类时长分布"
                 android:textColor="@color/ink_primary"
-                android:textSize="15sp"
+                android:textSize="15.5sp"
                 android:textStyle="bold" />
 
             <LinearLayout
@@ -128,10 +183,10 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="16dp"
                 android:text="应用使用排行"
                 android:textColor="@color/ink_primary"
-                android:textSize="15sp"
+                android:textSize="15.5sp"
                 android:textStyle="bold" />
 
             <LinearLayout
@@ -144,10 +199,10 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="16dp"
                 android:text="使用时段轨迹"
                 android:textColor="@color/ink_primary"
-                android:textSize="15sp"
+                android:textSize="15.5sp"
                 android:textStyle="bold" />
 
             <LinearLayout
@@ -159,16 +214,19 @@
         </LinearLayout>
     </ScrollView>
 
+    <!-- 分段 2：安全审计日志整屏列表 -->
     <LinearLayout
+        android:id="@+id/llReportLogsPane"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginStart="14dp"
-        android:layout_marginEnd="14dp"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
         android:layout_marginBottom="14dp"
-        android:layout_weight="54"
+        android:layout_weight="1"
         android:background="@drawable/bg_surface_card"
         android:orientation="vertical"
-        android:padding="16dp">
+        android:padding="16dp"
+        android:visibility="gone">
 
         <TextView
             android:id="@+id/tvLogSectionTitle"
@@ -176,7 +234,7 @@
             android:layout_height="wrap_content"
             android:text="安全审计日志"
             android:textColor="@color/ink_primary"
-            android:textSize="15.5sp"
+            android:textSize="16sp"
             android:textStyle="bold" />
 
         <HorizontalScrollView

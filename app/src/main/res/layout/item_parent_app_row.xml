@@ -28,19 +28,23 @@
 
         <TextView
             android:id="@+id/tvRowAppName"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
             android:textColor="@color/ink_primary"
             android:textSize="15.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvRowRuleDesc"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="2"
             android:textColor="@color/ink_secondary"
-            android:textSize="13sp" />
+            android:textSize="12.5sp" />
     </LinearLayout>
 
     <TextView

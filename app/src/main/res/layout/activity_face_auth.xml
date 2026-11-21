@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/llFaceAuthRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg_canvas"
@@ -7,6 +8,7 @@
     android:orientation="vertical"
     android:padding="20dp">
 
+    <!-- 手机端 iPhone Face ID 风格验证页 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -14,7 +16,7 @@
         android:gravity="center_horizontal"
         android:orientation="vertical"
         android:paddingStart="22dp"
-        android:paddingTop="26dp"
+        android:paddingTop="28dp"
         android:paddingEnd="22dp"
         android:paddingBottom="22dp">
 
@@ -37,12 +39,11 @@
             android:textColor="@color/ink_secondary"
             android:textSize="14sp" />
 
-        <!-- 带动态状态环的前置镜头预览框 -->
         <FrameLayout
             android:id="@+id/flCameraRing"
-            android:layout_width="228dp"
-            android:layout_height="228dp"
-            android:layout_marginTop="22dp"
+            android:layout_width="220dp"
+            android:layout_height="220dp"
+            android:layout_marginTop="24dp"
             android:padding="6dp">
 
             <androidx.camera.view.PreviewView
@@ -59,30 +60,30 @@
             android:gravity="center"
             android:text="正在启动前置摄像头..."
             android:textColor="@color/brand_primary"
-            android:textSize="14sp"
+            android:textSize="14.5sp"
             android:textStyle="bold" />
 
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnFaceCancel"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="44dp"
-                android:text="取消"
-                android:textSize="14.5sp" />
+            android:orientation="vertical">
 
             <Button
                 android:id="@+id/btnFallbackPin"
                 style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="44dp"
-                android:layout_marginStart="14dp"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
                 android:text="改用密码验证"
+                android:textSize="15sp" />
+
+            <Button
+                android:id="@+id/btnFaceCancel"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="6dp"
+                android:text="取消"
                 android:textSize="14.5sp" />
         </LinearLayout>
 

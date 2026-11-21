@@ -183,6 +183,10 @@ class ParentDashboardActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_parent_dashboard)
 
+        findViewById<View?>(R.id.llDashboardRoot)?.let { root ->
+            OemCompatibility.applyPageWindowPolicy(this, root, applyBottomInset = true)
+        }
+
         store = PolicyStore.get(this)
 
         llSidebarNav = findViewById(R.id.llSidebarNav)
@@ -199,10 +203,14 @@ class ParentDashboardActivity : AppCompatActivity() {
         rvAllInstalledApps = findViewById(R.id.rvAllInstalledApps)
 
         val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
-        tvSidebarVersion.text = "v$verName ($verCode)"
+        tvSidebarVersion.text = if (OemCompatibility.isPhone(this)) {
+            "青芽 · v$verName"
+        } else {
+            "v$verName ($verCode)"
+        }
 
         btnBackToKidsHome.background = GradientDrawable().apply {
-            cornerRadius = dp(12).toFloat()
+            cornerRadius = if (OemCompatibility.isPhone(this@ParentDashboardActivity)) 999f else dp(12).toFloat()
             setColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary))
         }
         btnBackToKidsHome.setOnClickListener {
@@ -282,35 +290,68 @@ class ParentDashboardActivity : AppCompatActivity() {
         val activeBg = ContextCompat.getColor(this, R.color.brand_primary_soft)
         val activeText = ContextCompat.getColor(this, R.color.brand_primary)
         val normalText = ContextCompat.getColor(this, R.color.ink_primary)
+        val mutedText = ContextCompat.getColor(this, R.color.ink_muted)
         val isTablet = OemCompatibility.isTablet(this)
+
+        if (!isTablet) {
+            // 手机端 iPhone 风格底部 5 Tab Bar
+            NavSection.entries.forEach { section ->
+                val selected = section == currentSection
+                val (shortLabel, iconRes) = when (section) {
+                    NavSection.OVERVIEW -> "概览" to R.drawable.ic_tab_overview
+                    NavSection.APPS -> "应用" to R.drawable.ic_tab_apps
+                    NavSection.TIME_RULES -> "时间" to R.drawable.ic_tab_time
+                    NavSection.SECURITY -> "安全" to R.drawable.ic_tab_security
+                    NavSection.MAINTENANCE -> "通用" to R.drawable.ic_tab_general
+                }
+                val tintColor = if (selected) activeText else mutedText
+                val tab = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(2), dp(4), dp(2), dp(2))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        if (currentSection != section) {
+                            currentSection = section
+                            renderCurrentSection()
+                        }
+                    }
+                }
+                tab.addView(ImageView(this).apply {
+                    setImageResource(iconRes)
+                    setColorFilter(tintColor)
+                    layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+                })
+                tab.addView(TextView(this).apply {
+                    text = shortLabel
+                    textSize = 10.5f
+                    typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(tintColor)
+                    setPadding(0, dp(2), 0, 0)
+                })
+                llSidebarNav.addView(tab)
+            }
+            return
+        }
 
         NavSection.entries.forEach { section ->
             val selected = section == currentSection
             val item = TextView(this).apply {
                 text = section.title
-                textSize = if (isTablet) 15f else 13.5f
+                textSize = 15f
                 typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setTextColor(if (selected) activeText else normalText)
-                if (isTablet) {
-                    setPadding(dp(14), dp(12), dp(14), dp(12))
-                } else {
-                    setPadding(dp(14), dp(8), dp(14), dp(8))
-                }
+                setPadding(dp(14), dp(12), dp(14), dp(12))
                 background = GradientDrawable().apply {
-                    cornerRadius = if (isTablet) dp(12).toFloat() else 999f
+                    cornerRadius = dp(12).toFloat()
                     setColor(if (selected) activeBg else Color.TRANSPARENT)
                 }
-                layoutParams = if (isTablet) {
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(4) }
-                } else {
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = dp(6) }
-                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(4) }
                 setOnClickListener {
                     if (currentSection != section) {
                         currentSection = section
@@ -1229,6 +1270,25 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         addSectionHeader("桌面交互与内置边缘手势")
         val gestureCard = createGroupedCard()
+        if (OemCompatibility.isPhone(this)) {
+            val cols = store.phoneGridColumns
+            addCardActionRow(
+                gestureCard,
+                title = "手机桌面每行应用列数",
+                subtitle = "3 列接近 iPhone 紧凑图标网格，2 列为大号信息卡片（不影响平板端）",
+                trailingText = if (cols == 3) "3 列紧凑" else "2 列大卡"
+            ) {
+                val nextCols = if (store.phoneGridColumns == 3) 2 else 3
+                store.phoneGridColumns = nextCols
+                Toast.makeText(
+                    this,
+                    if (nextCols == 3) "已切换为 3 列紧凑图标排版" else "已切换为 2 列大卡片排版",
+                    Toast.LENGTH_SHORT
+                ).show()
+                renderCurrentSection()
+            }
+            addCardDivider(gestureCard)
+        }
         addCardSwitchRow(
             gestureCard,
             title = "受控桌面启用内置边缘手势",

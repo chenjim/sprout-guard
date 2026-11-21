@@ -37,6 +37,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import com.tjz.padguard.R
 import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.kiosk.OemCompatibility
 
 /**
  * 独立于家长菜单之外的 Apple iPadOS 风格「设备控制中心」（孩子可免密码直接使用）：
@@ -58,13 +59,36 @@ object DeviceControlCenterDialog {
         var isScanning = false
         val discoveredDevices = linkedMapOf<String, BluetoothDevice>()
 
+        val isPhone = OemCompatibility.isPhone(activity)
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                cornerRadius = dp(22).toFloat()
+                if (isPhone) {
+                    val r = dp(26).toFloat()
+                    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                } else {
+                    cornerRadius = dp(22).toFloat()
+                }
                 setColor(Color.WHITE)
             }
-            setPadding(0, dp(16), 0, dp(14))
+            if (isPhone) {
+                setPadding(0, dp(10), 0, dp(24))
+            } else {
+                setPadding(0, dp(16), 0, dp(14))
+            }
+        }
+
+        if (isPhone) {
+            card.addView(View(activity).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(Color.parseColor("#D1D1D6"))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(10)
+                }
+            })
         }
 
         val dialog = AlertDialog.Builder(activity)
@@ -701,11 +725,16 @@ object DeviceControlCenterDialog {
 
         refreshBluetoothUi()
         dialog.show()
-        val maxMenuWidth = minOf(dp(400), (activity.resources.displayMetrics.widthPixels * 0.92f).toInt())
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setDimAmount(0.28f)
-            setLayout(maxMenuWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setDimAmount(0.32f)
+            if (isPhone) {
+                setGravity(Gravity.BOTTOM)
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            } else {
+                val maxMenuWidth = minOf(dp(400), (activity.resources.displayMetrics.widthPixels * 0.92f).toInt())
+                setLayout(maxMenuWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
         }
     }
 }

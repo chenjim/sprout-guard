@@ -29,6 +29,7 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.security.FaceDescriptorEngine
 import com.tjz.padguard.security.ParentFaceStore
 import java.util.concurrent.ExecutorService
@@ -88,6 +89,10 @@ class FaceAuthActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_face_auth)
+
+        findViewById<View?>(R.id.llFaceAuthRoot)?.let { root ->
+            OemCompatibility.applyPageWindowPolicy(this, root, applyBottomInset = true)
+        }
 
         faceStore = ParentFaceStore.get(this)
         mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_VERIFY
