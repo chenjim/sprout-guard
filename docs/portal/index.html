@@ -991,6 +991,7 @@
       </a>
       <nav class="nav-links">
         <a href="#install">AI Agent 装机</a>
+        <a href="#remote">远程控制台</a>
         <a href="#features">核心特性</a>
         <a href="#devices">设备兼容</a>
         <a href="#history">更新日志 &amp; 历史版本</a>
@@ -1045,6 +1046,10 @@
 
             <a href="#install" class="btn-secondary">
               🤖 WorkBuddy 一键装机
+            </a>
+
+            <a href="./remote/" class="btn-secondary">
+              📡 在线远程控制台
             </a>
           </div>
 
@@ -1149,6 +1154,59 @@
       </div>
     </section>
 
+    <!-- 双通道远程家长控制台 -->
+    <section class="section" id="remote">
+      <div class="section-header">
+        <h2>双通道 E2EE 远程家长控制台（免登录直达）</h2>
+        <p>无需自建业务服务器，家长用任意手机浏览器（含 iPhone Safari）即可远程加时、切换写作业模式或一键整机停用</p>
+      </div>
+
+      <div class="agent-hero-card" style="background:linear-gradient(145deg,#FFFFFF 0%,#F5F7FF 100%);border-color:rgba(88,86,214,0.20);">
+        <div class="agent-top-row">
+          <div class="agent-title-group">
+            <span class="guide-tag" style="background:rgba(88,86,214,0.12);color:#5856D6;">公开免登录 · 纯静态前端 · 端到端加密</span>
+            <h3>青芽守护 · 多设备在线远程控制台</h3>
+            <p>
+              网页本体<strong>零外部 CDN 依赖</strong>，所有配对参数（<code>#cfg=...</code>）与独立公网强口令仅保存在你自己的手机浏览器本地，绝不上传任何网页服务器；支持添加多台设备（平板 + 手机）一键互斥切换，防止用完平板偷换手机。
+            </p>
+          </div>
+        </div>
+        <div class="prompt-toolbar" style="margin-bottom:0;">
+          <a href="./remote/" class="btn-primary" style="background:#5856D6;box-shadow:0 8px 20px rgba(88,86,214,0.26);">
+            📡 打开免登录在线控制台 ↗
+          </a>
+          <button type="button" class="btn-secondary" id="btn-copy-remote-url">
+            复制控制台网址（填入 App 配置）
+          </button>
+          <a href="https://gitlab.com/altjz/sprout-guard/-/blob/main/docs/REMOTE_CONTROL.md" target="_blank" rel="noopener" class="btn-secondary">
+            阅读完整远程控制与安全文档 ↗
+          </a>
+        </div>
+      </div>
+
+      <div class="guide-grid">
+        <div class="guide-card">
+          <span class="guide-tag" style="background:rgba(0,122,255,0.12);color:#007AFF;">方式一 · 4G/5G 公网远程（出门在外）</span>
+          <h3>3 步完成配对（支持自选节点与离线页）</h3>
+          <ol>
+            <li>在平板/手机打开<strong>「家长设置 → 安全与家长 → 公网远程控制」</strong>，开启开关并设置 10 位以上独立公网强口令（支持一键生成）。</li>
+            <li>在「配置 MQTT 节点与在线控制台网址」中，将控制台网址填入 <span class="mono">https://altjz.gitlab.io/apk-dist/remote/</span>（公开免登录），或填入你自己托管的域名。</li>
+            <li>用家长手机扫描设备上的二维码（或复制链接粘贴进控制台），将网页<strong>「添加到主屏幕」</strong>即可像 App 一样长期使用；也可在 App 内<strong>「导出单文件离线 .html」</strong>存到手机本地，不依赖任何网页托管站点。</li>
+          </ol>
+        </div>
+
+        <div class="guide-card">
+          <span class="guide-tag" style="background:rgba(52,199,89,0.14);color:#1E8E3E;">方式二 · 家庭 Wi-Fi / Tailscale 直连</span>
+          <h3>零公网依赖、局域网秒开</h3>
+          <ul>
+            <li><strong>默认已开启</strong>：进入平板<strong>「家长设置 → 安全与家长 → 远程控制（局域网 / Tailscale）」</strong>（默认端口 <span class="mono">:8765</span>），点「局域网扫码直连」即可在同 Wi-Fi 下秒开控制页，完全不经过任何外网服务器。</li>
+            <li><strong>国内直连说明</strong>：公网模式默认内置 <strong>EMQX 公共节点（<span class="mono">broker.emqx.io</span>）</strong>，国内宽带与 4G/5G 通常可直接连通；若追求长期 100% 稳定，可在 App 中切换为个人 EMQX Cloud Serverless（免费额度）、国内云服务器自建 Mosquitto/EMQX，或配合 <strong>Tailscale</strong> 直连局域网端口。</li>
+            <li><strong>安全防穷举（v3.21.0+）</strong>：独立公网强口令 + PBKDF2 15 万轮拉伸 + 256-bit 通道密钥 + 5 次非法密文熔断 10 分钟，二维码本身不含口令。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
     <!-- 核心特性 Bento Grid -->
     <section class="section" id="features">
       <div class="section-header">
@@ -1168,8 +1226,8 @@
         </div>
         <div class="bento-card">
           <div class="bento-icon" style="background:rgba(88,86,214,0.12);color:#5856D6;">📡</div>
-          <h3>局域网 / Tailscale E2EE 遥控</h3>
-          <p>v3.15.0 新增端到端加密远程控制台，家长无需拿回设备即可远程加时、切换学习/娱乐情景、查看使用统计或当面刷脸临时解锁。</p>
+          <h3>双通道 E2EE 远程家长控制台</h3>
+          <p>支持 4G/5G 公网 MQTT（独立强口令 5 层防穷举）与局域网/Tailscale 直连；手机浏览器即可远程加时、一键写作业、整机停用锁与多设备互斥防串机。</p>
         </div>
         <div class="bento-card">
           <div class="bento-icon" style="background:rgba(255,149,0,0.12);color:#FF9500;">🎵</div>
@@ -1270,6 +1328,8 @@
     <p>
       青芽守护 (SproutGuard) · 开源 Android 专注成长桌面 &nbsp;|&nbsp;
       <a href="https://gitlab.com/altjz/sprout-guard" target="_blank" rel="noopener">GitLab 源码</a> &nbsp;·&nbsp;
+      <a href="./remote/">在线远程控制台</a> &nbsp;·&nbsp;
+      <a href="https://gitlab.com/altjz/sprout-guard/-/blob/main/docs/REMOTE_CONTROL.md" target="_blank" rel="noopener">远程控制文档</a> &nbsp;·&nbsp;
       <a href="https://www.workbuddy.cn/events/invite?inviteCode=zk9gtlqezctw5d6z" target="_blank" rel="noopener" class="js-workbuddy-link">下载 WorkBuddy</a> &nbsp;·&nbsp;
       <a href="./agent-setup-prompt.md" target="_blank" rel="noopener">Agent Prompt</a> &nbsp;·&nbsp;
       <a href="https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json" target="_blank" rel="noopener">version.json</a> &nbsp;·&nbsp;
@@ -1667,6 +1727,13 @@ ${downloadStep}
     document.getElementById('btn-copy-manifest').addEventListener('click', () => {
       copyText(MANIFEST_URL, '已复制 OTA version.json 地址');
     });
+
+    const btnCopyRemoteUrl = document.getElementById('btn-copy-remote-url');
+    if (btnCopyRemoteUrl) {
+      btnCopyRemoteUrl.addEventListener('click', () => {
+        copyText('https://altjz.gitlab.io/apk-dist/remote/', '已复制免登录远程控制台网址，可直接粘贴到 App 远程控制设置中');
+      });
+    }
 
     document.getElementById('btn-copy-agent-prompt').addEventListener('click', () => {
       copyText(currentPromptText, '已复制完整 AI Agent Prompt，直接粘贴给 WorkBuddy 即可');

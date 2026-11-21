@@ -3,17 +3,19 @@
 > **免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 小米真机实测验证**
 >
 > **官方下载门户（自动同步最新构建 + 扫码安装）**：[https://altjz.gitlab.io/apk-dist/](https://altjz.gitlab.io/apk-dist/)（本地备份源码见 [`docs/portal/index.html`](docs/portal/index.html)）  
-> **固定在线远程控制台（GitLab Pages · 扫码多设备 E2EE 远程控制）**：[https://altjz.gitlab.io/sprout-guard/](https://altjz.gitlab.io/sprout-guard/)（详细说明见 [`docs/REMOTE_CONTROL.md`](docs/REMOTE_CONTROL.md)）  
+> **在线远程家长控制台（公开免登录 · 扫码多设备 E2EE 远程控制）**：[https://altjz.gitlab.io/apk-dist/remote/](https://altjz.gitlab.io/apk-dist/remote/)（详细配置与国内直连方案见 [`docs/REMOTE_CONTROL.md`](docs/REMOTE_CONTROL.md)）  
 > **固定 OTA 更新清单 (`version.json`)**：`https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json`  
 > **历史版本 Package Registry**：[查看所有构建包](https://gitlab.com/altjz/apk-dist/-/packages)
 
 [![Android](https://img.shields.io/badge/Android-9%20~%2016-34C759)](#设备兼容性与实测状态)
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9.24-007AFF)](#本地构建)
 
-## 快速下载（官方下载门户）
+## 快速下载与远程入口
 
 * **在线下载门户（推荐，自动同步最新 CI 产物 + 扫码直装 + 历史版本）**：
   👉 **<https://altjz.gitlab.io/apk-dist/>**
+* **在线远程家长控制台（公开免登录，支持多设备扫码控制）**：
+  👉 **<https://altjz.gitlab.io/apk-dist/remote/>**（详细使用与自托管/国内直连说明见 [`docs/REMOTE_CONTROL.md`](docs/REMOTE_CONTROL.md)）
 * **OTA 自动更新清单（固定地址，永远指向最新一版）**：
   `https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json`
 * **GitLab 包仓库直达**：
@@ -47,7 +49,7 @@
      - **物理逃生口**：任意界面**同时长按「音量上 + 音量下」5 秒**，直接呼出零依赖独立急救页，输入家长密码即可紧急恢复系统桌面并临时开放 ADB；
      - **崩溃自动熔断与日志收集**：30 秒内连续致命崩溃 3 次自动熔断切入独立急救页（绝不死循环变砖），并持久化记录最近 30 条崩溃堆栈供家长一键复制排查。
    - **双通道端到端加密远程控制 + 扫码多设备防串机**（详见 [`docs/REMOTE_CONTROL.md`](docs/REMOTE_CONTROL.md)）：
-     - **公网固定在线控制台**：[https://altjz.gitlab.io/sprout-guard/](https://altjz.gitlab.io/sprout-guard/)，支持手机相机扫二维码添加多台设备（平板 + 手机），零导出、自动识别平板版本号，支持 **「一键写作业模式（仅留学习）」**、**「一键整机停用锁（含学习全锁 · 仅留家长亲情号与 SOS）」** 及 **「仅启用当前设备（其余设备一键整机停用）」**。
+     - **公网公开在线控制台**：[https://altjz.gitlab.io/apk-dist/remote/](https://altjz.gitlab.io/apk-dist/remote/)（免登录直达；主仓库 Pages `https://altjz.gitlab.io/sprout-guard/` 将 Pages 权限改为 Everyone 后同样免登录），支持手机相机扫二维码添加多台设备（平板 + 手机），自动识别平板版本号，支持 **「一键写作业模式（仅留学习）」**、**「一键整机停用锁（含学习全锁 · 仅留家长亲情号与 SOS）」** 及 **「仅启用当前设备（其余设备一键整机停用）」**。
      - **局域网 / Tailscale 直连 + mDNS 自动发现**：内置 `:8765` E2EE HTTP 控制台，支持扫码直连及 `_sproutguard._tcp.` 同 Wi-Fi 自动发现附近其他青芽设备。
    - **6 位 PIN 自动解锁 + 自定义字符密码 + 安全问题找回**：支持 6 位纯数字 PIN（输满自动解锁）或自定义字符密码，首次/修改强制二次确认；内置 6 道成人私密安全问题用于忘记密码找回，开启「极致防破解（无后门模式）」前强制要求先设安全问题。
    - **一键静默 OTA 升级（带实时下载进度条、升级前自动备份配置到下载目录）** & **随时一键解除管控允许卸载**。
