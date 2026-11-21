@@ -15,12 +15,12 @@
             android:layout_height="wrap_content"
             android:gravity="top"
             android:orientation="horizontal"
-            android:paddingStart="16dp"
+            android:paddingStart="12dp"
             android:paddingTop="8dp"
-            android:paddingEnd="16dp"
+            android:paddingEnd="12dp"
             android:paddingBottom="6dp">
 
-            <!-- 左侧：上方时钟日期（可点击打开时钟），下方控制中心胶囊 + Wi-Fi + 电量 -->
+            <!-- 左侧：上方时钟日期（可点击打开时钟），下方中性灰控制中心胶囊 + Wi-Fi + 电量 -->
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
@@ -61,7 +61,7 @@
                 <LinearLayout
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="5dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
@@ -69,7 +69,7 @@
                         android:id="@+id/btnDeviceControls"
                         android:layout_width="wrap_content"
                         android:layout_height="26dp"
-                        android:background="@drawable/bg_surface_card"
+                        android:background="@drawable/bg_segment_track"
                         android:clickable="true"
                         android:contentDescription="设备控制中心"
                         android:focusable="true"
@@ -146,66 +146,33 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- 右侧：顶部版本号 + 家长菜单图标，下方显示当前情景（如 日常自动） -->
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:gravity="end"
-                android:orientation="vertical">
+            <!-- 右侧纯净家长菜单图标 -->
+            <FrameLayout
+                android:id="@+id/btnQuickHub"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_surface_card"
+                android:clickable="true"
+                android:contentDescription="家长菜单"
+                android:focusable="true">
 
-                <LinearLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/tvHeaderVersion"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="7dp"
-                        android:text="v3.6.0"
-                        android:textColor="@color/ink_muted"
-                        android:textSize="10.5sp" />
-
-                    <FrameLayout
-                        android:id="@+id/btnQuickHub"
-                        android:layout_width="34dp"
-                        android:layout_height="34dp"
-                        android:background="@drawable/bg_surface_card"
-                        android:clickable="true"
-                        android:contentDescription="家长菜单"
-                        android:focusable="true">
-
-                        <ImageView
-                            android:layout_width="16dp"
-                            android:layout_height="16dp"
-                            android:layout_gravity="center"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_quick_sliders" />
-                    </FrameLayout>
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvHeaderSubtitle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="日常自动"
-                    android:textColor="@color/ink_secondary"
-                    android:textSize="11.5sp" />
-            </LinearLayout>
+                <ImageView
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_quick_sliders" />
+            </FrameLayout>
         </LinearLayout>
 
-        <!-- 左对齐 Apple 风格下拉分类选择器 -->
+        <!-- 筛选与情景快捷栏（与上方控制中心拉开舒适间距，彩色胶囊视觉区分） -->
         <LinearLayout
-            android:id="@+id/flCategoryBarWrapper"
+            android:id="@+id/llFilterToolbar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="16dp"
-            android:layout_marginEnd="16dp"
+            android:layout_marginStart="12dp"
+            android:layout_marginTop="6dp"
+            android:layout_marginEnd="12dp"
             android:layout_marginBottom="6dp"
             android:gravity="start|center_vertical"
             android:orientation="horizontal">
@@ -214,7 +181,7 @@
                 android:id="@+id/llCategoryDropdownTrigger"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
-                android:background="@drawable/bg_surface_card"
+                android:layout_marginEnd="8dp"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center_vertical"
@@ -234,14 +201,47 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="全部分类"
-                    android:textColor="@color/ink_primary"
+                    android:textColor="@color/brand_primary"
                     android:textSize="13sp"
                     android:textStyle="bold" />
 
                 <ImageView
-                    android:layout_width="16dp"
-                    android:layout_height="16dp"
+                    android:id="@+id/ivSelectedCatChevron"
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
                     android:layout_marginStart="4dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_chevron_down"
+                    android:tint="@color/brand_primary" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/llScenarioQuickPill"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_surface_card"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="11dp"
+                android:paddingEnd="9dp">
+
+                <TextView
+                    android:id="@+id/tvHeaderSubtitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="日常自动"
+                    android:textColor="@color/ink_secondary"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+
+                <ImageView
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:layout_marginStart="3dp"
                     android:contentDescription="@null"
                     android:src="@drawable/ic_chevron_down" />
             </LinearLayout>
@@ -407,11 +407,25 @@
             android:layout_height="0dp"
             android:layout_weight="1"
             android:clipToPadding="false"
-            android:paddingStart="10dp"
+            android:paddingStart="6dp"
             android:paddingTop="4dp"
-            android:paddingEnd="10dp"
+            android:paddingEnd="6dp"
             android:paddingBottom="24dp" />
     </LinearLayout>
+
+    <!-- 右下角浮层版本号水印（始终覆盖于卡片之上，不拦截触摸） -->
+    <TextView
+        android:id="@+id/tvHeaderVersion"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="12dp"
+        android:layout_marginBottom="6dp"
+        android:clickable="false"
+        android:focusable="false"
+        android:text="v3.7.0"
+        android:textColor="#668E8E93"
+        android:textSize="10.5sp" />
 
     <!-- 手机版限制遮罩层（全宽自适应） -->
     <FrameLayout

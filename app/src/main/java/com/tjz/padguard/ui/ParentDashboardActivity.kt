@@ -69,10 +69,9 @@ class ParentDashboardActivity : AppCompatActivity() {
 
     private enum class NavSection(val title: String, val subtitle: String) {
         OVERVIEW("今日概览", "实时守护状态、今日使用统计与高频快捷控制"),
-        APPS("应用管理", "勾选白名单应用、分配分类或设置特例控时规则"),
-        CATEGORIES("分类与档位", "管理自定义分类、多情景共享时长与常用休息档位"),
-        SCHEDULE("情景与睡眠", "一键切换工作日/周末/节假日情景、单应用专注与睡眠时段"),
-        SYSTEM("系统与安全", "离线远程加时口令、家长密码、静默升级与设备权限")
+        APPS("应用与分类", "统一管理分类、分类排序、白名单开放及分类内应用排序"),
+        TIME_RULES("时间管理", "切换情景模式、睡眠保护、单应用专注与常用时间模板"),
+        SYSTEM("系统与安全", "多家长刷脸、边缘手势、时钟联动、配置备份与底层权限")
     }
 
     private lateinit var store: PolicyStore
@@ -86,6 +85,7 @@ class ParentDashboardActivity : AppCompatActivity() {
     private lateinit var llSectionContent: LinearLayout
     private lateinit var llAppsPane: LinearLayout
     private lateinit var llAppFilterChips: LinearLayout
+    private lateinit var llSelectedCategoryBanner: LinearLayout
     private lateinit var rvAllInstalledApps: RecyclerView
     private lateinit var adapter: InstalledAppRuleAdapter
 
@@ -165,6 +165,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         llSectionContent = findViewById(R.id.llSectionContent)
         llAppsPane = findViewById(R.id.llAppsPane)
         llAppFilterChips = findViewById(R.id.llAppFilterChips)
+        llSelectedCategoryBanner = findViewById(R.id.llSelectedCategoryBanner)
         rvAllInstalledApps = findViewById(R.id.rvAllInstalledApps)
 
         val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
@@ -196,6 +197,11 @@ class ParentDashboardActivity : AppCompatActivity() {
                 KioskController.syncEnforcementPolicies(this)
                 loadInstalledApps()
                 Toast.makeText(this, "已为「${item.label}」临时解封并增加 15 分钟", Toast.LENGTH_SHORT).show()
+            },
+            onMoveOrder = { item, direction, orderedPkgs ->
+                if (store.moveAppOrderInCategory(item.rule.categoryId, item.packageName, orderedPkgs, direction)) {
+                    loadInstalledApps()
+                }
             }
         )
         rvAllInstalledApps.adapter = adapter
@@ -217,9 +223,13 @@ class ParentDashboardActivity : AppCompatActivity() {
         btnPanePrimaryAction.setOnClickListener(null)
 
         if (currentSection == NavSection.APPS) {
+            btnPanePrimaryAction.visibility = View.VISIBLE
+            btnPanePrimaryAction.text = "+ 新增分类"
+            btnPanePrimaryAction.setOnClickListener { showCategoryEditDialog(null) }
             svSectionContainer.visibility = View.GONE
             llAppsPane.visibility = View.VISIBLE
             rebuildAppFilterChips()
+            renderSelectedCategoryBanner()
             loadInstalledApps()
             return
         }
@@ -230,8 +240,7 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         when (currentSection) {
             NavSection.OVERVIEW -> renderOverviewSection()
-            NavSection.CATEGORIES -> renderCategoriesSection()
-            NavSection.SCHEDULE -> renderScheduleSection()
+            NavSection.TIME_RULES -> renderTimeManagementSection()
             NavSection.SYSTEM -> renderSystemSection()
             NavSection.APPS -> Unit
         }
@@ -538,30 +547,28 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
     }
 
-    // ==================== 2. 应用管理面板 ====================
+    // ==================== 2. 应用与分类统一管理面板 ====================
 
     private fun rebuildAppFilterChips() {
         llAppFilterChips.removeAllViews()
-        val filters = mutableListOf(
-            "ALL" to "全部应用",
-            "OPEN" to "已开放",
-            "HIDDEN" to "未开放"
-        )
-        store.getCategories().forEach { cat ->
-            filters.add(cat.id to cat.name)
+        val categories = store.getCategories()
+        val rules = store.getAllRules().values
+        if (appFilterKey != "ALL" && appFilterKey != "OPEN" && appFilterKey != "HIDDEN" &&
+            categories.none { it.id == appFilterKey }
+        ) {
+            appFilterKey = "ALL"
         }
+
         val activeBg = ContextCompat.getColor(this, R.color.brand_primary)
         val idleBg = Color.WHITE
         val idleText = ContextCompat.getColor(this, R.color.ink_secondary)
 
-        filters.forEach { (key, label) ->
+        fun addChip(key: String, label: String, dotHex: String? = null) {
             val selected = appFilterKey == key
-            val chip = TextView(this).apply {
-                text = label
-                textSize = 13.5f
-                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                setPadding(dp(16), dp(8), dp(16), dp(8))
-                setTextColor(if (selected) Color.WHITE else idleText)
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(8), dp(14), dp(8))
                 background = GradientDrawable().apply {
                     cornerRadius = 999f
                     setColor(if (selected) activeBg else idleBg)
@@ -573,11 +580,160 @@ class ParentDashboardActivity : AppCompatActivity() {
                 setOnClickListener {
                     appFilterKey = key
                     rebuildAppFilterChips()
+                    renderSelectedCategoryBanner()
                     loadInstalledApps()
                 }
             }
+            if (dotHex != null) {
+                chip.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(6) }
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(if (selected) Color.WHITE else Color.parseColor(dotHex))
+                    }
+                })
+            }
+            chip.addView(TextView(this).apply {
+                text = label
+                textSize = 13.5f
+                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (selected) Color.WHITE else idleText)
+            })
             llAppFilterChips.addView(chip)
         }
+
+        addChip("ALL", "全部应用")
+        addChip("OPEN", "已开放")
+        addChip("HIDDEN", "未开放")
+        categories.forEach { cat ->
+            val count = rules.count { it.allowedInLauncher && it.categoryId == cat.id }
+            val suffix = if (cat.hiddenFromLauncher) "·隐" else ""
+            addChip(cat.id, "${cat.name}($count)$suffix", cat.palette.textHex)
+        }
+    }
+
+    /** 选中具体分类时，在应用列表上方展示该分类的上下文管理卡片（调序 / 调时长 / 编辑） */
+    private fun renderSelectedCategoryBanner() {
+        llSelectedCategoryBanner.removeAllViews()
+        val categories = store.getCategories()
+        val catIdx = categories.indexOfFirst { it.id == appFilterKey }
+        if (catIdx < 0) {
+            llSelectedCategoryBanner.visibility = View.GONE
+            return
+        }
+        llSelectedCategoryBanner.visibility = View.VISIBLE
+        val cat = categories[catIdx]
+        val today = LocalDate.now()
+        val activeScenario = store.resolveEffectiveScenarioId(today)
+        val scheduleKey = SpecialScenario.resolveScheduleKey(activeScenario, today)
+        val r = cat.ruleForScenario(scheduleKey)
+        val ruleDesc = if (r.isCompletelyUnlimited) {
+            "不限时 · 零遮拦"
+        } else {
+            val single = TimeFormatters.formatMinutesSummary(r.singleSessionLimitSec)
+            val cd = if (r.singleSessionLimitSec > 0) "/休${r.cooldownSec / 60}分" else ""
+            val daily = if (r.dailyQuotaSec > 0) " · 日限${TimeFormatters.formatMinutesSummary(r.dailyQuotaSec)}" else " · 日总量不限"
+            "单次$single$cd$daily"
+        }
+        val shareDesc = if (cat.sharedTimingEnabled) "共享计时" else "独立计时"
+        val hiddenTag = if (cat.hiddenFromLauncher) "桌面隐藏 · " else ""
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(16), dp(13), dp(14), dp(13))
+        }
+
+        card.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(10) }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(cat.palette.textHex))
+            }
+        })
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        textCol.addView(TextView(this).apply {
+            text = "${cat.name}（第 ${catIdx + 1}/${categories.size} 位 · 点下方 ↑/↓ 可排应用顺序）"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary))
+        })
+        textCol.addView(TextView(this).apply {
+            text = "$hiddenTag$shareDesc · 当前情景：$ruleDesc"
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
+            setPadding(0, dp(2), dp(8), 0)
+        })
+        card.addView(textCol)
+
+        fun buildActionPill(textStr: String, enabled: Boolean = true, accent: Boolean = false, onTap: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = textStr
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@ParentDashboardActivity,
+                        when {
+                            !enabled -> R.color.ink_muted
+                            accent -> R.color.brand_primary
+                            else -> R.color.ink_primary
+                        }
+                    )
+                )
+                alpha = if (enabled) 1.0f else 0.35f
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(9).toFloat()
+                    setColor(
+                        ContextCompat.getColor(
+                            this@ParentDashboardActivity,
+                            if (accent) R.color.brand_primary_soft else R.color.bg_canvas
+                        )
+                    )
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(6) }
+                isEnabled = enabled
+                if (enabled) setOnClickListener { onTap() }
+            }
+        }
+
+        card.addView(buildActionPill("←", enabled = catIdx > 0) {
+            if (store.moveCategoryOrder(cat.id, -1)) {
+                rebuildAppFilterChips()
+                renderSelectedCategoryBanner()
+            }
+        })
+        card.addView(buildActionPill("→", enabled = catIdx < categories.lastIndex) {
+            if (store.moveCategoryOrder(cat.id, +1)) {
+                rebuildAppFilterChips()
+                renderSelectedCategoryBanner()
+            }
+        })
+        card.addView(buildActionPill("调时长", accent = true) {
+            QuickPolicyDialogs.showCategoryScenarioRulesDialog(this, cat) {
+                rebuildAppFilterChips()
+                renderSelectedCategoryBanner()
+                loadInstalledApps()
+            }
+        })
+        card.addView(buildActionPill("编辑") {
+            showCategoryEditDialog(cat)
+        })
+
+        llSelectedCategoryBanner.addView(card)
     }
 
     private fun loadInstalledApps() {
@@ -592,6 +748,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         val todayKey = today.toString()
         val activeScenario = store.resolveEffectiveScenarioId(today)
         val rewardOv = store.getTodayRewardQuotaOverrideSec(today)
+
+        val isSpecificCategory = appFilterKey != "ALL" && appFilterKey != "OPEN" && appFilterKey != "HIDDEN"
 
         val items = resolves
             .map { it.activityInfo.packageName }
@@ -629,145 +787,24 @@ class ParentDashboardActivity : AppCompatActivity() {
                     else -> item.rule.allowedInLauncher && item.rule.categoryId == appFilterKey
                 }
             }
-            .sortedWith(compareByDescending<InstalledAppItem> { it.rule.allowedInLauncher }.thenBy { it.label })
+            .let { list ->
+                if (isSpecificCategory) {
+                    list.sortedWith(compareBy<InstalledAppItem>({ it.rule.sortOrder }, { it.label }))
+                } else {
+                    list.sortedWith(compareByDescending<InstalledAppItem> { it.rule.allowedInLauncher }.thenBy { it.label })
+                }
+            }
 
-        adapter.submitList(items)
+        adapter.submitList(items, showSortControls = isSpecificCategory)
     }
 
-    // ==================== 3. 分类与档位面板 ====================
+    // ==================== 3. 时间管理面板（情景 / 睡眠 / 专注 / 常用时间模板） ====================
 
-    private fun renderCategoriesSection() {
+    private fun renderTimeManagementSection() {
         btnPanePrimaryAction.visibility = View.VISIBLE
-        btnPanePrimaryAction.text = "+ 新增分类"
-        btnPanePrimaryAction.setOnClickListener { showCategoryEditDialog(null) }
+        btnPanePrimaryAction.text = "+ 新增时间模板"
+        btnPanePrimaryAction.setOnClickListener { showEditTimePresetDialog(null) }
 
-        val today = LocalDate.now()
-        val activeScenario = store.resolveEffectiveScenarioId(today)
-        val scheduleKey = SpecialScenario.resolveScheduleKey(activeScenario, today)
-
-        addSectionHeader("自定义应用分类（点名称编辑配置 · 右侧 ↑/↓ 调整首页排序）")
-        val catCard = createGroupedCard()
-        val categories = store.getCategories()
-        categories.forEachIndexed { idx, cat ->
-            if (idx > 0) addCardDivider(catCard)
-            val r = cat.ruleForScenario(scheduleKey)
-            val ruleDesc = if (r.isCompletelyUnlimited) {
-                "不限时 · 零遮拦"
-            } else {
-                val single = TimeFormatters.formatMinutesSummary(r.singleSessionLimitSec)
-                val cd = if (r.singleSessionLimitSec > 0) "/休${r.cooldownSec / 60}分" else ""
-                val daily = if (r.dailyQuotaSec > 0) " · 日限${TimeFormatters.formatMinutesSummary(r.dailyQuotaSec)}" else " · 日总量不限"
-                "单次$single$cd$daily"
-            }
-            val shareDesc = if (cat.sharedTimingEnabled) "共享计时" else "单应用独立"
-            val visibilityPrefix = if (cat.hiddenFromLauncher) "桌面隐藏 · " else ""
-
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(18), dp(13), dp(14), dp(13))
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { showCategoryEditDialog(cat) }
-            }
-
-            // 分类色点
-            row.addView(View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(10) }
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor(cat.palette.textHex))
-                }
-            })
-
-            val textCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            textCol.addView(TextView(this).apply {
-                text = cat.name
-                textSize = 15.5f
-                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary))
-            })
-            textCol.addView(TextView(this).apply {
-                text = "$visibilityPrefix$shareDesc · 当前情景：$ruleDesc"
-                textSize = 12.5f
-                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
-                setPadding(0, dp(2), dp(8), 0)
-            })
-            row.addView(textCol)
-
-            fun buildSortBtn(symbol: String, enabled: Boolean, onTap: () -> Unit): TextView {
-                return TextView(this).apply {
-                    text = symbol
-                    textSize = 14f
-                    typeface = Typeface.DEFAULT_BOLD
-                    gravity = Gravity.CENTER
-                    setTextColor(
-                        ContextCompat.getColor(
-                            this@ParentDashboardActivity,
-                            if (enabled) R.color.ink_primary else R.color.ink_muted
-                        )
-                    )
-                    alpha = if (enabled) 1.0f else 0.35f
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(8).toFloat()
-                        setColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.bg_canvas))
-                    }
-                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(30)).apply {
-                        marginEnd = dp(6)
-                    }
-                    isEnabled = enabled
-                    if (enabled) {
-                        setOnClickListener { onTap() }
-                    }
-                }
-            }
-
-            row.addView(buildSortBtn("↑", idx > 0) {
-                if (store.moveCategoryOrder(cat.id, -1)) {
-                    renderCurrentSection()
-                }
-            })
-            row.addView(buildSortBtn("↓", idx < categories.lastIndex) {
-                if (store.moveCategoryOrder(cat.id, +1)) {
-                    renderCurrentSection()
-                }
-            })
-            row.addView(ImageView(this).apply {
-                setImageResource(R.drawable.ic_chevron_right)
-                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
-            })
-            catCard.addView(row)
-        }
-
-        addSectionHeader("常用单次 / 休息时间档位预设")
-        val presetCard = createGroupedCard()
-        val presets = store.getTimePresets()
-        presets.forEachIndexed { idx, p ->
-            val desc = if (p.isUnlimited) "不限时" else "单次 ${p.singleSessionLimitSec / 60} 分钟 / 强制休息 ${p.cooldownSec / 60} 分钟"
-            addCardActionRow(
-                presetCard,
-                title = p.name,
-                subtitle = desc,
-                addTopDivider = idx > 0
-            ) {
-                showEditTimePresetDialog(p)
-            }
-        }
-        addCardActionRow(
-            presetCard,
-            title = "+ 新增常用时间档位",
-            showChevron = false,
-            addTopDivider = presets.isNotEmpty()
-        ) {
-            showEditTimePresetDialog(null)
-        }
-    }
-
-    // ==================== 4. 情景与睡眠面板 ====================
-
-    private fun renderScheduleSection() {
         val today = LocalDate.now()
         val nowEpoch = System.currentTimeMillis() / 1000L
         val sleepCfg = store.getSleepSchedule()
@@ -788,7 +825,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         addCardActionRow(
             scCard,
             title = "管理特殊情景列表",
-            subtitle = "自定义寒暑假、节假日居家、出行旅游等专属档位",
+            subtitle = "自定义寒暑假、节假日居家、出行旅游等专属时间方案",
             trailingText = "${store.getSpecialScenarios().size} 个情景",
             addTopDivider = true
         ) {
@@ -835,6 +872,29 @@ class ParentDashboardActivity : AppCompatActivity() {
             trailingText = if (singleFocus.active) "点击管理" else "未开启"
         ) {
             showSingleAppFocusDialog()
+        }
+
+        addSectionHeader("常用单次 / 休息时间模板（配置分类或应用时可一键套用）")
+        val presetCard = createGroupedCard()
+        val presets = store.getTimePresets()
+        presets.forEachIndexed { idx, p ->
+            val desc = if (p.isUnlimited) "不限时" else "单次 ${p.singleSessionLimitSec / 60} 分钟 / 强制休息 ${p.cooldownSec / 60} 分钟"
+            addCardActionRow(
+                presetCard,
+                title = p.name,
+                subtitle = desc,
+                addTopDivider = idx > 0
+            ) {
+                showEditTimePresetDialog(p)
+            }
+        }
+        addCardActionRow(
+            presetCard,
+            title = "+ 新增常用时间模板",
+            showChevron = false,
+            addTopDivider = presets.isNotEmpty()
+        ) {
+            showEditTimePresetDialog(null)
         }
     }
 
@@ -2126,6 +2186,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     hiddenFromLauncher = cbAllow.isChecked && cbHiddenFromLauncher.isChecked,
                     allowBackgroundAudio = cbAllow.isChecked && cbAllowBgAudio.isChecked,
                     categoryId = chosenCatId,
+                    sortOrder = item.rule.sortOrder,
                     policyMode = chosenMode,
                     singleSessionLimitSec = (etSingleMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
                     cooldownSec = (etCooldownMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
@@ -2142,6 +2203,8 @@ class ParentDashboardActivity : AppCompatActivity() {
                     item.packageName
                 )
                 KioskController.syncEnforcementPolicies(ctx)
+                rebuildAppFilterChips()
+                renderSelectedCategoryBanner()
                 loadInstalledApps()
                 Toast.makeText(ctx, "已保存「${item.label}」策略", Toast.LENGTH_SHORT).show()
             }
@@ -2522,12 +2585,15 @@ class ParentDashboardActivity : AppCompatActivity() {
 
     private inner class InstalledAppRuleAdapter(
         private val onEdit: (InstalledAppItem) -> Unit,
-        private val onQuickBonus15: (InstalledAppItem) -> Unit
+        private val onQuickBonus15: (InstalledAppItem) -> Unit,
+        private val onMoveOrder: (InstalledAppItem, Int, List<String>) -> Unit
     ) : RecyclerView.Adapter<InstalledAppRuleAdapter.VH>() {
 
         private val list = mutableListOf<InstalledAppItem>()
+        private var showSortControls = false
 
-        fun submitList(items: List<InstalledAppItem>) {
+        fun submitList(items: List<InstalledAppItem>, showSortControls: Boolean = false) {
+            this.showSortControls = showSortControls
             list.clear()
             list.addAll(items)
             notifyDataSetChanged()
@@ -2574,6 +2640,23 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
             }
 
+            if (showSortControls && list.size > 1) {
+                val canUp = position > 0
+                val canDown = position < list.lastIndex
+                holder.btnMoveAppUp.visibility = View.VISIBLE
+                holder.btnMoveAppDown.visibility = View.VISIBLE
+                holder.btnMoveAppUp.alpha = if (canUp) 1.0f else 0.3f
+                holder.btnMoveAppDown.alpha = if (canDown) 1.0f else 0.3f
+                holder.btnMoveAppUp.isEnabled = canUp
+                holder.btnMoveAppDown.isEnabled = canDown
+                val orderedPkgs = list.map { it.packageName }
+                holder.btnMoveAppUp.setOnClickListener { if (canUp) onMoveOrder(item, -1, orderedPkgs) }
+                holder.btnMoveAppDown.setOnClickListener { if (canDown) onMoveOrder(item, +1, orderedPkgs) }
+            } else {
+                holder.btnMoveAppUp.visibility = View.GONE
+                holder.btnMoveAppDown.visibility = View.GONE
+            }
+
             holder.btnQuickBonus15.visibility = if (r.allowedInLauncher) View.VISIBLE else View.GONE
             holder.btnQuickBonus15.setOnClickListener { onQuickBonus15(item) }
             holder.btnEditRule.setOnClickListener { onEdit(item) }
@@ -2584,6 +2667,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             val ivRowIcon: ImageView = view.findViewById(R.id.ivRowIcon)
             val tvRowAppName: TextView = view.findViewById(R.id.tvRowAppName)
             val tvRowRuleDesc: TextView = view.findViewById(R.id.tvRowRuleDesc)
+            val btnMoveAppUp: TextView = view.findViewById(R.id.btnMoveAppUp)
+            val btnMoveAppDown: TextView = view.findViewById(R.id.btnMoveAppDown)
             val btnQuickBonus15: View = view.findViewById(R.id.btnQuickBonus15)
             val btnEditRule: View = view.findViewById(R.id.btnEditRule)
         }

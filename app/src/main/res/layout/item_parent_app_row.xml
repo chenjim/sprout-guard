@@ -44,6 +44,36 @@
     </LinearLayout>
 
     <TextView
+        android:id="@+id/btnMoveAppUp"
+        android:layout_width="30dp"
+        android:layout_height="30dp"
+        android:layout_marginEnd="5dp"
+        android:background="@drawable/bg_segment_track"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:text="↑"
+        android:textColor="@color/ink_primary"
+        android:textSize="13.5sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/btnMoveAppDown"
+        android:layout_width="30dp"
+        android:layout_height="30dp"
+        android:layout_marginEnd="8dp"
+        android:background="@drawable/bg_segment_track"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:text="↓"
+        android:textColor="@color/ink_primary"
+        android:textSize="13.5sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <TextView
         android:id="@+id/btnQuickBonus15"
         android:layout_width="wrap_content"
         android:layout_height="34dp"

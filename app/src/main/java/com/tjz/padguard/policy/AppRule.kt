@@ -467,6 +467,7 @@ data class AppRule(
     val hiddenFromLauncher: Boolean = false,
     val allowBackgroundAudio: Boolean = false,
     val categoryId: String = CategoryConfig.ID_REWARD,
+    val sortOrder: Int = 0,
     val policyMode: AppPolicyInheritance = AppPolicyInheritance.FOLLOW_CATEGORY,
     val singleSessionLimitSec: Int = 15 * 60,
     val cooldownSec: Int = 25 * 60,
@@ -531,6 +532,7 @@ data class AppRule(
         put("allowBackgroundAudio", allowBackgroundAudio)
         put("categoryId", categoryId)
         put("category", categoryId)
+        put("sortOrder", sortOrder)
         put("policyMode", policyMode.name)
         put("singleSessionLimitSec", singleSessionLimitSec)
         put("cooldownSec", cooldownSec)
@@ -568,6 +570,7 @@ data class AppRule(
                 hiddenFromLauncher = obj.optBoolean("hiddenFromLauncher", false),
                 allowBackgroundAudio = obj.optBoolean("allowBackgroundAudio", false),
                 categoryId = resolvedCatId,
+                sortOrder = obj.optInt("sortOrder", 0),
                 policyMode = mode,
                 singleSessionLimitSec = obj.optInt("singleSessionLimitSec", 15 * 60).coerceAtLeast(0),
                 cooldownSec = obj.optInt("cooldownSec", 25 * 60).coerceAtLeast(0),

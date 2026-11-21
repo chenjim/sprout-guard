@@ -83,10 +83,11 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var llStatusBanner: LinearLayout
     private lateinit var tvPermissionBanner: TextView
     private lateinit var btnBannerAction: TextView
-    private lateinit var flCategoryBarWrapper: LinearLayout
     private lateinit var llCategoryDropdownTrigger: LinearLayout
     private lateinit var viewSelectedCatDot: View
     private lateinit var tvSelectedCatLabel: TextView
+    private lateinit var ivSelectedCatChevron: ImageView
+    private lateinit var llScenarioQuickPill: LinearLayout
     private var visibleFilterCategories: List<CategoryConfig> = emptyList()
     private lateinit var llNowPlayingBar: LinearLayout
     private lateinit var viewMediaPulseDot: View
@@ -186,12 +187,21 @@ class KidsLauncherActivity : AppCompatActivity() {
         llStatusBanner = findViewById(R.id.llStatusBanner)
         tvPermissionBanner = findViewById(R.id.tvPermissionBanner)
         btnBannerAction = findViewById(R.id.btnBannerAction)
-        flCategoryBarWrapper = findViewById(R.id.flCategoryBarWrapper)
         llCategoryDropdownTrigger = findViewById(R.id.llCategoryDropdownTrigger)
         viewSelectedCatDot = findViewById(R.id.viewSelectedCatDot)
         tvSelectedCatLabel = findViewById(R.id.tvSelectedCatLabel)
+        ivSelectedCatChevron = findViewById(R.id.ivSelectedCatChevron)
+        llScenarioQuickPill = findViewById(R.id.llScenarioQuickPill)
         llCategoryDropdownTrigger.setOnClickListener {
             showCategoryDropdownMenu()
+        }
+        llScenarioQuickPill.setOnClickListener {
+            verifyPinThen("切换情景") {
+                QuickPolicyDialogs.showSwitchScenarioDialog(this) {
+                    rebuildCategoryFilterBar()
+                    refreshCards()
+                }
+            }
         }
         llNowPlayingBar = findViewById(R.id.llNowPlayingBar)
         viewMediaPulseDot = findViewById(R.id.viewMediaPulseDot)
@@ -874,12 +884,12 @@ class KidsLauncherActivity : AppCompatActivity() {
             selectedCategoryId = null
         }
 
-        // 少于 2 个可见分类时隐藏筛选器，保持首页简洁
+        // 少于 2 个可见分类时隐藏分类下拉按钮（保留旁边的情景快捷胶囊）
         if (visibleFilterCategories.size <= 1) {
-            flCategoryBarWrapper.visibility = View.GONE
+            llCategoryDropdownTrigger.visibility = View.GONE
             return
         }
-        flCategoryBarWrapper.visibility = View.VISIBLE
+        llCategoryDropdownTrigger.visibility = View.VISIBLE
 
         val selectedCat = selectedCategoryId?.let { id ->
             visibleFilterCategories.firstOrNull { it.id == id }
@@ -887,13 +897,28 @@ class KidsLauncherActivity : AppCompatActivity() {
         if (selectedCat == null) {
             viewSelectedCatDot.visibility = View.GONE
             tvSelectedCatLabel.text = "全部分类"
+            val accent = ContextCompat.getColor(this, R.color.brand_primary)
+            tvSelectedCatLabel.setTextColor(accent)
+            ivSelectedCatChevron.setColorFilter(accent)
+            llCategoryDropdownTrigger.background = GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.brand_primary_soft))
+            }
         } else {
+            val catTextColor = Color.parseColor(selectedCat.palette.textHex)
+            val catBgColor = Color.parseColor(selectedCat.palette.bgHex)
             viewSelectedCatDot.visibility = View.VISIBLE
             viewSelectedCatDot.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor(selectedCat.palette.textHex))
+                setColor(catTextColor)
             }
             tvSelectedCatLabel.text = selectedCat.name
+            tvSelectedCatLabel.setTextColor(catTextColor)
+            ivSelectedCatChevron.setColorFilter(catTextColor)
+            llCategoryDropdownTrigger.background = GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(catBgColor)
+            }
         }
     }
 
@@ -1182,7 +1207,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                 )
             }
             .sortedWith(
-                compareBy<KidCardUiModel>({ it.category.sortOrder }, { !it.isAllowedNow }, { it.rule.appLabel })
+                compareBy<KidCardUiModel>({ it.category.sortOrder }, { it.rule.sortOrder }, { it.rule.appLabel })
             )
 
         val displayRows = buildList<LauncherRow> {
