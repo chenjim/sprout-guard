@@ -11,7 +11,9 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
@@ -24,10 +26,12 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -40,6 +44,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.recyclerview.widget.SimpleItemAnimator
 import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
@@ -99,6 +104,7 @@ class KidsLauncherActivity : AppCompatActivity() {
     private var selectedCategoryId: String? = null
     private lateinit var gridLayoutManager: GridLayoutManager
     private lateinit var adapter: KidAppGridAdapter
+    private val appIconCache = HashMap<String, Drawable>()
 
     // 当前遮罩绑定的受限应用
     private var activeMaskPkg: String? = null
@@ -212,6 +218,8 @@ class KidsLauncherActivity : AppCompatActivity() {
             }
         }
         rvKidApps.layoutManager = gridLayoutManager
+        (rvKidApps.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
+        rvKidApps.itemAnimator = null
         adapter = KidAppGridAdapter { item -> onAppCardClicked(item) }
         rvKidApps.adapter = adapter
 
@@ -562,7 +570,11 @@ class KidsLauncherActivity : AppCompatActivity() {
         val onClick: () -> Unit
     )
 
-    private fun showAppleMenuDialog(title: String, actions: List<AppleMenuAction>) {
+    private fun showAppleMenuDialog(
+        title: String,
+        actions: List<AppleMenuAction>,
+        headerContent: View? = null
+    ) {
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density + 0.5f).toInt()
 
@@ -610,6 +622,14 @@ class KidsLauncherActivity : AppCompatActivity() {
             setBackgroundColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.divider_line))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
         })
+
+        if (headerContent != null) {
+            card.addView(headerContent)
+            card.addView(View(this).apply {
+                setBackgroundColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.divider_line))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+            })
+        }
 
         actions.forEachIndexed { idx, act ->
             if (idx > 0) {
@@ -692,6 +712,197 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * iPadOS 风格控制中心顶部模块：免验证直接调节屏幕亮度（含自动开关）与媒体音量，
+     * 通过 Device Owner 原生 API 写入系统设置，不开放官方下拉栏、零漏洞溢出。
+     */
+    private fun buildDeviceQuickControlsView(): View {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.bg_canvas))
+            }
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+
+        // 1) 亮度调节行
+        var isAutoBrightness = KioskController.isAutoBrightnessEnabled(this)
+        val curBrightness = KioskController.getScreenBrightness(this)
+        val brightRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(6))
+        }
+        val brightIconBox = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(10) }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_orange))
+            }
+        }
+        brightIconBox.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_control_brightness)
+            setColorFilter(Color.WHITE)
+            layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+        })
+        brightRow.addView(brightIconBox)
+
+        val tvBrightPct = TextView(this).apply {
+            text = "${(curBrightness * 100 / 255).coerceIn(4, 100)}%"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.ink_secondary))
+            minWidth = dp(38)
+            gravity = Gravity.END
+        }
+
+        val btnAutoBright = TextView(this).apply {
+            text = "自动"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8) }
+        }
+        fun styleAutoPill(autoOn: Boolean) {
+            btnAutoBright.setTextColor(
+                if (autoOn) Color.WHITE else ContextCompat.getColor(this, R.color.ink_secondary)
+            )
+            btnAutoBright.background = GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(
+                    ContextCompat.getColor(
+                        this@KidsLauncherActivity,
+                        if (autoOn) R.color.brand_primary else R.color.bg_segment_track
+                    )
+                )
+            }
+        }
+        styleAutoPill(isAutoBrightness)
+
+        val sbBrightness = SeekBar(this).apply {
+            max = 245 // 映射到 10..255
+            progress = (curBrightness - 10).coerceIn(0, 245)
+            progressTintList = android.content.res.ColorStateList.valueOf(
+                ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_orange)
+            )
+            thumbTintList = android.content.res.ColorStateList.valueOf(
+                ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_orange)
+            )
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val value = (progress + 10).coerceIn(10, 255)
+                    tvBrightPct.text = "${(value * 100 / 255).coerceIn(4, 100)}%"
+                    if (isAutoBrightness) {
+                        isAutoBrightness = false
+                        styleAutoPill(false)
+                    }
+                    KioskController.setScreenBrightness(this@KidsLauncherActivity, value)
+                    val lp = window.attributes
+                    if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                        lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                        window.attributes = lp
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        btnAutoBright.setOnClickListener {
+            isAutoBrightness = !isAutoBrightness
+            styleAutoPill(isAutoBrightness)
+            KioskController.setAutoBrightnessEnabled(this, isAutoBrightness)
+        }
+
+        brightRow.addView(sbBrightness)
+        brightRow.addView(tvBrightPct)
+        brightRow.addView(btnAutoBright)
+        box.addView(brightRow)
+
+        // 分割线
+        box.addView(View(this).apply {
+            setBackgroundColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.divider_line))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(6)
+                marginStart = dp(38)
+            }
+        })
+
+        // 2) 媒体音量调节行
+        val am = getSystemService(AudioManager::class.java)
+        val maxVol = (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+        val curVol = (am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).coerceIn(0, maxVol)
+        val volRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(2))
+        }
+        val volIconBox = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(10) }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.brand_primary))
+            }
+        }
+        volIconBox.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_control_volume)
+            setColorFilter(Color.WHITE)
+            layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+        })
+        volRow.addView(volIconBox)
+
+        val tvVolPct = TextView(this).apply {
+            text = "${curVol * 100 / maxVol}%"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.ink_secondary))
+            minWidth = dp(38)
+            gravity = Gravity.END
+        }
+        val sbVolume = SeekBar(this).apply {
+            max = maxVol
+            progress = curVol
+            progressTintList = android.content.res.ColorStateList.valueOf(
+                ContextCompat.getColor(this@KidsLauncherActivity, R.color.brand_primary)
+            )
+            thumbTintList = android.content.res.ColorStateList.valueOf(
+                ContextCompat.getColor(this@KidsLauncherActivity, R.color.brand_primary)
+            )
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    tvVolPct.text = "${progress * 100 / maxVol}%"
+                    runCatching {
+                        am?.setStreamVolume(AudioManager.STREAM_MUSIC, progress, 0)
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        volRow.addView(sbVolume)
+        volRow.addView(tvVolPct)
+        box.addView(volRow)
+
+        wrapper.addView(box)
+        return wrapper
+    }
+
     private fun showParentQuickHubDialog() {
         val today = LocalDate.now()
         val singleFocus = store.getSingleAppFocus()
@@ -771,14 +982,18 @@ class KidsLauncherActivity : AppCompatActivity() {
                     title = "返回原桌面",
                     iconRes = R.drawable.ic_menu_home,
                     iconBgColorRes = R.color.ink_secondary,
-                    valueText = "2 种模式"
+                    subtitle = "临时解锁 · 下次打开本应用自动重锁",
+                    valueText = "临时解锁"
                 ) {
-                    showReturnDesktopDialog()
+                    verifyPinThen("临时解锁回桌面") {
+                        KioskController.switchToDesktopUnlockOnce(this)
+                        Toast.makeText(this, "已临时解锁回桌面", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         )
 
-        showAppleMenuDialog("控制中心", actions)
+        showAppleMenuDialog("控制中心", actions, headerContent = buildDeviceQuickControlsView())
     }
 
     private fun rebuildCategoryFilterBar() {
@@ -819,37 +1034,6 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         addSegment("全部", null)
         categories.forEach { cat -> addSegment(cat.name, cat.id) }
-    }
-
-    private fun showReturnDesktopDialog() {
-        showAppleMenuDialog(
-            title = "返回原桌面",
-            actions = listOf(
-                AppleMenuAction(
-                    title = "临时解锁",
-                    iconRes = R.drawable.ic_menu_home,
-                    iconBgColorRes = R.color.brand_primary,
-                    subtitle = "下次打开本应用自动重锁"
-                ) {
-                    verifyPinThen("临时解锁回桌面") {
-                        KioskController.switchToDesktopUnlockOnce(this)
-                        Toast.makeText(this, "已临时解锁回桌面", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                AppleMenuAction(
-                    title = "永久解开",
-                    iconRes = R.drawable.ic_parent_lock,
-                    iconBgColorRes = R.color.apple_red,
-                    subtitle = "暂停全部管控，可随时恢复",
-                    titleColorRes = R.color.apple_red
-                ) {
-                    verifyPinThen("永久解开管控") {
-                        KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = true)
-                        Toast.makeText(this, "已永久解开管控", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            )
-        )
     }
 
     private fun refreshNowPlayingBar() {
@@ -1024,6 +1208,9 @@ class KidsLauncherActivity : AppCompatActivity() {
                     isForegroundTick = false,
                     deltaSec = 0
                 )
+                val cachedIcon = appIconCache.getOrPut(rule.packageName) {
+                    appInfo.loadIcon(pm)
+                }
                 KidCardUiModel(
                     rule = rule,
                     category = cat,
@@ -1032,7 +1219,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                     isAllowedNow = eval.isAllowedNow,
                     blockReason = eval.blockReason,
                     effectiveRemainingSec = eval.effectiveRemainingSec,
-                    icon = appInfo.loadIcon(pm),
+                    icon = cachedIcon,
                     launchIntent = launchIntent
                 )
             }
@@ -1296,15 +1483,66 @@ class KidsLauncherActivity : AppCompatActivity() {
         private val rows = mutableListOf<LauncherRow>()
         private val grayFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
 
+        init {
+            setHasStableIds(true)
+        }
+
+        private fun stableKeyOf(row: LauncherRow): String = when (row) {
+            is LauncherRow.CategoryHeader -> "H:${row.category.id}"
+            is LauncherRow.AppCard -> "A:${row.model.rule.packageName}"
+        }
+
+        private fun hasDisplayChanged(oldRow: LauncherRow, newRow: LauncherRow): Boolean {
+            if (oldRow is LauncherRow.CategoryHeader && newRow is LauncherRow.CategoryHeader) {
+                return oldRow.count != newRow.count ||
+                    oldRow.usageSummary != newRow.usageSummary ||
+                    oldRow.usageColorRes != newRow.usageColorRes ||
+                    oldRow.category.name != newRow.category.name ||
+                    oldRow.category.colorKey != newRow.category.colorKey
+            }
+            if (oldRow is LauncherRow.AppCard && newRow is LauncherRow.AppCard) {
+                val a = oldRow.model
+                val b = newRow.model
+                return a.isAllowedNow != b.isAllowedNow ||
+                    a.blockReason != b.blockReason ||
+                    a.effectiveRemainingSec != b.effectiveRemainingSec ||
+                    a.state.todayUsedSec != b.state.todayUsedSec ||
+                    a.effectiveSchedule != b.effectiveSchedule ||
+                    a.rule.appLabel != b.rule.appLabel ||
+                    a.category.name != b.category.name ||
+                    a.category.colorKey != b.category.colorKey
+            }
+            return true
+        }
+
         fun submitRows(newRows: List<LauncherRow>) {
-            rows.clear()
-            rows.addAll(newRows)
-            notifyDataSetChanged()
+            val sameStructure = rows.size == newRows.size &&
+                rows.indices.all { i -> stableKeyOf(rows[i]) == stableKeyOf(newRows[i]) }
+
+            if (!sameStructure) {
+                rows.clear()
+                rows.addAll(newRows)
+                notifyDataSetChanged()
+                return
+            }
+
+            for (i in newRows.indices) {
+                val oldRow = rows[i]
+                val newRow = newRows[i]
+                if (hasDisplayChanged(oldRow, newRow)) {
+                    rows[i] = newRow
+                    notifyItemChanged(i, PAYLOAD_DYNAMIC_TICK)
+                } else {
+                    rows[i] = newRow
+                }
+            }
         }
 
         fun isHeaderPosition(position: Int): Boolean {
             return position in rows.indices && rows[position] is LauncherRow.CategoryHeader
         }
+
+        override fun getItemId(position: Int): Long = stableKeyOf(rows[position]).hashCode().toLong()
 
         override fun getItemViewType(position: Int): Int {
             return when (rows[position]) {
@@ -1328,6 +1566,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                 }
                 val dot = View(parent.context).apply {
                     layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(8) }
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL }
                 }
                 val tvTitle = TextView(parent.context).apply {
                     textSize = 15.5f
@@ -1344,6 +1583,10 @@ class KidsLauncherActivity : AppCompatActivity() {
                     textSize = 12.5f
                     typeface = Typeface.DEFAULT_BOLD
                     setPadding(dp(10), dp(4), dp(10), dp(4))
+                    background = GradientDrawable().apply {
+                        cornerRadius = 999f
+                        setColor(Color.WHITE)
+                    }
                 }
                 headerRow.addView(dot)
                 headerRow.addView(tvTitle)
@@ -1358,36 +1601,59 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         override fun getItemCount(): Int = rows.size
 
+        override fun onBindViewHolder(
+            holder: RecyclerView.ViewHolder,
+            position: Int,
+            payloads: MutableList<Any>
+        ) {
+            if (payloads.isNotEmpty()) {
+                when (val row = rows[position]) {
+                    is LauncherRow.CategoryHeader -> bindHeader(holder as HeaderVH, row)
+                    is LauncherRow.AppCard -> bindCardDynamic(holder as VH, row.model)
+                }
+                return
+            }
+            onBindViewHolder(holder, position)
+        }
+
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             when (val row = rows[position]) {
-                is LauncherRow.CategoryHeader -> {
-                    val h = holder as HeaderVH
-                    val palette = row.category.palette
-                    h.dot.background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(Color.parseColor(palette.textHex))
-                    }
-                    h.tvTitle.text = row.category.name
-                    h.tvCount.text = "${row.count}"
-                    h.tvUsage.text = row.usageSummary
-                    val usageColor = ContextCompat.getColor(this@KidsLauncherActivity, row.usageColorRes)
-                    h.tvUsage.setTextColor(usageColor)
-                    h.tvUsage.background = GradientDrawable().apply {
-                        cornerRadius = 999f
-                        setColor(Color.WHITE)
-                    }
-                }
-                is LauncherRow.AppCard -> bindCard(holder as VH, row.model)
+                is LauncherRow.CategoryHeader -> bindHeader(holder as HeaderVH, row)
+                is LauncherRow.AppCard -> bindCardFull(holder as VH, row.model)
             }
         }
 
-        private fun bindCard(holder: VH, item: KidCardUiModel) {
-            holder.tvAppName.text = item.rule.appLabel
-            holder.ivAppIcon.setImageDrawable(item.icon)
+        private fun bindHeader(h: HeaderVH, row: LauncherRow.CategoryHeader) {
+            val palette = row.category.palette
+            (h.dot.background as? GradientDrawable)?.setColor(Color.parseColor(palette.textHex))
+            h.tvTitle.text = row.category.name
+            h.tvCount.text = "${row.count}"
+            h.tvUsage.text = row.usageSummary
+            val usageColor = ContextCompat.getColor(this@KidsLauncherActivity, row.usageColorRes)
+            h.tvUsage.setTextColor(usageColor)
+        }
 
+        private fun bindCardFull(holder: VH, item: KidCardUiModel) {
+            if (holder.boundPackageName != item.rule.packageName) {
+                holder.boundPackageName = item.rule.packageName
+                holder.ivAppIcon.setImageDrawable(item.icon)
+            }
+            if (holder.tvAppName.text != item.rule.appLabel) {
+                holder.tvAppName.text = item.rule.appLabel
+            }
+            bindCardDynamic(holder, item)
+        }
+
+        private fun bindCardDynamic(holder: VH, item: KidCardUiModel) {
             val effectivelyOpen = item.isAllowedNow || store.isPermanentUnlocked
-            holder.ivAppIcon.colorFilter = if (effectivelyOpen) null else grayFilter
-            holder.cardRoot.alpha = if (effectivelyOpen) 1.0f else 0.68f
+            val desiredFilter = if (effectivelyOpen) null else grayFilter
+            if (holder.ivAppIcon.colorFilter != desiredFilter) {
+                holder.ivAppIcon.colorFilter = desiredFilter
+            }
+            val desiredAlpha = if (effectivelyOpen) 1.0f else 0.68f
+            if (holder.cardRoot.alpha != desiredAlpha) {
+                holder.cardRoot.alpha = desiredAlpha
+            }
 
             val palette = item.category.palette
             val dotColor = if (effectivelyOpen) {
@@ -1395,14 +1661,19 @@ class KidsLauncherActivity : AppCompatActivity() {
             } else {
                 ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_red)
             }
-            holder.viewCategoryDot.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(dotColor)
-            }
-            holder.tvCategoryBadge.text = when {
+            val dotBg = (holder.viewCategoryDot.background as? GradientDrawable)
+                ?: GradientDrawable().apply { shape = GradientDrawable.OVAL }.also {
+                    holder.viewCategoryDot.background = it
+                }
+            dotBg.setColor(dotColor)
+
+            val badgeText = when {
                 effectivelyOpen -> item.category.name
                 item.blockReason is BlockReason.SleepTime -> "睡眠中"
                 else -> "休息中"
+            }
+            if (holder.tvCategoryBadge.text != badgeText) {
+                holder.tvCategoryBadge.text = badgeText
             }
 
             val totalCapSec = when {
@@ -1412,15 +1683,11 @@ class KidsLauncherActivity : AppCompatActivity() {
             }
             if (!effectivelyOpen) {
                 holder.flProgressTrack.visibility = View.VISIBLE
-                holder.viewProgressFill.background = GradientDrawable().apply {
-                    cornerRadius = 999f
-                    setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_red))
-                }
-                holder.flProgressTrack.post {
-                    val lp = holder.viewProgressFill.layoutParams
-                    lp.width = (holder.flProgressTrack.width * 0.12f).toInt().coerceAtLeast(8)
-                    holder.viewProgressFill.layoutParams = lp
-                }
+                applyProgressFill(
+                    holder,
+                    ratio = 0.12f,
+                    color = ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_red)
+                )
             } else if (totalCapSec > 0 && item.effectiveRemainingSec != null) {
                 val ratio = (item.effectiveRemainingSec.toFloat() / totalCapSec.toFloat()).coerceIn(0.06f, 1f)
                 val barColor = when {
@@ -1428,20 +1695,12 @@ class KidsLauncherActivity : AppCompatActivity() {
                     else -> Color.parseColor(palette.textHex)
                 }
                 holder.flProgressTrack.visibility = View.VISIBLE
-                holder.viewProgressFill.background = GradientDrawable().apply {
-                    cornerRadius = 999f
-                    setColor(barColor)
-                }
-                holder.flProgressTrack.post {
-                    val lp = holder.viewProgressFill.layoutParams
-                    lp.width = (holder.flProgressTrack.width * ratio).toInt().coerceAtLeast(8)
-                    holder.viewProgressFill.layoutParams = lp
-                }
+                applyProgressFill(holder, ratio = ratio, color = barColor)
             } else {
                 holder.flProgressTrack.visibility = View.INVISIBLE
             }
 
-            holder.tvPrimaryStatus.text = if (effectivelyOpen) {
+            val primaryText = if (effectivelyOpen) {
                 val dailyQuota = item.effectiveSchedule.dailyQuotaSec
                 when {
                     item.effectiveRemainingSec != null && dailyQuota > 0 ->
@@ -1460,11 +1719,49 @@ class KidsLauncherActivity : AppCompatActivity() {
                     else -> "当前暂不可用"
                 }
             }
+            if (holder.tvPrimaryStatus.text != primaryText) {
+                holder.tvPrimaryStatus.text = primaryText
+            }
 
             holder.cardRoot.setOnClickListener { onClick(item) }
         }
 
+        private fun applyProgressFill(holder: VH, ratio: Float, color: Int) {
+            val fillBg = (holder.viewProgressFill.background as? GradientDrawable)
+                ?: GradientDrawable().apply { cornerRadius = 999f }.also {
+                    holder.viewProgressFill.background = it
+                }
+            if (holder.lastFillColor != color) {
+                holder.lastFillColor = color
+                fillBg.setColor(color)
+            }
+
+            val trackWidth = holder.flProgressTrack.width
+            if (trackWidth > 0) {
+                val targetWidth = (trackWidth * ratio).toInt().coerceAtLeast(8)
+                val lp = holder.viewProgressFill.layoutParams
+                if (lp.width != targetWidth) {
+                    lp.width = targetWidth
+                    holder.viewProgressFill.layoutParams = lp
+                }
+            } else {
+                holder.flProgressTrack.post {
+                    val measured = holder.flProgressTrack.width
+                    if (measured > 0) {
+                        val targetWidth = (measured * ratio).toInt().coerceAtLeast(8)
+                        val lp = holder.viewProgressFill.layoutParams
+                        if (lp.width != targetWidth) {
+                            lp.width = targetWidth
+                            holder.viewProgressFill.layoutParams = lp
+                        }
+                    }
+                }
+            }
+        }
+
         inner class VH(view: View) : RecyclerView.ViewHolder(view) {
+            var boundPackageName: String? = null
+            var lastFillColor: Int = 0
             val cardRoot: View = view.findViewById(R.id.cardRoot)
             val viewCategoryDot: View = view.findViewById(R.id.viewCategoryDot)
             val tvCategoryBadge: TextView = view.findViewById(R.id.tvCategoryBadge)
@@ -1491,5 +1788,6 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         private const val VIEW_TYPE_HEADER = 0
         private const val VIEW_TYPE_CARD = 1
+        private const val PAYLOAD_DYNAMIC_TICK = "payload_dynamic_tick"
     }
 }

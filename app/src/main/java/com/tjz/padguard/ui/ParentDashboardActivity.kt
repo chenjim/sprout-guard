@@ -28,6 +28,7 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -90,6 +91,26 @@ class ParentDashboardActivity : AppCompatActivity() {
 
     private var currentSection: NavSection = NavSection.OVERVIEW
     private var appFilterKey: String = "ALL" // ALL, OPEN, HIDDEN, or categoryId
+
+    private var pendingHighRiskPurpose: String = ""
+    private var pendingHighRiskCallback: (() -> Unit)? = null
+
+    private val highRiskFaceVerifyLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = pendingHighRiskCallback
+        val purpose = pendingHighRiskPurpose
+        pendingHighRiskCallback = null
+        pendingHighRiskPurpose = ""
+        when (result.resultCode) {
+            RESULT_OK -> callback?.invoke()
+            FaceAuthActivity.RESULT_FALLBACK_PIN -> {
+                if (callback != null) {
+                    showHighRiskPinDialog(purpose, callback)
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -881,13 +902,27 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         addSectionHeader("开发与测试调试")
         val debugCard = createGroupedCard()
+        val hasSimBackup = store.hasSimulationBackup(LocalDate.now())
         addCardActionRow(
             debugCard,
             title = "模拟应用临近超时（快速实测提醒与遮罩）",
-            subtitle = "将指定限时应用的已用时长拨至仅剩 30 秒或 1 分钟，无需苦等 15 分钟即可测试全流程",
+            subtitle = "将指定限时应用的已用时长拨至仅剩 30 秒或 1 分钟，自动备份真实计时以便还原",
             trailingText = "模拟测试"
         ) {
             showSimulateNearTimeoutDialog()
+        }
+        addCardActionRow(
+            debugCard,
+            title = "清理 / 还原模拟测试数据",
+            subtitle = if (hasSimBackup) {
+                "检测到模拟前快照：可一键还原到模拟前真实状态，或清空今日全部计时与冷却"
+            } else {
+                "清空今日全部应用的已用时长与冷却状态，方便重新测试"
+            },
+            trailingText = if (hasSimBackup) "可还原" else "清理计时",
+            addTopDivider = true
+        ) {
+            showCleanupSimulationDialog()
         }
 
         addSectionHeader("设备底层权限与退出")
@@ -1842,10 +1877,56 @@ class ParentDashboardActivity : AppCompatActivity() {
                             target.packageName
                         )
                         KioskController.syncEnforcementPolicies(this)
+                        renderCurrentSection()
                         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                     }
                     .setNegativeButton("取消", null)
                     .show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showCleanupSimulationDialog() {
+        val today = LocalDate.now()
+        val hasBackup = store.hasSimulationBackup(today)
+        val options = if (hasBackup) {
+            arrayOf(
+                "还原到模拟前的真实计时与冷却状态（推荐）",
+                "清空今日全部应用的计时与冷却（全部归零）"
+            )
+        } else {
+            arrayOf(
+                "清空今日全部应用的计时与冷却（全部归零）"
+            )
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("清理 / 还原模拟测试数据")
+            .setItems(options) { _, which ->
+                if (hasBackup && which == 0) {
+                    val ok = store.restoreSimulationBackup(today)
+                    if (ok) {
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "还原模拟前真实计时",
+                            "已从模拟快照恢复今日真实计时与冷却状态"
+                        )
+                        KioskController.syncEnforcementPolicies(this)
+                        renderCurrentSection()
+                        Toast.makeText(this, "已还原到模拟前的真实计时状态", Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    store.clearAllTodayStates()
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        "清空今日全部测试计时与冷却",
+                        "家长在调试菜单清空了今日所有应用的运行时长与冷却状态"
+                    )
+                    KioskController.syncEnforcementPolicies(this)
+                    renderCurrentSection()
+                    Toast.makeText(this, "已清空今日全部计时与冷却状态", Toast.LENGTH_LONG).show()
+                }
             }
             .setNegativeButton("取消", null)
             .show()
@@ -1969,21 +2050,93 @@ class ParentDashboardActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun verifyParentForHighRiskAction(purpose: String, onVerified: () -> Unit) {
+        if (ParentFaceStore.get(this).isReadyForFaceUnlock()) {
+            pendingHighRiskPurpose = purpose
+            pendingHighRiskCallback = onVerified
+            val intent = Intent(this, FaceAuthActivity::class.java).apply {
+                putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_VERIFY)
+                putExtra(FaceAuthActivity.EXTRA_PURPOSE, purpose)
+            }
+            highRiskFaceVerifyLauncher.launch(intent)
+            return
+        }
+        showHighRiskPinDialog(purpose, onVerified)
+    }
+
+    private fun showHighRiskPinDialog(purpose: String, onVerified: () -> Unit) {
+        ApplePinDialog.show(
+            context = this,
+            title = "高危操作二次验证",
+            subtitle = "请输入家长密码确认：$purpose",
+            fixedLength = 6,
+            maskDigits = true,
+            minLength = 4,
+            maxLength = 8
+        ) { pin, dismiss, showError ->
+            if (store.verifyPin(pin)) {
+                AuditLogStore.get(this).logEvent(AuditEventType.PIN_SUCCESS, "高危操作二次验证通过", "用途：$purpose")
+                dismiss()
+                onVerified()
+            } else {
+                AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "高危操作二次验证失败", "用途：$purpose")
+                showError("家长密码错误，请重试")
+            }
+        }
+    }
+
     private fun confirmReleaseDeviceOwner() {
-        AlertDialog.Builder(this)
-            .setTitle("确认解除 Device Owner 管控？")
-            .setMessage("解除后将恢复全部挂起应用、释放默认桌面锁定并允许直接卸载本软件。")
-            .setPositiveButton("确认解除") { _, _ ->
-                val ok = KioskController.releaseDeviceOwnerForUninstall(this)
-                if (ok) {
-                    Toast.makeText(this, "已彻底解除管控，现在可自由卸载或还原平板", Toast.LENGTH_LONG).show()
-                    renderCurrentSection()
-                } else {
-                    Toast.makeText(this, "解除失败或当前非 Device Owner 状态", Toast.LENGTH_SHORT).show()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(18), dp(22), dp(8))
+        }
+
+        val warnBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor("#FDECEB"))
+                setStroke(dp(1), ContextCompat.getColor(this@ParentDashboardActivity, R.color.apple_red))
+            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        warnBanner.addView(TextView(this).apply {
+            text = "高危警告：将清除 ADB 最高授权"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.apple_red))
+        })
+        warnBanner.addView(TextView(this).apply {
+            text = "• 解除后无法在平板上直接重新开启，必须重新连电脑用 ADB 授权；\n" +
+                "• 将释放默认桌面锁定、取消防卸载并恢复所有挂起应用；\n" +
+                "• 如果只是想暂时自由使用原桌面，请改用「今日概览 → 永久解开管控」（不会掉授权）。"
+            textSize = 13f
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary))
+            setPadding(0, dp(8), 0, 0)
+        })
+        box.addView(warnBanner)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("解除 Device Owner 管控？")
+            .setView(box)
+            .setPositiveButton("已知晓风险，验证身份") { _, _ ->
+                verifyParentForHighRiskAction("解除 Device Owner 最高权限") {
+                    val ok = KioskController.releaseDeviceOwnerForUninstall(this)
+                    if (ok) {
+                        Toast.makeText(this, "已彻底解除管控，现在可自由卸载或还原平板", Toast.LENGTH_LONG).show()
+                        renderCurrentSection()
+                    } else {
+                        Toast.makeText(this, "解除失败或当前非 Device Owner 状态", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
             .setNegativeButton("取消", null)
-            .show()
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
+            ContextCompat.getColor(this, R.color.apple_red)
+        )
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

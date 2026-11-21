@@ -433,6 +433,72 @@ object KioskController {
     fun getSystemHomePackageName(context: Context): String? =
         OemCompatibility.getSystemHomePackageName(context)
 
+    fun getScreenBrightness(context: Context): Int {
+        return runCatching {
+            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+        }.getOrDefault(128).coerceIn(10, 255)
+    }
+
+    fun isAutoBrightnessEnabled(context: Context): Boolean {
+        return runCatching {
+            Settings.System.getInt(
+                context.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            ) == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 通过 Device Owner 原生 API 修改系统自动亮度开关，无需开放系统控制中心下拉栏。
+     */
+    fun setAutoBrightnessEnabled(context: Context, enabled: Boolean): Boolean {
+        val modeVal = if (enabled) {
+            Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+        } else {
+            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+        }
+        val dpm = context.getSystemService(DevicePolicyManager::class.java)
+        if (dpm != null && dpm.isDeviceOwnerApp(context.packageName)) {
+            val admin = GuardDeviceAdminReceiver.getComponentName(context)
+            return runCatching {
+                dpm.setSystemSetting(admin, Settings.System.SCREEN_BRIGHTNESS_MODE, modeVal.toString())
+                true
+            }.getOrDefault(false)
+        }
+        return runCatching {
+            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, modeVal)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 通过 Device Owner 原生 API 调节屏幕亮度（10..255，保留最低可读亮度防止误拖黑屏）。
+     */
+    fun setScreenBrightness(context: Context, brightness: Int): Boolean {
+        val clamped = brightness.coerceIn(10, 255)
+        val dpm = context.getSystemService(DevicePolicyManager::class.java)
+        if (dpm != null && dpm.isDeviceOwnerApp(context.packageName)) {
+            val admin = GuardDeviceAdminReceiver.getComponentName(context)
+            return runCatching {
+                dpm.setSystemSetting(
+                    admin,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL.toString()
+                )
+                dpm.setSystemSetting(admin, Settings.System.SCREEN_BRIGHTNESS, clamped.toString())
+                true
+            }.getOrDefault(false)
+        }
+        return runCatching {
+            Settings.System.putInt(
+                context.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            )
+            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, clamped)
+        }.getOrDefault(false)
+    }
+
     private fun homeIntentFilter(): IntentFilter = IntentFilter(Intent.ACTION_MAIN).apply {
         addCategory(Intent.CATEGORY_HOME)
         addCategory(Intent.CATEGORY_DEFAULT)

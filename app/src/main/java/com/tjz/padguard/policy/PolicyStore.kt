@@ -643,6 +643,7 @@ class PolicyStore private constructor(appContext: Context) {
     /**
      * 调试测试专用：将指定应用（或其共享分类）已用时长拨至距离超时仅剩 reserveSec 秒（如 30 秒或 60 秒），
      * 便于家长快速实测到期提醒、自动踢回桌面遮罩与强制冷却倒计时。
+     * 首次模拟时会自动备份当日真实计时状态，便于测试完成后一键还原。
      */
     fun simulateNearTimeout(
         packageName: String,
@@ -659,10 +660,19 @@ class PolicyStore private constructor(appContext: Context) {
             return "「${rule.appLabel}」当前为不限时规则，无需模拟超时"
         }
 
+        val todayKey = today.toString()
+        if (!hasSimulationBackupLocked(todayKey)) {
+            val rawSnapshot = prefs.getString(KEY_STATES_JSON, "{}") ?: "{}"
+            prefs.edit()
+                .putString(KEY_SIMULATION_BACKUP_JSON, rawSnapshot)
+                .putString(KEY_SIMULATION_BACKUP_DATE, todayKey)
+                .apply()
+        }
+
         val stateKey = stateKeyFor(rule, category)
         val all = getAllStates().toMutableMap()
-        val cur = all[stateKey]?.takeIf { it.dateKey == today.toString() }
-            ?: AppRuntimeState(stateKey, today.toString())
+        val cur = all[stateKey]?.takeIf { it.dateKey == todayKey }
+            ?: AppRuntimeState(stateKey, todayKey)
         val safeReserve = reserveSec.coerceIn(10, 300)
 
         val nextSessionUsed = if (eff.singleSessionLimitSec > 0) {
@@ -677,7 +687,7 @@ class PolicyStore private constructor(appContext: Context) {
         }
 
         all[stateKey] = cur.copy(
-            dateKey = today.toString(),
+            dateKey = todayKey,
             todayUsedSec = nextTodayUsed,
             currentSessionUsedSec = nextSessionUsed,
             lastForegroundEpochSec = nowEpochSec,
@@ -690,6 +700,37 @@ class PolicyStore private constructor(appContext: Context) {
         }
         saveStates(all)
         return "已将「${rule.appLabel}」模拟为仅剩 ${safeReserve} 秒到期，打开即可实测提醒与遮罩"
+    }
+
+    private fun hasSimulationBackupLocked(todayKey: String): Boolean {
+        return prefs.getString(KEY_SIMULATION_BACKUP_DATE, null) == todayKey &&
+            prefs.contains(KEY_SIMULATION_BACKUP_JSON)
+    }
+
+    fun hasSimulationBackup(today: LocalDate): Boolean = synchronized(lock) {
+        hasSimulationBackupLocked(today.toString())
+    }
+
+    /** 还原到模拟测试前的真实计时与冷却快照 */
+    fun restoreSimulationBackup(today: LocalDate): Boolean = synchronized(lock) {
+        val todayKey = today.toString()
+        if (!hasSimulationBackupLocked(todayKey)) return false
+        val snapshot = prefs.getString(KEY_SIMULATION_BACKUP_JSON, "{}") ?: "{}"
+        prefs.edit()
+            .putString(KEY_STATES_JSON, snapshot)
+            .remove(KEY_SIMULATION_BACKUP_JSON)
+            .remove(KEY_SIMULATION_BACKUP_DATE)
+            .apply()
+        true
+    }
+
+    /** 清空今日全部应用/分类的计时、冷却与临时放行状态（用于测试后彻底归零） */
+    fun clearAllTodayStates() = synchronized(lock) {
+        prefs.edit()
+            .putString(KEY_STATES_JSON, "{}")
+            .remove(KEY_SIMULATION_BACKUP_JSON)
+            .remove(KEY_SIMULATION_BACKUP_DATE)
+            .apply()
     }
 
     companion object {
@@ -725,6 +766,8 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_MIGRATED_AUDIO_CATEGORY = "migrated_audio_category_v1"
         private const val KEY_RULES_JSON = "app_rules_json"
         private const val KEY_STATES_JSON = "app_states_json"
+        private const val KEY_SIMULATION_BACKUP_JSON = "debug_simulation_backup_states_json"
+        private const val KEY_SIMULATION_BACKUP_DATE = "debug_simulation_backup_date"
 
         @Volatile
         private var instance: PolicyStore? = null
