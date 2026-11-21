@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>青芽 SproutTime — 开源 Android 手机 &amp; 平板专注成长桌面</title>
+  <meta name="description" content="免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 全品牌 Android 通用" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%2334C759'/%3E%3Cstop offset='100%25' stop-color='%23007AFF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M32 46V27M32 32c-7 0-12-5-12-12 7 0 12 5 12 12zm0-4c7 0 12-5 12-12-7 0-12 5-12 12z' stroke='%23fff' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
+  <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js" defer></script>
+  <style>
+    :root {
+      --bg-canvas: #F5F5F7;
+      --bg-card: #FFFFFF;
+      --bg-pill: #E8E8ED;
+      --ink-primary: #1D1D1F;
+      --ink-secondary: #6E6E73;
+      --ink-tertiary: #86868B;
+      --brand-blue: #007AFF;
+      --brand-blue-hover: #0066D6;
+      --brand-green: #34C759;
+      --border-hairline: rgba(0, 0, 0, 0.08);
+      --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.045), 0 1px 3px rgba(0, 0, 0, 0.03);
+      --shadow-hero: 0 22px 54px rgba(0, 122, 255, 0.10), 0 4px 14px rgba(0, 0, 0, 0.04);
+      --radius-xl: 28px;
+      --radius-lg: 20px;
+      --radius-md: 14px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-font-smoothing: antialiased; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      line-height: 1.55;
+      overflow-x: hidden;
+    }
+
+    .navbar {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      backdrop-filter: saturate(180%) blur(20px);
+      -webkit-backdrop-filter: saturate(180%) blur(20px);
+      background: rgba(245, 245, 247, 0.82);
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .nav-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--ink-primary); }
+
+    .brand-icon {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: linear-gradient(135deg, #34C759 0%, #007AFF 100%);
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 12px rgba(52, 199, 89, 0.28);
+      flex-shrink: 0;
+    }
+
+    .brand-title { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand-sub { font-size: 12px; color: var(--ink-secondary); font-weight: 500; }
+
+    .nav-links { display: flex; align-items: center; gap: 22px; }
+    .nav-links a { text-decoration: none; color: var(--ink-secondary); font-size: 14px; font-weight: 500; transition: color 0.2s; }
+    .nav-links a:hover { color: var(--ink-primary); }
+
+    .nav-cta {
+      background: var(--ink-primary);
+      color: #FFFFFF !important;
+      padding: 7px 16px;
+      border-radius: 999px;
+      font-size: 13px !important;
+      font-weight: 600 !important;
+      transition: transform 0.15s, background 0.2s !important;
+    }
+    .nav-cta:hover { background: #333336; transform: translateY(-1px); }
+
+    .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+    .hero { padding: 56px 0 36px; text-align: center; }
+
+    .hero-eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: #FFFFFF; border: 1px solid var(--border-hairline);
+      padding: 6px 14px; border-radius: 999px;
+      font-size: 13px; font-weight: 600; color: var(--brand-green);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
+      margin-bottom: 20px;
+    }
+
+    .pulse-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: var(--brand-green);
+      box-shadow: 0 0 0 4px rgba(52, 199, 89, 0.18);
+    }
+
+    .hero h1 {
+      font-size: clamp(32px, 5vw, 52px);
+      font-weight: 800; letter-spacing: -0.03em; line-height: 1.15;
+      margin-bottom: 16px;
+      background: linear-gradient(180deg, #1D1D1F 0%, #424245 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+
+    .hero-desc { max-width: 680px; margin: 0 auto 36px; font-size: 17px; color: var(--ink-secondary); }
+
+    .download-card {
+      background: var(--bg-card);
+      border-radius: var(--radius-xl);
+      border: 1px solid var(--border-hairline);
+      box-shadow: var(--shadow-hero);
+      padding: 32px;
+      text-align: left;
+      display: grid;
+      grid-template-columns: 1.45fr 0.75fr;
+      gap: 32px;
+      align-items: center;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .download-card::before {
+      content: ""; position: absolute; top: -120px; right: -120px;
+      width: 320px; height: 320px;
+      background: radial-gradient(circle, rgba(0, 122, 255, 0.08) 0%, rgba(52, 199, 89, 0.04) 45%, transparent 70%);
+      pointer-events: none;
+    }
+
+    .release-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+    .badge { display: inline-flex; align-items: center; gap: 5px; padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .badge-latest { background: rgba(52, 199, 89, 0.14); color: #1E8E3E; }
+    .badge-arch { background: rgba(0, 122, 255, 0.10); color: var(--brand-blue); }
+    .badge-sdk { background: var(--bg-pill); color: var(--ink-secondary); }
+
+    .release-title { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 8px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+    .release-code { font-size: 14px; font-weight: 600; color: var(--ink-tertiary); }
+
+    .release-notes {
+      background: var(--bg-canvas); border-radius: var(--radius-md);
+      padding: 12px 16px; font-size: 14px; color: var(--ink-secondary);
+      margin-bottom: 20px; border: 1px solid rgba(0, 0, 0, 0.04); word-break: break-word;
+    }
+
+    .action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
+
+    .btn-primary {
+      display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+      background: var(--brand-blue); color: #FFFFFF; text-decoration: none;
+      font-size: 16px; font-weight: 600; padding: 14px 26px; border-radius: 16px;
+      box-shadow: 0 8px 20px rgba(0, 122, 255, 0.28);
+      transition: transform 0.15s, background 0.2s, box-shadow 0.2s;
+      cursor: pointer; border: none;
+    }
+    .btn-primary:hover { background: var(--brand-blue-hover); transform: translateY(-1px); box-shadow: 0 12px 26px rgba(0, 122, 255, 0.34); }
+    .btn-primary[aria-disabled="true"] { opacity: 0.6; pointer-events: none; }
+
+    .btn-secondary {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      background: var(--bg-canvas); color: var(--ink-primary); text-decoration: none;
+      font-size: 14px; font-weight: 600; padding: 14px 18px; border-radius: 16px;
+      border: 1px solid var(--border-hairline); cursor: pointer;
+      transition: background 0.2s, transform 0.15s;
+    }
+    .btn-secondary:hover { background: #EBEBF0; transform: translateY(-1px); }
+
+    .meta-strip { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px; color: var(--ink-tertiary); }
+    .meta-item { display: inline-flex; align-items: center; gap: 6px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+
+    .qr-panel {
+      background: var(--bg-canvas); border-radius: var(--radius-lg); padding: 22px;
+      text-align: center; border: 1px solid rgba(0, 0, 0, 0.05);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+    }
+
+    .qr-box {
+      width: 168px; height: 168px; background: #FFFFFF; border-radius: 16px; padding: 10px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.05);
+      display: flex; align-items: center; justify-content: center; margin-bottom: 12px;
+    }
+    .qr-box canvas, .qr-box img { max-width: 100%; max-height: 100%; display: block; }
+    .qr-title { font-size: 13px; font-weight: 600; color: var(--ink-primary); margin-bottom: 2px; }
+    .qr-sub { font-size: 12px; color: var(--ink-secondary); }
+
+    .section { padding: 44px 0; }
+    .section-header { margin-bottom: 24px; }
+    .section-header h2 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 6px; }
+    .section-header p { font-size: 15px; color: var(--ink-secondary); }
+
+    .bento-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .bento-card {
+      background: var(--bg-card); border-radius: var(--radius-lg); padding: 24px;
+      border: 1px solid var(--border-hairline); box-shadow: var(--shadow-card);
+      transition: transform 0.2s, box-shadow 0.2s;
+    }
+    .bento-card:hover { transform: translateY(-2px); box-shadow: 0 14px 34px rgba(0, 0, 0, 0.065); }
+    .bento-icon { width: 42px; height: 42px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 20px; margin-bottom: 14px; }
+    .bento-card h3 { font-size: 17px; font-weight: 700; margin-bottom: 8px; letter-spacing: -0.01em; }
+    .bento-card p { font-size: 14px; color: var(--ink-secondary); line-height: 1.6; }
+
+    .guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .guide-card {
+      background: var(--bg-card); border-radius: var(--radius-lg); padding: 26px;
+      border: 1px solid var(--border-hairline); box-shadow: var(--shadow-card);
+    }
+    .guide-tag { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 8px; margin-bottom: 12px; }
+    .guide-card h3 { font-size: 19px; font-weight: 700; margin-bottom: 10px; }
+    .guide-card ol { padding-left: 20px; color: var(--ink-secondary); font-size: 14px; display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+
+    .code-block {
+      background: #1D1D1F; color: #F5F5F7; border-radius: 14px; padding: 14px 16px;
+      font-size: 12.5px; overflow-x: auto; position: relative; line-height: 1.6;
+    }
+    .copy-mini {
+      position: absolute; top: 10px; right: 10px;
+      background: rgba(255, 255, 255, 0.14); color: #FFFFFF; border: none;
+      border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .copy-mini:hover { background: rgba(255, 255, 255, 0.25); }
+
+    .table-wrap {
+      background: var(--bg-card); border-radius: var(--radius-lg);
+      border: 1px solid var(--border-hairline); box-shadow: var(--shadow-card); overflow-x: auto;
+    }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: 14px; }
+    th { background: #FAFAFC; padding: 14px 20px; font-weight: 600; color: var(--ink-secondary); border-bottom: 1px solid var(--border-hairline); white-space: nowrap; }
+    td { padding: 14px 20px; border-bottom: 1px solid var(--border-hairline); color: var(--ink-primary); }
+    tr:last-child td { border-bottom: none; }
+    .status-pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: rgba(52, 199, 89, 0.14); color: #1E8E3E; white-space: nowrap; }
+
+    .history-list {
+      background: var(--bg-card); border-radius: var(--radius-lg);
+      border: 1px solid var(--border-hairline); box-shadow: var(--shadow-card);
+    }
+    .history-item {
+      padding: 16px 22px; display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; border-bottom: 1px solid var(--border-hairline); flex-wrap: wrap;
+    }
+    .history-item:last-child { border-bottom: none; }
+    .history-ver { font-weight: 700; font-size: 15px; }
+    .history-pkg { font-size: 13px; color: var(--ink-secondary); }
+    .link-btn {
+      color: var(--brand-blue); text-decoration: none; font-size: 13px; font-weight: 600;
+      padding: 6px 14px; border-radius: 10px; background: rgba(0, 122, 255, 0.08); transition: background 0.15s;
+    }
+    .link-btn:hover { background: rgba(0, 122, 255, 0.16); }
+
+    .toast {
+      position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%) translateY(20px);
+      background: rgba(29, 29, 31, 0.92); color: #FFFFFF; padding: 10px 20px; border-radius: 999px;
+      font-size: 13px; font-weight: 500; opacity: 0; pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s; z-index: 999; backdrop-filter: blur(10px);
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    footer { text-align: center; padding: 36px 24px 48px; font-size: 13px; color: var(--ink-tertiary); }
+    footer a { color: var(--ink-secondary); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+
+    @media (max-width: 860px) {
+      .download-card { grid-template-columns: 1fr; padding: 24px; }
+      .bento-grid, .guide-grid { grid-template-columns: 1fr; }
+      .nav-links a:not(.nav-cta) { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="navbar">
+    <div class="nav-inner">
+      <a href="#" class="brand">
+        <div class="brand-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 20V10" />
+            <path d="M12 14c-4.5 0-7.5-3-7.5-7.5C9 6.5 12 9.5 12 14z" />
+            <path d="M12 11c4.5 0 7.5-3 7.5-7.5C15 3.5 12 6.5 12 11z" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">青芽 SproutTime</div>
+          <div class="brand-sub">PadTimeGuard 官方分发门户</div>
+        </div>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">核心特性</a>
+        <a href="#install">激活指引</a>
+        <a href="#devices">设备兼容</a>
+        <a href="#history">历史版本</a>
+        <a href="https://gitlab.com/tjz-cqw-group/pad-time-guard" target="_blank" rel="noopener" class="nav-cta">GitLab 源码仓库 ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div class="hero-eyebrow">
+        <span class="pulse-dot"></span>
+        <span>与 GitLab CI/CD 实时同步 · 每次构建自动刷新</span>
+      </div>
+      <h1>把闲置 Android 手机与平板<br />变成孩子专属专注成长设备</h1>
+      <p class="hero-desc">
+        免 Root · 官方企业级 Device Owner 硬件防退出 · Apple iPadOS/iOS 极简美学 · 局域网/Tailscale E2EE 远程家长控制台
+      </p>
+
+      <div class="download-card" id="latest-card">
+        <div>
+          <div class="release-badges">
+            <span class="badge badge-latest" id="sync-status">● 正在同步最新构建...</span>
+            <span class="badge badge-arch">arm64-v8a 正式签名版</span>
+            <span class="badge badge-sdk">Android 9 ~ 16 (API 28+)</span>
+          </div>
+
+          <div class="release-title">
+            <span id="ver-name">青芽 PadTimeGuard</span>
+            <span class="release-code" id="ver-code"></span>
+          </div>
+
+          <div class="release-notes" id="ver-notes">
+            正在从 GitLab OTA 清单拉取最新构建信息...
+          </div>
+
+          <div class="action-row">
+            <a id="btn-download" href="https://gitlab.com/altjz/apk-dist/-/packages" class="btn-primary" aria-disabled="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span id="btn-download-text">加载下载直链中...</span>
+            </a>
+
+            <button type="button" class="btn-secondary" id="btn-copy-url">复制 APK 直链</button>
+            <button type="button" class="btn-secondary" id="btn-copy-manifest">复制 OTA 清单地址</button>
+          </div>
+
+          <div class="meta-strip">
+            <span class="meta-item">安装包体积：<strong id="ver-size">--</strong></span>
+            <span class="meta-item">SHA-256：<span class="mono" id="ver-sha">--</span></span>
+          </div>
+        </div>
+
+        <div class="qr-panel">
+          <div class="qr-box" id="qr-container">
+            <span style="font-size:12px;color:#86868B;">生成二维码中...</span>
+          </div>
+          <div class="qr-title">手机 / 平板扫码直装</div>
+          <div class="qr-sub">相机或浏览器扫码直接下载最新 APK</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="section-header">
+        <h2>为什么选择青芽 (SproutTime)？</h2>
+        <p>专为家庭真实用机场景打磨，兼顾严谨控时与零阻力日常体验</p>
+      </div>
+      <div class="bento-grid">
+        <div class="bento-card">
+          <div class="bento-icon" style="background:rgba(0,122,255,0.1);color:#007AFF;">⏱️</div>
+          <h3>四维精准控时引擎</h3>
+          <p>支持「单次上限 + 强制冷却绑定」（如看 15 分钟休息 25 分钟）、防切桌面刷零合并窗口、分类共享计时池及睡眠保护时段。</p>
+        </div>
+        <div class="bento-card">
+          <div class="bento-icon" style="background:rgba(52,199,89,0.12);color:#28A745;">🛡️</div>
+          <h3>Device Owner 硬件级防退</h3>
+          <p>基于 Android 原生企业级 LockTaskMode，免 Root 接管桌面与导航栏，禁止卸载、禁止改系统时间，且提供双音量键 5 秒物理急救逃生舱。</p>
+        </div>
+        <div class="bento-card">
+          <div class="bento-icon" style="background:rgba(88,86,214,0.12);color:#5856D6;">📡</div>
+          <h3>局域网 / Tailscale E2EE 遥控</h3>
+          <p>v3.15.0 新增端到端加密远程控制台，家长无需拿回设备即可远程加时、切换学习/娱乐情景、查看使用统计或一键触发临时解锁。</p>
+        </div>
+        <div class="bento-card">
+          <div class="bento-icon" style="background:rgba(255,149,0,0.12);color:#FF9500;">🎵</div>
+          <h3>音乐听书软拦截 + 迷你播控</h3>
+          <p>QQ 音乐等前台刷满额度踢回桌面但绝不掐断后台播歌；桌面自动浮现迷你播控胶囊，显示歌名与歌手，免进前台切歌暂停。</p>
+        </div>
+        <div class="bento-card">
+          <div class="bento-icon" style="background:rgba(255,45,85,0.1);color:#FF2D55;">👤</div>
+          <h3>多家长离线刷脸 + 6 位 TOTP</h3>
+          <p>内置 CameraX + ML Kit 离线人脸特征与眨眼活体检测（纯本地不传云端）；人在外地亦可生成 6 位离线 TOTP 口令临时放行。</p>
+        </div>
+        <div class="bento-card">
+          <div class="bento-icon" style="background:rgba(50,173,230,0.12);color:#0099CC;">📱</div>
+          <h3>平板 &amp; 手机双端自适应</h3>
+          <p>大屏平板呈现 iPadOS 单行状态顶栏与 4 列分组白卡；手机端（如小米 MIX 2S）自动切换 iOS 紧凑双行顶栏与 2 列布局。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="install">
+      <div class="section-header">
+        <h2>快速安装与 Device Owner 激活</h2>
+        <p>首次部署需通过电脑 ADB 授予设备所有者权限（仅需 1 分钟，后续支持 App 内静默 OTA 自动升级）</p>
+      </div>
+      <div class="guide-grid">
+        <div class="guide-card">
+          <span class="guide-tag" style="background:rgba(52,199,89,0.14);color:#1E8E3E;">推荐方式 · 命令行一键脚本</span>
+          <h3>下载 APK 后连接 USB 一键激活</h3>
+          <ol>
+            <li>在设备「设置 → 账号」<strong>临时退出所有已登录账号</strong>（小米/OPPO/vivo/Google 等），并关闭「应用双开/分身」（激活完成后可立刻登回）。</li>
+            <li>开启「开发者选项 → <strong>USB 调试</strong>」；小米/红米需额外开启「<strong>USB 调试（安全设置）</strong>」。</li>
+            <li>连接电脑运行激活命令（或在家长设置中随时一键解除管控并卸载）：</li>
+          </ol>
+          <div class="code-block mono">
+            <button type="button" class="copy-mini" onclick="copyText('adb install -r pad-time-guard.apk && adb shell dpm set-device-owner com.tjz.padguard/.admin.GuardDeviceAdminReceiver', '已复制 ADB 安装与激活命令')">复制命令</button>
+            adb install -r pad-time-guard.apk<br />
+            adb shell dpm set-device-owner com.tjz.padguard/.admin.GuardDeviceAdminReceiver
+          </div>
+        </div>
+
+        <div class="guide-card">
+          <span class="guide-tag" style="background:rgba(0,122,255,0.12);color:#007AFF;">零基础方式 · AI Agent 自动代办</span>
+          <h3>让 Cursor / Claude Code / Antigravity 帮你装</h3>
+          <ol>
+            <li>用数据线把 Android 手机或平板连上电脑。</li>
+            <li>复制仓库内 <span class="mono">docs/AGENT_SETUP_PROMPT.md</span> 的引导词发给任意桌面 AI Agent。</li>
+            <li>Agent 会自动检测系统环境、安装 <span class="mono">adb</span>、识别设备品牌并逐步引导你开启对应开关，全自动完成安装与授权。</li>
+          </ol>
+          <a href="https://gitlab.com/tjz-cqw-group/pad-time-guard/-/blob/main/docs/AGENT_SETUP_PROMPT.md" target="_blank" rel="noopener" class="link-btn">查看完整 AI Agent 引导词 ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="devices">
+      <div class="section-header">
+        <h2>全品牌设备兼容性</h2>
+        <p>内置 OemCompatibility 厂商适配层，覆盖主流 Android 平板与手机</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>品牌 / 设备系列</th>
+              <th>兼容状态</th>
+              <th>激活与使用说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>小米 / 红米（HyperOS 1/2/3 &amp; MIUI）</strong><br /><span style="font-size:12px;color:var(--ink-secondary);">如小米平板 5 / 7 Pro、小米 MIX 2S</span></td>
+              <td><span class="status-pill">深度适配</span></td>
+              <td>开发者选项需同时开启「USB 调试」与「USB 调试（安全设置）」；LockTask 下可开启内置无障碍边缘手势恢复侧滑返回。</td>
+            </tr>
+            <tr>
+              <td><strong>联想小新 Pad / Y700（ZUI）</strong></td>
+              <td><span class="status-pill">高兼容</span></td>
+              <td>临时退出联想/Google 账号后标准 ADB 命令一键激活，第三方桌面限制宽松。</td>
+            </tr>
+            <tr>
+              <td><strong>三星 Galaxy Tab / 手机（One UI）</strong></td>
+              <td><span class="status-pill">高兼容</span></td>
+              <td>临时退出三星/Google 账号，确认未启用 Knox 安全文件夹即可一键激活。</td>
+            </tr>
+            <tr>
+              <td><strong>OPPO / 一加（ColorOS）&amp; vivo（OriginOS）</strong></td>
+              <td><span class="status-pill">可用</span></td>
+              <td>需开启「禁止权限监控 / USB 安全调试」并彻底退出品牌账号、关闭应用分身。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section" id="history">
+      <div class="section-header">
+        <h2>Package Registry 归档与仓库其他应用</h2>
+        <p>所有历史版本均永久保留在 GitLab Package Registry 中，随时可回退下载</p>
+      </div>
+      <div class="history-list" id="pkg-history-list">
+        <div class="history-item">
+          <div>
+            <div class="history-ver">青芽 PadTimeGuard 全部历史构建包</div>
+            <div class="history-pkg">GitLab Generic Package Registry · 按版本号与 Commit SHA 归档</div>
+          </div>
+          <a href="https://gitlab.com/altjz/apk-dist/-/packages" target="_blank" rel="noopener" class="link-btn">打开 Package Registry 列表 ↗</a>
+        </div>
+        <div class="history-item">
+          <div>
+            <div class="history-ver">学习小站 (StudyShell) Releases</div>
+            <div class="history-pkg">同仓库 Releases 页面下发布的配套客户端</div>
+          </div>
+          <a href="https://gitlab.com/altjz/apk-dist/-/releases" target="_blank" rel="noopener" class="link-btn">查看 StudyShell Releases ↗</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>
+      青芽 (SproutTime / PadTimeGuard) · 开源 Android 专注成长桌面 &nbsp;|&nbsp;
+      <a href="https://gitlab.com/tjz-cqw-group/pad-time-guard" target="_blank" rel="noopener">GitLab 源码</a> &nbsp;·&nbsp;
+      <a href="https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json" target="_blank" rel="noopener">OTA version.json</a>
+    </p>
+  </footer>
+
+  <div class="toast" id="toast">已复制到剪贴板</div>
+
+  <script>
+    const MANIFEST_URL = 'https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json';
+    const GITLAB_API_PACKAGES = 'https://gitlab.com/api/v4/projects/88703576/packages?package_name=pad-time-guard&order_by=created_at&sort=desc&per_page=6';
+    let currentApkUrl = '';
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+    }
+
+    function copyText(text, successMsg) {
+      if (!text) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(successMsg)).catch(() => fallbackCopy(text, successMsg));
+      } else {
+        fallbackCopy(text, successMsg);
+      }
+    }
+
+    function fallbackCopy(text, successMsg) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast(successMsg);
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes || isNaN(bytes)) return '--';
+      const mb = bytes / (1024 * 1024);
+      return mb.toFixed(2) + ' MB (' + bytes.toLocaleString() + ' B)';
+    }
+
+    function renderQrCode(url) {
+      const container = document.getElementById('qr-container');
+      if (!url) return;
+      if (window.QRCode && typeof window.QRCode.toCanvas === 'function') {
+        container.innerHTML = '';
+        const canvas = document.createElement('canvas');
+        window.QRCode.toCanvas(canvas, url, { width: 148, margin: 1, color: { dark: '#1D1D1F', light: '#FFFFFF' } }, function (err) {
+          if (!err) {
+            container.appendChild(canvas);
+          } else {
+            renderFallbackQrImg(container, url);
+          }
+        });
+      } else {
+        renderFallbackQrImg(container, url);
+      }
+    }
+
+    function renderFallbackQrImg(container, url) {
+      const img = document.createElement('img');
+      img.alt = 'APK 下载二维码';
+      img.src = 'https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=' + encodeURIComponent(url);
+      container.innerHTML = '';
+      container.appendChild(img);
+    }
+
+    async function loadLatestRelease() {
+      const statusEl = document.getElementById('sync-status');
+      const verNameEl = document.getElementById('ver-name');
+      const verCodeEl = document.getElementById('ver-code');
+      const verNotesEl = document.getElementById('ver-notes');
+      const verSizeEl = document.getElementById('ver-size');
+      const verShaEl = document.getElementById('ver-sha');
+      const btnDownload = document.getElementById('btn-download');
+      const btnText = document.getElementById('btn-download-text');
+
+      try {
+        const res = await fetch(MANIFEST_URL + '?t=' + Date.now(), { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+
+        currentApkUrl = data.apk_url || '';
+        statusEl.textContent = '● 最新正式版已就绪';
+        verNameEl.textContent = '青芽 v' + (data.versionName || 'Latest');
+        verCodeEl.textContent = data.versionCode ? '(Build ' + data.versionCode + ')' : '';
+        verNotesEl.textContent = data.notes || '已通过 GitLab CI 自动化测试与签名校验';
+        verSizeEl.textContent = formatBytes(data.size);
+        verShaEl.textContent = data.sha256 ? (data.sha256.slice(0, 16) + '...' + data.sha256.slice(-12)) : '--';
+        verShaEl.title = data.sha256 || '';
+
+        if (currentApkUrl) {
+          btnDownload.href = currentApkUrl;
+          btnDownload.setAttribute('download', data.apk || 'pad-time-guard.apk');
+          btnDownload.removeAttribute('aria-disabled');
+          btnText.textContent = '立即下载 ' + (data.apk || ('v' + data.versionName + '.apk'));
+          renderQrCode(currentApkUrl);
+        }
+      } catch (err) {
+        statusEl.textContent = '● 实时清单加载受限（可前往仓库列表下载）';
+        statusEl.style.background = 'rgba(255,149,0,0.14)';
+        statusEl.style.color = '#C96A00';
+        verNotesEl.textContent = '无法直接读取 version.json（' + err.message + '），请点击下方按钮前往 GitLab Package Registry 下载最新构建包。';
+        btnDownload.href = 'https://gitlab.com/altjz/apk-dist/-/packages';
+        btnDownload.removeAttribute('aria-disabled');
+        btnText.textContent = '前往 GitLab Package Registry 下载';
+      }
+    }
+
+    async function loadRecentPackages() {
+      try {
+        const res = await fetch(GITLAB_API_PACKAGES);
+        if (!res.ok) return;
+        const pkgs = await res.json();
+        if (!Array.isArray(pkgs) || pkgs.length === 0) return;
+
+        const listEl = document.getElementById('pkg-history-list');
+        const rowsHtml = pkgs.map(pkg => {
+          const ver = pkg.version || '';
+          const cleanVer = ver.split('-')[0];
+          const fileName = 'pad-time-guard-' + cleanVer + '.apk';
+          const dlUrl = `https://gitlab.com/api/v4/projects/88703576/packages/generic/pad-time-guard/${encodeURIComponent(ver)}/${encodeURIComponent(fileName)}`;
+          const dateStr = pkg.created_at ? new Date(pkg.created_at).toLocaleString('zh-CN', { hour12: false }) : '';
+          return `
+            <div class="history-item">
+              <div>
+                <div class="history-ver">${fileName} <span style="font-size:12px;font-weight:500;color:var(--ink-tertiary);">(${ver})</span></div>
+                <div class="history-pkg">构建时间：${dateStr}</div>
+              </div>
+              <a href="${dlUrl}" class="link-btn">下载此版本 ↓</a>
+            </div>
+          `;
+        }).join('');
+
+        listEl.innerHTML = rowsHtml + listEl.innerHTML;
+      } catch (_) {}
+    }
+
+    document.getElementById('btn-copy-url').addEventListener('click', () => {
+      if (!currentApkUrl) {
+        showToast('正在获取直链，请稍候...');
+        return;
+      }
+      copyText(currentApkUrl, '已复制最新 APK 下载直链');
+    });
+
+    document.getElementById('btn-copy-manifest').addEventListener('click', () => {
+      copyText(MANIFEST_URL, '已复制 OTA version.json 地址');
+    });
+
+    window.addEventListener('DOMContentLoaded', () => {
+      loadLatestRelease();
+      loadRecentPackages();
+    });
+  </script>
+</body>
+</html>

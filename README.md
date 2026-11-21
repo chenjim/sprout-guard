@@ -2,7 +2,7 @@
 
 > **免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 全品牌 Android 通用**
 >
-> **官方下载门户（自动同步最新构建 + 扫码安装）**：[https://altjz.gitlab.io/apk-dist/](https://altjz.gitlab.io/apk-dist/)  
+> **官方下载门户（自动同步最新构建 + 扫码安装）**：[https://altjz.gitlab.io/apk-dist/](https://altjz.gitlab.io/apk-dist/)（本地备份源码见 [`docs/portal/index.html`](docs/portal/index.html)）  
 > **固定 OTA 更新清单 (`version.json`)**：`https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json`  
 > **历史版本 Package Registry**：[查看所有构建包](https://gitlab.com/altjz/apk-dist/-/packages)
 
