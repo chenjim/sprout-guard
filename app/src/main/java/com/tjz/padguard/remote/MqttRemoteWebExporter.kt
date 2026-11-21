@@ -12,7 +12,7 @@ import java.util.Base64
  */
 object MqttRemoteWebExporter {
 
-    const val GITLAB_PAGES_BASE_URL = "https://altjz.gitlab.io/sprout-guard/"
+    const val GITLAB_PAGES_BASE_URL = MqttRemoteConfig.DEFAULT_CONSOLE_BASE_URL
 
     fun buildOnlineConsoleUrl(
         cfg: MqttRemoteConfig,
@@ -23,6 +23,7 @@ object MqttRemoteWebExporter {
         versionCode: Int = 0
     ): String {
         val safeDevice = deviceLabel.ifBlank { "青芽守护设备" }
+        val hardened = cfg.hasHardenedPassphrase()
         val json = buildString {
             append('{')
             append("\"wss\":\""); append(escapeJson(cfg.wssUrl)); append("\",")
@@ -33,6 +34,9 @@ object MqttRemoteWebExporter {
             append("\"respTopic\":\""); append(escapeJson(cfg.respTopic())); append("\",")
             append("\"pinSalt\":\""); append(escapeJson(pinSalt)); append("\",")
             append("\"pinMode\":\""); append(escapeJson(pinMode)); append("\",")
+            append("\"kdfVer\":"); append(if (hardened) 2 else 1); append(',')
+            append("\"kdfSalt\":\""); append(escapeJson(cfg.passphraseSalt)); append("\",")
+            append("\"kdfIter\":"); append(cfg.kdfIterations); append(',')
             append("\"device\":\""); append(escapeJson(safeDevice)); append("\",")
             append("\"preset\":\""); append(escapeJson(cfg.presetName)); append("\",")
             append("\"appVer\":\""); append(escapeJson(appVersion)); append("\",")
@@ -41,7 +45,7 @@ object MqttRemoteWebExporter {
         }
         val encoded = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(json.toByteArray(StandardCharsets.UTF_8))
-        return "${GITLAB_PAGES_BASE_URL}#cfg=$encoded"
+        return "${cfg.effectiveConsoleBaseUrl()}#cfg=$encoded"
     }
 
     private fun escapeJson(s: String): String =

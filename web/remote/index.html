@@ -134,8 +134,8 @@ input,select,textarea{width:100%;padding:12px 14px;border:1px solid var(--line);
 <div class="toast" id="toast"></div>
 
 <script>
-const CONSOLE_VERSION = '3.20.0';
-const CONSOLE_VER_CODE = 236;
+const CONSOLE_VERSION = '3.21.0';
+const CONSOLE_VER_CODE = 237;
 const STORAGE_KEY_V1 = 'sprout_remote_cfg_v1';
 const STORAGE_KEY_V2 = 'sprout_remote_devices_v2';
 
@@ -147,7 +147,27 @@ const enc=new TextEncoder(),dec=new TextDecoder();
 const toHex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
 const fromHex=h=>{const a=new Uint8Array(h.length/2);for(let i=0;i<a.length;i++)a[i]=parseInt(h.substr(i*2,2),16);return a};
 function cat(...arrs){let n=0;arrs.forEach(a=>n+=a.length);const r=new Uint8Array(n);let o=0;arrs.forEach(a=>{r.set(a,o);o+=a.length});return r}
-function hmac(kB,msg){const k=kB.length>64?SHA256.digest(kB):kB;const ip=new Uint8Array(64),op=new Uint8Array(64);for(let i=0;i<64;i++){const kb=i<k.length?k[i]:0;ip[i]=kb^0x36;op[i]=kb^0x5c}return SHA256.digest(cat(op,SHA256.digest(cat(ip,enc.encode(msg)))))}
+function hmac(kB,msg){const k=kB.length>64?SHA256.digest(kB):kB;const ip=new Uint8Array(64),op=new Uint8Array(64);for(let i=0;i<64;i++){const kb=i<k.length?k[i]:0;ip[i]=kb^0x36;op[i]=kb^0x5c}return SHA256.digest(cat(op,SHA256.digest(cat(ip,typeof msg==='string'?enc.encode(msg):msg))))}
+async function pbkdf2Sha256(passStr,saltStr,iter){
+  if(window.crypto&&window.crypto.subtle){
+    const keyMat=await crypto.subtle.importKey('raw',enc.encode(passStr),'PBKDF2',false,['deriveBits']);
+    const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(saltStr),iterations:iter,hash:'SHA-256'},keyMat,256);
+    return new Uint8Array(bits);
+  }
+  // 非 HTTPS 环境纯 JS PBKDF2-HMAC-SHA256 回退
+  const pB=enc.encode(passStr),sB=cat(enc.encode(saltStr),new Uint8Array([0,0,0,1]));
+  let u=hmac(pB,sB),t=new Uint8Array(u);
+  for(let i=1;i<iter;i++){u=hmac(pB,u);for(let j=0;j<32;j++)t[j]^=u[j]}
+  return t;
+}
+async function deriveDeviceE2eeKey(cfg,secretInput){
+  if((cfg.kdfVer||1)>=2&&cfg.kdfSalt){
+    const salt='SproutGuard-MQTT-v2:'+cfg.kdfSalt+':'+cfg.channelKey;
+    return await pbkdf2Sha256(secretInput,salt,cfg.kdfIter||150000);
+  }
+  const pinHash=toHex(SHA256.digest(enc.encode(cfg.pinSalt+':'+secretInput)));
+  return SHA256.digest(enc.encode('SproutTime-MQTT-E2EE-v1:'+pinHash+':'+cfg.channelKey));
+}
 function xorStream(kB,iv,data){const out=new Uint8Array(data.length),ivB=enc.encode(iv);let off=0,ctr=0;while(off<data.length){const blk=SHA256.digest(cat(kB,ivB,enc.encode(':'+ctr)));const take=Math.min(blk.length,data.length-off);for(let i=0;i<take;i++)out[off+i]=data[off+i]^blk[i];off+=take;ctr++}return out}
 function randHex(n){const a=new Uint8Array(n);for(let i=0;i<n;i++)a[i]=Math.floor(Math.random()*256);return toHex(a)}
 
@@ -233,12 +253,19 @@ function applyConfig(cfg,save){
   const preset=cfg.preset||'MQTT';
   document.getElementById('devSub').textContent=devName+' · '+preset+' · 控制台 v'+CONSOLE_VERSION;
   const inPin=document.getElementById('inPin');
-  if(cfg.pinMode==='CUSTOM'){
+  const lh=document.getElementById('loginHint');
+  if((cfg.kdfVer||1)>=2){
+    inPin.removeAttribute('inputmode');
+    inPin.placeholder='输入独立公网远程强口令（10位以上字母+数字）';
+    lh.textContent='强加密模式（PBKDF2 15万轮 + 256-bit 通道密钥 + 5次非法密文熔断10分钟），支持浏览器密码管理器自动填充';
+  }else if(cfg.pinMode==='CUSTOM'){
     inPin.removeAttribute('inputmode');
     inPin.placeholder='输入家长管理密码（支持字母与数字）';
+    lh.textContent='密码仅在本地浏览器派生端到端密钥，公共 MQTT 节点与网页服务器均不可见';
   }else{
     inPin.setAttribute('inputmode','numeric');
     inPin.placeholder='输入 6 位家长 PIN 密码（输满自动连接）';
+    lh.textContent='密码仅在本地浏览器派生端到端密钥，建议在平板端升级配置独立公网强口令';
   }
   document.getElementById('pairBox').classList.add('hide');
   document.getElementById('dashBox').classList.add('hide');
@@ -267,7 +294,7 @@ function importFromInput(){
 }
 
 document.getElementById('inPin').addEventListener('input',ev=>{
-  if(!CFG||CFG.pinMode==='CUSTOM'||connecting)return;
+  if(!CFG||(CFG.kdfVer||1)>=2||CFG.pinMode==='CUSTOM'||connecting)return;
   const val=ev.target.value.trim();
   if(/^\d{6}$/.test(val)){
     setTimeout(()=>{if(document.getElementById('inPin').value.trim()===val&&!connecting)connectMqtt()},100);
@@ -277,15 +304,24 @@ document.getElementById('inPin').addEventListener('keydown',ev=>{
   if(ev.key==='Enter')connectMqtt();
 });
 
-function connectMqtt(){
+async function connectMqtt(){
   if(!CFG){openPairBox();return}
   const pin=document.getElementById('inPin').value.trim();
   const errEl=document.getElementById('loginErr');errEl.textContent='';
-  if(!pin){errEl.textContent='请输入家长密码';return}
+  if(!pin){errEl.textContent=(CFG.kdfVer||1)>=2?'请输入独立公网远程强口令':'请输入家长密码';return}
   lastPin=pin;
   connecting=true;
-  const pinHash=toHex(SHA256.digest(enc.encode(CFG.pinSalt+':'+pin)));
-  e2eeKey=SHA256.digest(enc.encode('SproutTime-MQTT-E2EE-v1:'+pinHash+':'+CFG.channelKey));
+  const btnC=document.getElementById('btnConnect');
+  if(btnC)btnC.textContent='正在派生加密密钥并连接...';
+  try{
+    e2eeKey=await deriveDeviceE2eeKey(CFG,pin);
+  }catch(e){
+    connecting=false;
+    if(btnC)btnC.textContent='通过 MQTT 加密连接';
+    errEl.textContent='密钥派生失败：'+e.message;
+    return;
+  }
+  if(btnC)btnC.textContent='通过 MQTT 加密连接';
   if(ws)try{ws.close()}catch(_){}
   ws=new WebSocket(CFG.wss,'mqtt');
   ws.binaryType='arraybuffer';
@@ -412,10 +448,9 @@ function toggleFreeze(){
 }
 function toggleHomework(){sendRpc({action:'set_homework_mode',enabled:!homeworkOn})}
 function sendOneShotMqtt(targetCfg,pin,payload){
-  return new Promise(resolve=>{
+  return new Promise(async resolve=>{
     try{
-      const pHash=toHex(SHA256.digest(enc.encode(targetCfg.pinSalt+':'+pin)));
-      const k=SHA256.digest(enc.encode('SproutTime-MQTT-E2EE-v1:'+pHash+':'+targetCfg.channelKey));
+      const k=await deriveDeviceE2eeKey(targetCfg,pin);
       const s=new WebSocket(targetCfg.wss,'mqtt');
       s.binaryType='arraybuffer';
       const done=ok=>{try{s.close()}catch(_){}resolve(ok)};

@@ -1745,8 +1745,21 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             mqttCard,
-            title = "配置 MQTT 接入节点（免费预设 / 自定义）",
-            subtitle = "${mqttCfg.presetName} · ${mqttCfg.host}:${mqttCfg.tcpPort}",
+            title = "设置独立公网远程强口令（防穷举 · 与 6 位 PIN 分离）",
+            subtitle = if (mqttCfg.hasHardenedPassphrase()) {
+                "已启用 256-bit 通道密钥 + PBKDF2 15 万轮拉伸 + 5 次非法密文熔断 10 分钟"
+            } else {
+                "尚未设置：为防止公网密文被离线穷举，扫码绑定前请先生成或设置 10 位以上字母+数字强口令"
+            },
+            trailingText = if (mqttCfg.hasHardenedPassphrase()) "已加固" else "去设置",
+            addTopDivider = true
+        ) {
+            showMqttHardenedPassphraseDialog(mqttCfg)
+        }
+        addCardActionRow(
+            mqttCard,
+            title = "配置 MQTT 节点与在线控制台网址",
+            subtitle = "${mqttCfg.presetName} · 控制台：${mqttCfg.effectiveConsoleBaseUrl()}",
             trailingText = "配置",
             addTopDivider = true
         ) {
@@ -1755,13 +1768,22 @@ class ParentDashboardActivity : AppCompatActivity() {
         addCardActionRow(
             mqttCard,
             title = "在线远程控制台（扫码绑定 / 固定网址 · 推荐）",
-            subtitle = "手机相机扫二维码直接加入多设备控制台（支持平板+手机一键互斥切换，免导出 .html）",
+            subtitle = "二维码仅含通道参数（不含口令），扫码自动加入多设备控制台，支持自定义托管域名",
             trailingText = "扫码绑定",
             addTopDivider = true
         ) {
             val saltAndHash = store.getPinSaltAndHash()
             if (saltAndHash == null) {
                 Toast.makeText(this, "请先设置家长管理密码后再获取在线控制台链接", Toast.LENGTH_LONG).show()
+            } else if (!mqttCfg.hasHardenedPassphrase()) {
+                AlertDialog.Builder(this)
+                    .setTitle("请先设置独立公网远程强口令")
+                    .setMessage("为避免 6 位数字 PIN 在公网场景下被离线穷举，公网远程控制要求设置独立的 10 位以上字母+数字强口令（可一键随机生成并存入手机密码管理器）。")
+                    .setPositiveButton("立即设置 / 一键生成") { _, _ ->
+                        showMqttHardenedPassphraseDialog(mqttCfg)
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
             } else {
                 val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
                 val onlineUrl = MqttRemoteWebExporter.buildOnlineConsoleUrl(
@@ -1774,9 +1796,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                 QrCodeDialog.show(
                     context = this,
                     title = "扫码绑定在线远程控制台",
-                    subtitle = "用家长手机相机或微信扫一扫，自动把本设备追加到多设备远程控制台（不含家长密码，配置仅存本地浏览器）",
+                    subtitle = "用家长手机相机扫一扫加入多设备控制台；打开后输入「独立公网远程强口令」即可加密连接（二维码不含口令）",
                     url = onlineUrl,
-                    extraInfo = "固定网址：${MqttRemoteWebExporter.GITLAB_PAGES_BASE_URL}\n提示：分别扫描平板和孩子手机的二维码后，即可在控制台顶部自由切换并一键互斥停用。"
+                    extraInfo = "当前控制台网址：${mqttCfg.effectiveConsoleBaseUrl()}\n（可在「配置 MQTT 节点与在线控制台网址」自由更换为 Cloudflare Pages / 自建域名）"
                 )
             }
         }
@@ -3494,6 +3516,10 @@ class ParentDashboardActivity : AppCompatActivity() {
             hint = "密码（公共节点留空即可）"
             setText(current.password)
         }
+        val etConsoleUrl = EditText(ctx).apply {
+            hint = "在线控制台网址（如 Cloudflare Pages / GitLab Pages / 自建 HTTPS）"
+            setText(current.effectiveConsoleBaseUrl())
+        }
         val cbTls = CheckBox(ctx).apply {
             text = "启用 TLS 加密连接（推荐，端口 8883）"
             isChecked = current.useTls
@@ -3542,19 +3568,27 @@ class ParentDashboardActivity : AppCompatActivity() {
         root.addView(TextView(ctx).apply { text = "TCP/TLS 端口："; textSize = 12.5f })
         root.addView(etPort)
         root.addView(cbTls)
-        root.addView(TextView(ctx).apply { text = "浏览器 WSS 地址（供导出网页直连）："; textSize = 12.5f })
+        root.addView(TextView(ctx).apply { text = "浏览器 WSS 地址（供网页直连）："; textSize = 12.5f })
         root.addView(etWss)
-        root.addView(TextView(ctx).apply { text = "账号 / 密码（可选）："; textSize = 12.5f })
+        root.addView(TextView(ctx).apply {
+            text = "在线控制台托管网址（可自由换成 Cloudflare Pages / 自建域名）："
+            textSize = 12.5f
+            setPadding(0, dp(8), 0, 0)
+        })
+        root.addView(etConsoleUrl)
+        root.addView(TextView(ctx).apply { text = "MQTT 账号 / 密码（公共节点留空）："; textSize = 12.5f })
         root.addView(etUser)
         root.addView(etPass)
 
         AlertDialog.Builder(ctx)
-            .setTitle("配置可插拔 MQTT 节点")
+            .setTitle("配置 MQTT 节点与控制台网址")
             .setView(ScrollView(ctx).apply { addView(root) })
             .setPositiveButton("保存并重连") { _, _ ->
                 val host = etHost.text?.toString()?.trim().orEmpty()
                 val port = (etPort.text?.toString()?.toIntOrNull() ?: 8883).coerceIn(1, 65535)
                 val wss = etWss.text?.toString()?.trim().orEmpty()
+                val consoleUrl = etConsoleUrl.text?.toString()?.trim().orEmpty()
+                    .ifBlank { MqttRemoteConfig.DEFAULT_CONSOLE_BASE_URL }
                 val preset = if (host != MqttRemoteConfig.PRESET_EMQX_HOST && host != MqttRemoteConfig.PRESET_HIVEMQ_HOST) {
                     "自定义 MQTT 节点"
                 } else {
@@ -3566,25 +3600,140 @@ class ParentDashboardActivity : AppCompatActivity() {
                     tcpPort = port,
                     useTls = cbTls.isChecked,
                     wssUrl = wss,
-                    username = etUser.text?.toString()?.trim().orEmpty(),
-                    password = etPass.text?.toString().orEmpty()
+                    username = etUser.text?.toString().orEmpty(),
+                    password = etPass.text?.toString().orEmpty(),
+                    consoleBaseUrl = consoleUrl
                 )
                 store.saveMqttRemoteConfig(updated)
                 com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(ctx)
-                Toast.makeText(ctx, "MQTT 节点配置已保存", Toast.LENGTH_SHORT).show()
-                renderCurrentSection()
-            }
-            .setNeutralButton("重置频道密钥") { _, _ ->
-                val rotated = current.copy(
-                    channelKey = com.tjz.padguard.security.TotpExtensionVerifier.generateRandomSecret(20)
+                AuditLogStore.get(ctx).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "更新公网 MQTT 与控制台网址",
+                    "节点=$host:$port，控制台=$consoleUrl"
                 )
-                store.saveMqttRemoteConfig(rotated)
-                com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(ctx)
-                Toast.makeText(ctx, "已重置频道密钥，请重新导出公网远程网页", Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, "公网远程配置已保存", Toast.LENGTH_SHORT).show()
                 renderCurrentSection()
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    private fun showMqttHardenedPassphraseDialog(current: MqttRemoteConfig) {
+        val ctx = this
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(8))
+        }
+        root.addView(TextView(ctx).apply {
+            text = "为彻底杜绝 6 位数字 PIN 在公网被离线穷举，公网远程使用「独立强口令 + 256-bit 通道密钥 + PBKDF2 15 万轮」派生加密密钥。\n\n建议点击下方随机生成 12 位强口令并复制到手机密码管理器（Face ID / 指纹自动填充），本设备只保存派生密钥，不存明文口令。"
+            textSize = 12.5f
+            setTextColor(ContextCompat.getColor(ctx, R.color.ink_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        })
+        val etPassphrase = EditText(ctx).apply {
+            hint = "输入 10 位以上字母+数字强口令（不含空格）"
+            textSize = 15f
+        }
+        root.addView(etPassphrase)
+
+        val btnRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6); bottomMargin = dp(8) }
+        }
+        btnRow.addView(Button(ctx).apply {
+            text = "随机生成 12 位强口令"
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val gen = MqttRemoteConfig.generateStrongPassphrase(12)
+                etPassphrase.setText(gen)
+                etPassphrase.setSelection(gen.length)
+            }
+        })
+        btnRow.addView(Button(ctx).apply {
+            text = "复制口令"
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                val v = etPassphrase.text?.toString()?.trim().orEmpty()
+                if (v.isEmpty()) {
+                    Toast.makeText(ctx, "请先输入或随机生成口令", Toast.LENGTH_SHORT).show()
+                } else {
+                    val cm = getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText("SproutPublicRemotePass", v))
+                    Toast.makeText(ctx, "已复制公网远程强口令，请保存到手机密码管理器", Toast.LENGTH_LONG).show()
+                }
+            }
+        })
+        root.addView(btnRow)
+
+        val cbRotateChannel = CheckBox(ctx).apply {
+            text = "同时重置 256-bit 通道密钥（立即作废此前所有旧二维码）"
+            textSize = 12.5f
+            isChecked = !current.hasHardenedPassphrase()
+        }
+        root.addView(cbRotateChannel)
+
+        val tvErr = TextView(ctx).apply {
+            text = ""
+            textSize = 12.5f
+            setTextColor(ContextCompat.getColor(ctx, R.color.apple_red))
+            setPadding(0, dp(6), 0, 0)
+        }
+        root.addView(tvErr)
+
+        val dialog = AlertDialog.Builder(ctx)
+            .setTitle("设置独立公网远程强口令")
+            .setView(ScrollView(ctx).apply { addView(root) })
+            .setPositiveButton("保存并启用强加密", null)
+            .setNegativeButton("取消", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val pass = etPassphrase.text?.toString()?.trim().orEmpty()
+                val err = MqttRemoteConfig.validateRemotePassphrase(pass)
+                if (err != null) {
+                    tvErr.text = err
+                    return@setOnClickListener
+                }
+                val nextChannelKey = if (cbRotateChannel.isChecked || current.channelKey.length < 32) {
+                    MqttRemoteConfig.generateChannelKey256Hex()
+                } else {
+                    current.channelKey
+                }
+                val nextSalt = com.tjz.padguard.remote.LanRemoteCrypto.randomHex(16)
+                val derived = MqttRemoteConfig.deriveHardenedE2eeKey(
+                    remotePassphrase = pass,
+                    passphraseSalt = nextSalt,
+                    channelKey = nextChannelKey,
+                    iterations = MqttRemoteConfig.DEFAULT_KDF_ITERATIONS
+                )
+                val updated = current.copy(
+                    channelKey = nextChannelKey,
+                    passphraseSalt = nextSalt,
+                    e2eeKeyHex = com.tjz.padguard.remote.LanRemoteCrypto.bytesToHex(derived),
+                    kdfIterations = MqttRemoteConfig.DEFAULT_KDF_ITERATIONS
+                )
+                store.saveMqttRemoteConfig(updated)
+                com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(ctx)
+                AuditLogStore.get(ctx).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "更新公网远程强加密口令（PBKDF2 15万轮）",
+                    if (cbRotateChannel.isChecked) "已同步重置 256-bit 通道密钥，旧二维码已吊销" else "已更新独立公网强口令"
+                )
+                dialog.dismiss()
+                Toast.makeText(ctx, "公网强加密口令已生效，请重新扫码绑定手机", Toast.LENGTH_LONG).show()
+                renderCurrentSection()
+            }
+        }
+        dialog.show()
     }
 
     private fun showLanRemoteInfoDialog(

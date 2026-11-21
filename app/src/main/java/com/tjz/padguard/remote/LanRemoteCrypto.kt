@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Mac
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -27,6 +29,26 @@ object LanRemoteCrypto {
         val bytes = ByteArray(byteCount)
         rng.nextBytes(bytes)
         return bytesToHex(bytes)
+    }
+
+    /** PBKDF2-HMAC-SHA256 慢哈希密钥拉伸（用于公网独立强口令，彻底抵御离线穷举） */
+    fun pbkdf2HmacSha256(
+        passwordUtf8: String,
+        saltUtf8: String,
+        iterations: Int,
+        keyBits: Int = 256
+    ): ByteArray {
+        val spec = PBEKeySpec(
+            passwordUtf8.toCharArray(),
+            saltUtf8.toByteArray(StandardCharsets.UTF_8),
+            iterations,
+            keyBits
+        )
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     fun sha256Bytes(input: ByteArray): ByteArray =
