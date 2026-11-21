@@ -63,6 +63,7 @@ import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.service.MediaControlNotificationListener
 import com.tjz.padguard.service.UsageMonitorService
+import com.tjz.padguard.updater.SilentApkUpdater
 import com.tjz.padguard.util.TimeFormatters
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -78,6 +79,7 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var ivStatusWifi: ImageView
     private lateinit var ivStatusBattery: ImageView
     private lateinit var tvStatusBattery: TextView
+    private lateinit var tvHeaderVersion: TextView
     private lateinit var llStatusBanner: LinearLayout
     private lateinit var tvPermissionBanner: TextView
     private lateinit var btnBannerAction: TextView
@@ -169,6 +171,16 @@ class KidsLauncherActivity : AppCompatActivity() {
         ivStatusWifi = findViewById(R.id.ivStatusWifi)
         ivStatusBattery = findViewById(R.id.ivStatusBattery)
         tvStatusBattery = findViewById(R.id.tvStatusBattery)
+        tvHeaderVersion = findViewById(R.id.tvHeaderVersion)
+        val (_, verName) = SilentApkUpdater(this).localVersionInfo()
+        tvHeaderVersion.text = "v$verName"
+
+        findViewById<View>(R.id.llHeaderTimeArea).setOnClickListener {
+            launchLinkedClockApp()
+        }
+        findViewById<View>(R.id.btnDeviceControls).setOnClickListener {
+            DeviceControlCenterDialog.show(this)
+        }
         llStatusBanner = findViewById(R.id.llStatusBanner)
         tvPermissionBanner = findViewById(R.id.tvPermissionBanner)
         btnBannerAction = findViewById(R.id.btnBannerAction)
@@ -717,195 +729,31 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * iPadOS 风格控制中心顶部模块：免验证直接调节屏幕亮度（含自动开关）与媒体音量，
-     * 通过 Device Owner 原生 API 写入系统设置，不开放官方下拉栏、零漏洞溢出。
-     */
-    private fun buildDeviceQuickControlsView(): View {
-        val density = resources.displayMetrics.density
-        fun dp(v: Int) = (v * density + 0.5f).toInt()
-
-        val wrapper = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+    private fun launchLinkedClockApp() {
+        if (!store.clockAppEnabled) return
+        val clockPkg = store.resolveEffectiveClockPackage(this)
+        if (clockPkg.isNullOrBlank()) {
+            Toast.makeText(this, "未找到可用的时钟应用，可在家长设置中指定", Toast.LENGTH_SHORT).show()
+            return
         }
-
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
-                setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.bg_canvas))
+        val launchIntent = packageManager.getLaunchIntentForPackage(clockPkg)
+        if (launchIntent == null) {
+            Toast.makeText(this, "无法打开时钟应用，可在家长设置中重新选择", Toast.LENGTH_SHORT).show()
+            return
+        }
+        KioskController.syncEnforcementPolicies(this)
+        runCatching {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            if (KioskController.isDeviceOwner(this) && store.isKioskLockedMode) {
+                val opts = ActivityOptions.makeBasic()
+                opts.setLockTaskEnabled(true)
+                startActivity(launchIntent, opts.toBundle())
+            } else {
+                startActivity(launchIntent)
             }
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }.onFailure {
+            Toast.makeText(this, "打开时钟应用失败", Toast.LENGTH_SHORT).show()
         }
-
-        // 1) 亮度调节行
-        var isAutoBrightness = KioskController.isAutoBrightnessEnabled(this)
-        val curBrightness = KioskController.getScreenBrightness(this)
-        val brightRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, dp(6))
-        }
-        val brightIconBox = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(10) }
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_orange))
-            }
-        }
-        brightIconBox.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_control_brightness)
-            setColorFilter(Color.WHITE)
-            layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
-        })
-        brightRow.addView(brightIconBox)
-
-        val tvBrightPct = TextView(this).apply {
-            text = "${(curBrightness * 100 / 255).coerceIn(4, 100)}%"
-            textSize = 12.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.ink_secondary))
-            minWidth = dp(38)
-            gravity = Gravity.END
-        }
-
-        val btnAutoBright = TextView(this).apply {
-            text = "自动"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(8) }
-        }
-        fun styleAutoPill(autoOn: Boolean) {
-            btnAutoBright.setTextColor(
-                if (autoOn) Color.WHITE else ContextCompat.getColor(this, R.color.ink_secondary)
-            )
-            btnAutoBright.background = GradientDrawable().apply {
-                cornerRadius = 999f
-                setColor(
-                    ContextCompat.getColor(
-                        this@KidsLauncherActivity,
-                        if (autoOn) R.color.brand_primary else R.color.bg_segment_track
-                    )
-                )
-            }
-        }
-        styleAutoPill(isAutoBrightness)
-
-        val sbBrightness = SeekBar(this).apply {
-            max = 245 // 映射到 10..255
-            progress = (curBrightness - 10).coerceIn(0, 245)
-            progressTintList = android.content.res.ColorStateList.valueOf(
-                ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_orange)
-            )
-            thumbTintList = android.content.res.ColorStateList.valueOf(
-                ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_orange)
-            )
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    val value = (progress + 10).coerceIn(10, 255)
-                    tvBrightPct.text = "${(value * 100 / 255).coerceIn(4, 100)}%"
-                    if (isAutoBrightness) {
-                        isAutoBrightness = false
-                        styleAutoPill(false)
-                    }
-                    KioskController.setScreenBrightness(this@KidsLauncherActivity, value)
-                    val lp = window.attributes
-                    if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
-                        lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                        window.attributes = lp
-                    }
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
-        btnAutoBright.setOnClickListener {
-            isAutoBrightness = !isAutoBrightness
-            styleAutoPill(isAutoBrightness)
-            KioskController.setAutoBrightnessEnabled(this, isAutoBrightness)
-        }
-
-        brightRow.addView(sbBrightness)
-        brightRow.addView(tvBrightPct)
-        brightRow.addView(btnAutoBright)
-        box.addView(brightRow)
-
-        // 分割线
-        box.addView(View(this).apply {
-            setBackgroundColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.divider_line))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
-                topMargin = dp(4)
-                bottomMargin = dp(6)
-                marginStart = dp(38)
-            }
-        })
-
-        // 2) 媒体音量调节行
-        val am = getSystemService(AudioManager::class.java)
-        val maxVol = (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
-        val curVol = (am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).coerceIn(0, maxVol)
-        val volRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, dp(2))
-        }
-        val volIconBox = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(10) }
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.brand_primary))
-            }
-        }
-        volIconBox.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_control_volume)
-            setColorFilter(Color.WHITE)
-            layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
-        })
-        volRow.addView(volIconBox)
-
-        val tvVolPct = TextView(this).apply {
-            text = "${curVol * 100 / maxVol}%"
-            textSize = 12.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.ink_secondary))
-            minWidth = dp(38)
-            gravity = Gravity.END
-        }
-        val sbVolume = SeekBar(this).apply {
-            max = maxVol
-            progress = curVol
-            progressTintList = android.content.res.ColorStateList.valueOf(
-                ContextCompat.getColor(this@KidsLauncherActivity, R.color.brand_primary)
-            )
-            thumbTintList = android.content.res.ColorStateList.valueOf(
-                ContextCompat.getColor(this@KidsLauncherActivity, R.color.brand_primary)
-            )
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    tvVolPct.text = "${progress * 100 / maxVol}%"
-                    runCatching {
-                        am?.setStreamVolume(AudioManager.STREAM_MUSIC, progress, 0)
-                    }
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
-        volRow.addView(sbVolume)
-        volRow.addView(tvVolPct)
-        box.addView(volRow)
-
-        wrapper.addView(box)
-        return wrapper
     }
 
     private fun showParentQuickHubDialog() {
@@ -998,7 +846,7 @@ class KidsLauncherActivity : AppCompatActivity() {
             }
         )
 
-        showAppleMenuDialog("控制中心", actions, headerContent = buildDeviceQuickControlsView())
+        showAppleMenuDialog("家长菜单", actions)
     }
 
     private fun rebuildCategoryFilterBar() {

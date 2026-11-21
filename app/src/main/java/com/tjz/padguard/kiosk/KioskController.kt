@@ -132,6 +132,20 @@ object KioskController {
                 android.Manifest.permission.CAMERA,
                 DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
             )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                dpm.setPermissionGrantState(
+                    admin,
+                    context.packageName,
+                    android.Manifest.permission.BLUETOOTH_CONNECT,
+                    DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+                )
+                dpm.setPermissionGrantState(
+                    admin,
+                    context.packageName,
+                    android.Manifest.permission.BLUETOOTH_SCAN,
+                    DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+                )
+            }
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
@@ -150,6 +164,13 @@ object KioskController {
 
         val toSuspend = mutableListOf<String>()
         val toUnsuspend = mutableListOf<String>()
+
+        // 首页时钟联动 App 自动内置进白名单与解挂列表，确保孩子点时间即可用闹钟/计时器
+        val clockPkg = store.resolveEffectiveClockPackage(context)
+        if (!clockPkg.isNullOrBlank() && clockPkg != context.packageName) {
+            allowedPackagesForLockTask.add(clockPkg)
+            toUnsuspend.add(clockPkg)
+        }
 
         val singleFocus = store.getSingleAppFocus()
 

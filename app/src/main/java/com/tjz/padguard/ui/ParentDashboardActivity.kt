@@ -997,6 +997,28 @@ class ParentDashboardActivity : AppCompatActivity() {
             showChangePinDialog()
         }
 
+        addSectionHeader("首页桌面快捷联动")
+        val clockCard = createGroupedCard()
+        val effectiveClockPkg = store.resolveEffectiveClockPackage(this)
+        val clockLabel = when {
+            !store.clockAppEnabled -> "已关闭"
+            effectiveClockPkg != null -> {
+                val appName = runCatching {
+                    packageManager.getApplicationLabel(packageManager.getApplicationInfo(effectiveClockPkg, 0)).toString()
+                }.getOrDefault(effectiveClockPkg)
+                if (store.clockAppPackageName.isBlank()) "$appName（自动识别）" else appName
+            }
+            else -> "未检测到系统时钟"
+        }
+        addCardActionRow(
+            clockCard,
+            title = "点击首页时间打开时钟 App",
+            subtitle = "用于闹钟、计时器与番茄钟；所选应用会自动内置进白名单，无需手动开放",
+            trailingText = clockLabel
+        ) {
+            showClockAppPickerDialog()
+        }
+
         addSectionHeader("配置备份与迁移（防重装或换平板丢失配置）")
         val backupCard = createGroupedCard()
         addCardActionRow(
@@ -1567,6 +1589,62 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
         builder.show()
+    }
+
+    private fun showClockAppPickerDialog() {
+        val pm = packageManager
+        val launcherQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val allApps = pm.queryIntentActivities(launcherQuery, PackageManager.MATCH_ALL)
+            .map { it.activityInfo.packageName }
+            .distinct()
+            .filter { it != packageName && !OemCompatibility.isSystemHomePackage(this, it) }
+            .mapNotNull { pkg ->
+                val ai = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
+                pkg to ai.loadLabel(pm).toString()
+            }
+            .sortedWith(
+                compareByDescending<Pair<String, String>> { (pkg, name) ->
+                    val l = (pkg + name).lowercase()
+                    l.contains("clock") || l.contains("alarm") || l.contains("timer") || name.contains("时钟") || name.contains("闹钟")
+                }.thenBy { it.second }
+            )
+
+        val autoPkg = OemCompatibility.resolveDefaultClockPackage(this)
+        val autoLabel = autoPkg?.let { pkg ->
+            runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+        } ?: "未找到"
+
+        val labels = mutableListOf(
+            "自动识别系统时钟（当前：$autoLabel · 自动加入白名单）",
+            "关闭点击时间联动"
+        )
+        allApps.forEach { (_, name) -> labels.add(name) }
+
+        AlertDialog.Builder(this)
+            .setTitle("选择点击首页时间打开的时钟 App")
+            .setItems(labels.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> {
+                        store.clockAppEnabled = true
+                        store.clockAppPackageName = ""
+                        Toast.makeText(this, "已设为自动识别系统时钟并自动加入白名单", Toast.LENGTH_SHORT).show()
+                    }
+                    1 -> {
+                        store.clockAppEnabled = false
+                        Toast.makeText(this, "已关闭首页点击时间联动", Toast.LENGTH_SHORT).show()
+                    }
+                    else -> {
+                        val (pkg, name) = allApps[which - 2]
+                        store.clockAppEnabled = true
+                        store.clockAppPackageName = pkg
+                        Toast.makeText(this, "已绑定「$name」并自动加入白名单", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                KioskController.syncEnforcementPolicies(this)
+                renderCurrentSection()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun showExportBackupDialog() {

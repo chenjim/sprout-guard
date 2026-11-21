@@ -1,16 +1,24 @@
 package com.tjz.padguard.policy
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.tjz.padguard.engine.AppEvaluation
 import com.tjz.padguard.engine.SessionStateMachine
+import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.security.TotpExtensionVerifier
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 enum class GuardMode {
     /** 正常受控锁定：KidsLauncher 为默认桌面 + LockTaskMode + 全部控时规则生效 */
@@ -499,6 +507,68 @@ class PolicyStore private constructor(appContext: Context) {
         prefs.edit().putString(KEY_CATEGORIES_JSON, arr.toString()).apply()
     }
 
+    /** 首页点击时钟区域是否联动打开时钟 App（默认开启，并自动纳入白名单） */
+    var clockAppEnabled: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_CLOCK_APP_ENABLED, true) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putBoolean(KEY_CLOCK_APP_ENABLED, value).apply()
+        }
+
+    /** 自定义时钟 App 包名（留空表示自动识别各品牌系统默认时钟） */
+    var clockAppPackageName: String
+        get() = synchronized(lock) { prefs.getString(KEY_CLOCK_APP_PACKAGE, "") ?: "" }
+        set(value) = synchronized(lock) {
+            prefs.edit().putString(KEY_CLOCK_APP_PACKAGE, value.trim()).apply()
+        }
+
+    fun resolveEffectiveClockPackage(context: Context): String? {
+        if (!clockAppEnabled) return null
+        val custom = clockAppPackageName
+        if (custom.isNotBlank() && context.packageManager.getLaunchIntentForPackage(custom) != null) {
+            return custom
+        }
+        return OemCompatibility.resolveDefaultClockPackage(context)
+    }
+
+    /**
+     * 升级前自动备份全部配置到系统下载目录（Download/PadTimeGuard/），
+     * Android 10+ 通过 MediaStore.Downloads 免权限写入，不阻塞升级流程。
+     */
+    fun autoBackupToDownloads(context: Context, versionTag: String = ""): String? {
+        val json = exportConfigBackupJson()
+        val ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
+        val verPart = versionTag.trim().removePrefix("v").takeIf { it.isNotBlank() }?.let { "v$it-" } ?: ""
+        val fileName = "padguard-auto-backup-${verPart}${ts}.json"
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/json")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PadTimeGuard")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                "Download/PadTimeGuard/$fileName"
+            } else {
+                val dir = File(
+                    context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+                    "PadTimeGuard"
+                ).apply { mkdirs() }
+                val target = File(dir, fileName)
+                target.writeText(json, Charsets.UTF_8)
+                target.absolutePath
+            }
+        }.getOrNull()
+    }
+
     /** 生成覆盖工作日、周末及全部特殊情景的「不限时」规则映射 */
     fun buildUnlimitedScenarioRules(): Map<String, ScheduleRule> {
         val map = linkedMapOf<String, ScheduleRule>(
@@ -561,6 +631,8 @@ class PolicyStore private constructor(appContext: Context) {
             put("edgeGestureInLockedMode", edgeGestureInLockedMode)
             put("updateManifestUrl", updateManifestUrl)
             put("autoSilentUpdateEnabled", autoSilentUpdateEnabled)
+            put("clockAppEnabled", clockAppEnabled)
+            put("clockAppPackageName", clockAppPackageName)
         }
         root.toString(2)
     }
@@ -670,6 +742,12 @@ class PolicyStore private constructor(appContext: Context) {
             }
             if (root.has("autoSilentUpdateEnabled")) {
                 autoSilentUpdateEnabled = root.optBoolean("autoSilentUpdateEnabled", true)
+            }
+            if (root.has("clockAppEnabled")) {
+                clockAppEnabled = root.optBoolean("clockAppEnabled", true)
+            }
+            if (root.has("clockAppPackageName")) {
+                clockAppPackageName = root.optString("clockAppPackageName", "")
             }
             prefs.edit().putBoolean(KEY_MIGRATED_AUDIO_CATEGORY, true).apply()
 
@@ -960,6 +1038,8 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_STATES_JSON = "app_states_json"
         private const val KEY_SIMULATION_BACKUP_JSON = "debug_simulation_backup_states_json"
         private const val KEY_SIMULATION_BACKUP_DATE = "debug_simulation_backup_date"
+        private const val KEY_CLOCK_APP_ENABLED = "clock_app_launch_enabled"
+        private const val KEY_CLOCK_APP_PACKAGE = "clock_app_package_name"
         private const val BACKUP_FORMAT_TAG = "pad_time_guard_backup"
         private const val BACKUP_SCHEMA_VERSION = 1
 

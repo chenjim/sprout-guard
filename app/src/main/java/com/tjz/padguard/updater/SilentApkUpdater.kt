@@ -151,6 +151,10 @@ class SilentApkUpdater(private val ctx: Context) {
                 throw IOException("暂存更新包失败")
             }
 
+            onStatus("正在自动备份当前配置到下载目录...")
+            val (_, localVer) = localVersionInfo()
+            runCatching { PolicyStore.get(ctx).autoBackupToDownloads(ctx, versionTag = localVer) }
+
             onStatus("正在静默安装更新（无需手动确认）...")
             if (PolicyStore.get(ctx).isKioskLockedMode) {
                 KioskController.syncEnforcementPolicies(ctx)

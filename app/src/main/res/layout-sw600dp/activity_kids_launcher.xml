@@ -21,9 +21,11 @@
             android:paddingBottom="12dp">
 
             <LinearLayout
-                android:layout_width="0dp"
+                android:id="@+id/llHeaderTimeArea"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
+                android:clickable="true"
+                android:focusable="true"
                 android:orientation="vertical">
 
                 <LinearLayout
@@ -109,8 +111,61 @@
                         android:text="100%"
                         android:textColor="@color/ink_secondary"
                         android:textSize="12.5sp" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="7dp"
+                        android:layout_marginEnd="7dp"
+                        android:text="·"
+                        android:textColor="@color/ink_muted"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/tvHeaderVersion"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="v3.5.0"
+                        android:textColor="@color/ink_muted"
+                        android:textSize="11sp" />
                 </LinearLayout>
             </LinearLayout>
+
+            <!-- 左侧独立 Apple 风格设备控制胶囊（孩子免密可用：亮度 / 音量 / 蓝牙耳机） -->
+            <LinearLayout
+                android:id="@+id/btnDeviceControls"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="16dp"
+                android:background="@drawable/bg_surface_card"
+                android:clickable="true"
+                android:contentDescription="设备控制中心"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="horizontal"
+                android:paddingStart="11dp"
+                android:paddingEnd="11dp">
+
+                <ImageView
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_control_brightness"
+                    android:tint="@color/ink_secondary" />
+
+                <ImageView
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:layout_marginStart="6dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_control_bluetooth"
+                    android:tint="@color/brand_primary" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
 
             <!-- 右侧极致纯净：仅保留 1 枚小巧 Apple 控制中心图标 -->
             <FrameLayout

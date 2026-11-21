@@ -280,11 +280,14 @@ class UsageMonitorService : Service() {
             (OemCompatibility.isSystemHomePackage(this, fgPkg) || (systemHomePkg != null && fgPkg == systemHomePkg))
 
         val isSingleFocusTarget = singleFocus.active && fgPkg == singleFocus.packageName
+        val clockPkg = store.resolveEffectiveClockPackage(this)
+        val isAllowedClockApp = !singleFocus.active && !clockPkg.isNullOrBlank() && fgPkg == clockPkg
         if (fgPkg != null &&
             fgPkg != packageName &&
             !allowSystemHomeNow &&
             !isSystemEssentialPackage(fgPkg) &&
             !isSingleFocusTarget &&
+            !isAllowedClockApp &&
             (singleFocus.active || rules[fgPkg]?.allowedInLauncher != true)
         ) {
             val label = resolveAppLabel(fgPkg, rules)
