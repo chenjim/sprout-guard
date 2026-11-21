@@ -426,6 +426,8 @@ class UsageMonitorService : Service() {
         val reasonText = when (reason) {
             is BlockReason.DeviceFrozen ->
                 "设备已开启「整机停用锁」，所有应用（含学习）已暂停，仅保留紧急呼叫，需家长手动解开"
+            is BlockReason.ScheduleBlocked ->
+                "当前日期已禁止使用此分类（如工作日不许玩），需家长临时放行"
             is BlockReason.HomeworkStudyOnly ->
                 "当前处于「写作业专注模式」，仅开放「学习」分类应用"
             is BlockReason.SingleAppFocusOnly ->

@@ -949,82 +949,10 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     private fun showParentQuickHubDialog() {
         val today = LocalDate.now()
-        val singleFocus = store.getSingleAppFocus()
-        val selectedCatName = selectedCategoryId?.let { store.getCategoryMap()[it]?.name } ?: "全部"
-        val scenarioShort = store.describeActiveScenario(today)
+        val unifiedModeDesc = QuickPolicyDialogs.describeUnifiedGuardStatus(store, today)
 
-        val isFrozen = store.isDeviceFrozenEffective()
+        // 固定、清爽的家长快捷菜单：「家长设置」永远第一位，不再机械堆砌零散按钮
         val actions = listOf(
-            AppleMenuAction(
-                title = "整机停用锁（含学习全锁）",
-                iconRes = R.drawable.ic_parent_lock,
-                iconBgColorRes = R.color.apple_red,
-                valueText = if (isFrozen) "已停用" else "未停用",
-                valueColorRes = if (isFrozen) R.color.apple_red else R.color.ink_muted
-            ) {
-                if (isFrozen) {
-                    verifyPinThen("解除整机停用锁") {
-                        val opts = arrayOf("一直解开（直到我手动再锁）", "外出临时启用 2 小时后自动再锁", "外出临时启用 4 小时后自动再锁")
-                        AlertDialog.Builder(this)
-                            .setTitle("解除整机停用锁")
-                            .setItems(opts) { _, which ->
-                                store.deviceFrozenEnabled = false
-                                val nowSec = System.currentTimeMillis() / 1000L
-                                store.deviceFrozenAutoRelockEpochSec = when (which) {
-                                    1 -> nowSec + 2 * 3600L
-                                    2 -> nowSec + 4 * 3600L
-                                    else -> 0L
-                                }
-                                AuditLogStore.get(this).logEvent(
-                                    AuditEventType.POLICY_CHANGE,
-                                    "解除整机停用锁",
-                                    opts[which]
-                                )
-                                KioskController.syncEnforcementPolicies(this)
-                                Toast.makeText(this, "已解除整机停用（${opts[which]}）", Toast.LENGTH_LONG).show()
-                                refreshCards()
-                            }
-                            .setNegativeButton("取消", null)
-                            .show()
-                    }
-                } else {
-                    verifyPinThen("开启整机停用锁（仅留紧急呼叫）") {
-                        store.deviceFrozenEnabled = true
-                        AuditLogStore.get(this).logEvent(
-                            AuditEventType.POLICY_CHANGE,
-                            "开启整机停用锁（含学习全锁）",
-                            "仅保留紧急呼叫，不随时间到期自动解除"
-                        )
-                        KioskController.syncEnforcementPolicies(this)
-                        Toast.makeText(this, "已开启整机停用锁：含学习在内全部锁定，仅留紧急呼叫", Toast.LENGTH_LONG).show()
-                        refreshCards()
-                    }
-                }
-            },
-            AppleMenuAction(
-                title = "写作业模式（仅留学习）",
-                iconRes = R.drawable.ic_menu_focus,
-                iconBgColorRes = R.color.apple_green,
-                valueText = if (store.homeworkStudyOnlyEnabled) "已开启" else "未开启",
-                valueColorRes = if (store.homeworkStudyOnlyEnabled) R.color.apple_green else R.color.ink_muted
-            ) {
-                val target = !store.homeworkStudyOnlyEnabled
-                verifyPinThen(if (target) "开启写作业模式（仅留学习）" else "结束写作业模式") {
-                    store.homeworkStudyOnlyEnabled = target
-                    AuditLogStore.get(this).logEvent(
-                        AuditEventType.POLICY_CHANGE,
-                        if (target) "开启写作业模式（仅留学习）" else "结束写作业模式",
-                        if (target) "一键锁住除「学习」外全部应用" else "已恢复正常分类规则"
-                    )
-                    KioskController.syncEnforcementPolicies(this)
-                    Toast.makeText(
-                        this,
-                        if (target) "已开启写作业模式：仅开放「学习」类应用" else "已结束写作业模式",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    refreshCards()
-                }
-            },
             AppleMenuAction(
                 title = "家长设置",
                 iconRes = R.drawable.ic_parent_lock,
@@ -1036,41 +964,14 @@ class KidsLauncherActivity : AppCompatActivity() {
                 }
             },
             AppleMenuAction(
-                title = "切换情景",
+                title = "切换守护模式",
                 iconRes = R.drawable.ic_menu_scenario,
                 iconBgColorRes = R.color.apple_indigo,
-                valueText = scenarioShort,
+                valueText = unifiedModeDesc,
                 valueColorRes = R.color.brand_primary
             ) {
-                verifyPinThen("切换情景") {
-                    QuickPolicyDialogs.showSwitchScenarioDialog(this) {
-                        rebuildCategoryFilterBar()
-                        refreshCards()
-                    }
-                }
-            },
-            AppleMenuAction(
-                title = "分类时长",
-                iconRes = R.drawable.ic_menu_timer,
-                iconBgColorRes = R.color.apple_orange,
-                valueText = selectedCatName
-            ) {
-                verifyPinThen("调整分类时长") {
-                    QuickPolicyDialogs.showQuickCategoryRulesEntry(this, selectedCategoryId) {
-                        rebuildCategoryFilterBar()
-                        refreshCards()
-                    }
-                }
-            },
-            AppleMenuAction(
-                title = "单应用专注",
-                iconRes = R.drawable.ic_menu_focus,
-                iconBgColorRes = R.color.apple_green,
-                valueText = if (singleFocus.active) singleFocus.appLabel else "未开启",
-                valueColorRes = if (singleFocus.active) R.color.apple_green else R.color.ink_muted
-            ) {
-                verifyPinThen("单应用专注") {
-                    QuickPolicyDialogs.showQuickSingleAppFocusDialog(this) {
+                verifyPinThen("切换守护模式") {
+                    QuickPolicyDialogs.showUnifiedGuardModeDialog(this) {
                         rebuildCategoryFilterBar()
                         refreshCards()
                     }

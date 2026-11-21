@@ -9,6 +9,7 @@ import java.time.LocalDate
 sealed class BlockReason {
     data object NotAllowlisted : BlockReason()
     data object DeviceFrozen : BlockReason()
+    data object ScheduleBlocked : BlockReason()
     data object HomeworkStudyOnly : BlockReason()
     data class SingleAppFocusOnly(val focusAppLabel: String) : BlockReason()
     data class SleepTime(val windowDesc: String) : BlockReason()
@@ -231,6 +232,19 @@ object SessionStateMachine {
                 effectiveRemainingSec = graceRem,
                 shouldWarnHeadsUp = fireWarn,
                 justTriggeredFuse = isForegroundTick && graceRem == 0
+            )
+        }
+
+        // 1.5 时段禁止规则（例如游戏周一至周五不许玩，临时加时仍可破例）
+        if (schedule.blocked) {
+            return AppEvaluation(
+                updatedState = state,
+                isAllowedNow = false,
+                blockReason = BlockReason.ScheduleBlocked,
+                effectiveRemainingSec = 0,
+                shouldWarnHeadsUp = false,
+                justTriggeredFuse = isForegroundTick,
+                isUnlimitedAndFree = false
             )
         }
 
