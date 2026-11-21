@@ -21,7 +21,8 @@ object MqttRemoteWebExporter {
         deviceLabel: String = "${Build.BRAND} ${Build.MODEL}".trim(),
         appVersion: String = "",
         versionCode: Int = 0,
-        lanUrl: String = ""
+        lanUrl: String = "",
+        sessionKeyHex: String = ""
     ): String {
         val safeDevice = deviceLabel.ifBlank { "青芽守护设备" }
         return buildString {
@@ -40,6 +41,9 @@ object MqttRemoteWebExporter {
             append("\"device\":\""); append(escapeJson(safeDevice)); append("\",")
             append("\"preset\":\""); append(escapeJson(cfg.presetName)); append("\",")
             append("\"lanUrl\":\""); append(escapeJson(lanUrl)); append("\",")
+            if (sessionKeyHex.length == 64) {
+                append("\"sessionKey\":\""); append(escapeJson(sessionKeyHex)); append("\",")
+            }
             append("\"appVer\":\""); append(escapeJson(appVersion)); append("\",")
             append("\"verCode\":"); append(versionCode)
             append('}')

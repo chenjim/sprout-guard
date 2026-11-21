@@ -1388,7 +1388,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 val keyHex = com.tjz.padguard.remote.LanRemoteCrypto.bytesToHex(
                     MqttRemoteConfig.deriveHardenedE2eeKey(autoPass, salt, ck, nextMqtt.kdfIterations)
                 )
-                nextMqtt = nextMqtt.copy(channelKey = ck, passphraseSalt = salt, e2eeKeyHex = keyHex)
+                nextMqtt = nextMqtt.copy(channelKey = ck, passphraseSalt = salt, e2eeKeyHex = keyHex, remotePassphrase = autoPass)
             }
             store.saveMqttRemoteConfig(nextMqtt)
             com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
@@ -1752,10 +1752,11 @@ class ParentDashboardActivity : AppCompatActivity() {
             val keyHex = com.tjz.padguard.remote.LanRemoteCrypto.bytesToHex(
                 MqttRemoteConfig.deriveHardenedE2eeKey(autoPass, salt, ck, mqttCfg.kdfIterations)
             )
-            mqttCfg = mqttCfg.copy(channelKey = ck, passphraseSalt = salt, e2eeKeyHex = keyHex)
+            mqttCfg = mqttCfg.copy(channelKey = ck, passphraseSalt = salt, e2eeKeyHex = keyHex, remotePassphrase = autoPass)
             generatedPassphrase = autoPass
             changed = true
         }
+        val displayPassphrase = generatedPassphrase ?: mqttCfg.remotePassphrase.ifBlank { null }
         if (changed) {
             store.saveMqttRemoteConfig(mqttCfg)
             com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
@@ -1791,7 +1792,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             } else {
                 "暂未检测到局域网 IP"
             },
-            generatedPassphrase = generatedPassphrase,
+            generatedPassphrase = displayPassphrase,
             extraInfo = "控制台网址：${mqttCfg.effectiveConsoleBaseUrl()}" +
                 (if (primaryIp != null) "\n局域网地址：http://$primaryIp:$port" else "") +
                 "\n（电脑端可在控制台网页点「反向扫码登录」，再用平板「高级远程设置 → 扫电脑二维码登录」免复制绑定）"

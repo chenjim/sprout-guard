@@ -208,13 +208,41 @@ class ScanWebLoginQrActivity : AppCompatActivity() {
     private fun confirmAndPushPairing(req: ReverseQrPairingProtocol.WebPairingRequest) {
         tvStatus.text = "已识别电脑配对二维码，等待确认..."
         AlertDialog.Builder(this)
-            .setTitle("授权电脑网页绑定本设备？")
-            .setMessage("确认后将通过一次性加密通道把本设备的远程连接参数推送给电脑浏览器（不含明文口令，电脑端仍需输入独立公网强口令才能控制）。")
+            .setTitle("授权电脑网页免密登录本设备？")
+            .setMessage("确认后将通过一次性 256-bit 加密通道把本设备的远程连接授权推送给该电脑浏览器，电脑端将自动进入控制台（无需手动输入 12 位口令）。")
             .setCancelable(false)
-            .setPositiveButton("确认推送绑定") { _, _ ->
-                tvStatus.text = "正在通过加密通道推送配置到电脑..."
+            .setPositiveButton("确认授权登录") { _, _ ->
+                tvStatus.text = "正在通过加密通道授权电脑登录..."
                 val store = PolicyStore.get(this)
-                val mqttCfg = store.getMqttRemoteConfig()
+                var mqttCfg = store.getMqttRemoteConfig()
+                var changed = false
+                if (!store.lanRemoteEnabled) {
+                    store.lanRemoteEnabled = true
+                    changed = true
+                }
+                if (!mqttCfg.enabled) {
+                    mqttCfg = mqttCfg.copy(enabled = true)
+                    changed = true
+                }
+                if (!mqttCfg.hasHardenedPassphrase()) {
+                    val autoPass = com.tjz.padguard.remote.MqttRemoteConfig.generateStrongPassphrase(12)
+                    val ck = mqttCfg.channelKey.ifBlank { com.tjz.padguard.remote.MqttRemoteConfig.generateChannelKey256Hex() }
+                    val salt = mqttCfg.passphraseSalt.ifBlank { com.tjz.padguard.remote.LanRemoteCrypto.randomHex(16) }
+                    val keyHex = com.tjz.padguard.remote.LanRemoteCrypto.bytesToHex(
+                        com.tjz.padguard.remote.MqttRemoteConfig.deriveHardenedE2eeKey(autoPass, salt, ck, mqttCfg.kdfIterations)
+                    )
+                    mqttCfg = mqttCfg.copy(
+                        channelKey = ck,
+                        passphraseSalt = salt,
+                        e2eeKeyHex = keyHex,
+                        remotePassphrase = autoPass
+                    )
+                    changed = true
+                }
+                if (changed) {
+                    store.saveMqttRemoteConfig(mqttCfg)
+                    com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
+                }
                 val salt = store.getPinSaltAndHash()?.first.orEmpty()
                 val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
                 val primaryIp = LanRemoteServer.listLocalAccessIps().firstOrNull()?.second
@@ -228,7 +256,8 @@ class ScanWebLoginQrActivity : AppCompatActivity() {
                     deviceLabel = "${Build.BRAND} ${Build.MODEL}".trim(),
                     appVersion = "v$verName",
                     versionCode = verCode,
-                    lanUrl = lanUrl
+                    lanUrl = lanUrl,
+                    sessionKeyHex = mqttCfg.e2eeKeyHex
                 )
                 val env = ReverseQrPairingProtocol.buildEncryptedPairingEnvelope(req, cfgJson)
                 if (env == null) {
@@ -242,10 +271,10 @@ class ScanWebLoginQrActivity : AppCompatActivity() {
                         if (res.isSuccess) {
                             AuditLogStore.get(this).logEvent(
                                 AuditEventType.POLICY_CHANGE,
-                                "反向扫码授权电脑网页绑定",
-                                "已通过一次性加密通道推送设备远程配置"
+                                "反向扫码授权电脑网页免密登录",
+                                "已通过一次性加密通道推送设备授权"
                             )
-                            Toast.makeText(this, "已成功推送到电脑网页！请在电脑端输入独立远程强口令连接", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, "已授权电脑网页免密登录！电脑将自动进入控制台", Toast.LENGTH_LONG).show()
                             finish()
                         } else {
                             tvStatus.text = "推送失败，请检查网络后重新扫码"

@@ -35,7 +35,7 @@ input,select,textarea{width:100%;padding:12px 14px;border:1px solid var(--line);
 .mini-btn{border:none;border-radius:999px;padding:6px 11px;font-size:12px;font-weight:600;cursor:pointer;background:#E5F1FF;color:var(--blue);white-space:nowrap}
 .mini-btn-green{background:#E8F8ED;color:#1D8F3E}
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:rgba(28,28,30,.92);color:#fff;padding:10px 18px;border-radius:999px;font-size:13px;display:none;z-index:99;max-width:90vw;text-align:center}
-.hide{display:none}
+.hide{display:none!important}
 .chk{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);margin:6px 0 12px}
 .chk input{width:auto;margin:0}
 .banner{background:#E5F1FF;color:var(--blue);border-radius:14px;padding:10px 14px;font-size:12.5px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -62,6 +62,7 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
       <a class="mini-btn" style="background:#EFEFF4;color:var(--ink);text-decoration:none" href="../">返回官网</a>
       <button class="mini-btn mini-btn-green hide" id="btnSwitchLan" onclick="switchToLan()">⚡ 局域网直连</button>
       <button class="mini-btn hide" id="btnRefresh" onclick="refreshStatus()">刷新</button>
+      <button class="mini-btn hide" id="btnLogout" onclick="logoutDevice()" style="background:#FDECEB;color:var(--red)">退出</button>
     </div>
   </div>
 
@@ -69,7 +70,7 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
 
   <div id="updateBanner" class="banner hide">
     <span id="updateText">发现新版在线控制台</span>
-    <button class="mini-btn" onclick="location.reload()">立即刷新</button>
+    <button class="mini-btn" onclick="location.replace(location.pathname+'?v='+Date.now())">立即刷新</button>
   </div>
 
   <div id="verWarnBanner" class="warn-banner hide"></div>
@@ -164,8 +165,8 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
 <div class="toast" id="toast"></div>
 
 <script>
-const CONSOLE_VERSION = '3.23.1';
-const CONSOLE_VER_CODE = 240;
+const CONSOLE_VERSION = '3.24.1';
+const CONSOLE_VER_CODE = 242;
 const STORAGE_KEY_V2 = 'sprout_remote_devices_v2';
 const DEFAULT_PAIR_HOST = 'broker.emqx.io';
 const DEFAULT_PAIR_WSS = 'wss://broker.emqx.io:8084/mqtt';
@@ -401,7 +402,11 @@ function startReverseQrLogin(){
           if(cfg&&cfg.wss&&cfg.cmdTopic&&cfg.channelKey){
             stopReverseQrLogin();
             applyConfig(cfg,true);
-            showToast('已收到「'+(cfg.device||'平板')+'」加密配置，请输入远程口令连接');
+            if(cfg.sessionKey&&cfg.sessionKey.length===64){
+              showToast('已收到「'+(cfg.device||'平板')+'」免密授权，正在自动连接...');
+            }else{
+              showToast('已收到「'+(cfg.device||'平板')+'」配置，请输入远程口令连接');
+            }
           }
         }catch(_){}
       }
@@ -424,11 +429,31 @@ function applyConfig(cfg,save){
   const lh=document.getElementById('loginHint');
   inPin.removeAttribute('inputmode');
   inPin.placeholder='输入 12 位专属远程口令（支持浏览器密码管理器）';
-  lh.textContent='强加密模式（PBKDF2 15万轮 + 256-bit 通道密钥 + 5次非法密文熔断10分钟）';
+  lh.textContent='强加密模式 · 忘记口令可在平板「扫码绑定手机」查看，或点下方重新反向扫码免密登录';
   document.getElementById('pairBox').classList.add('hide');
   document.getElementById('dashBox').classList.add('hide');
   document.getElementById('btnRefresh').classList.add('hide');
+  document.getElementById('btnLogout').classList.add('hide');
   document.getElementById('loginBox').classList.remove('hide');
+  if(cfg.sessionKey&&cfg.sessionKey.length===64){
+    e2eeKey=fromHex(cfg.sessionKey);
+    openMqttSocket();
+  }
+}
+
+function logoutDevice(){
+  if(ws)try{ws.close()}catch(_){}
+  if(CFG){
+    delete CFG.sessionKey;
+    if(DEVICES[ACTIVE_IDX])delete DEVICES[ACTIVE_IDX].sessionKey;
+    saveDevices();
+  }
+  e2eeKey=null;
+  document.getElementById('dashBox').classList.add('hide');
+  document.getElementById('btnRefresh').classList.add('hide');
+  document.getElementById('btnLogout').classList.add('hide');
+  document.getElementById('loginBox').classList.remove('hide');
+  showToast('已退出登录');
 }
 
 function openPairBox(){
@@ -436,6 +461,7 @@ function openPairBox(){
   document.getElementById('dashBox').classList.add('hide');
   document.getElementById('loginBox').classList.add('hide');
   document.getElementById('btnRefresh').classList.add('hide');
+  document.getElementById('btnLogout').classList.add('hide');
   document.getElementById('pairBox').classList.remove('hide');
 }
 
@@ -473,6 +499,14 @@ async function connectMqtt(){
     return;
   }
   if(btnC)btnC.textContent='安全加密连接';
+  openMqttSocket();
+}
+
+function openMqttSocket(){
+  if(!CFG||!e2eeKey)return;
+  const errEl=document.getElementById('loginErr');
+  if(errEl)errEl.textContent='';
+  connecting=true;
   if(ws)try{ws.close()}catch(_){}
   ws=new WebSocket(CFG.wss,'mqtt');
   ws.binaryType='arraybuffer';
@@ -487,7 +521,7 @@ async function connectMqtt(){
       let mul=1,rl=0;while(pos<buf.length){const d=buf[pos++];rl+=(d&127)*mul;mul*=128;if((d&128)===0)break}
       const body=buf.slice(pos,pos+rl);pos+=rl;
       if(type===2){
-        if(body[1]!==0){connecting=false;errEl.textContent='MQTT 节点拒绝连接';ws.close();return}
+        if(body[1]!==0){connecting=false;if(errEl)errEl.textContent='MQTT 节点拒绝连接';ws.close();return}
         ws.send(mqttSubPkt(1,CFG.respTopic));
         if(pingTimer)clearInterval(pingTimer);
         pingTimer=setInterval(()=>{if(ws&&ws.readyState===1)ws.send(new Uint8Array([0xC0,0]))},30000);
@@ -496,6 +530,7 @@ async function connectMqtt(){
         document.getElementById('loginBox').classList.add('hide');
         document.getElementById('dashBox').classList.remove('hide');
         document.getElementById('btnRefresh').classList.remove('hide');
+        document.getElementById('btnLogout').classList.remove('hide');
         refreshStatus();
       }else if(type===3){
         const tlen=(body[0]<<8)|body[1];let p=2+tlen;
@@ -505,7 +540,7 @@ async function connectMqtt(){
       }
     }
   };
-  ws.onerror=()=>{connecting=false;errEl.textContent='无法连接 MQTT 节点，请检查网络或 WSS 地址'};
+  ws.onerror=()=>{connecting=false;if(errEl)errEl.textContent='无法连接 MQTT 节点，请检查网络或 WSS 地址'};
   ws.onclose=()=>{connecting=false};
 }
 

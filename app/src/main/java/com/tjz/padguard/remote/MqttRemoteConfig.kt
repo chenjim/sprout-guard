@@ -22,7 +22,8 @@ data class MqttRemoteConfig(
     val consoleBaseUrl: String = DEFAULT_CONSOLE_BASE_URL,
     val passphraseSalt: String = "",
     val e2eeKeyHex: String = "",
-    val kdfIterations: Int = DEFAULT_KDF_ITERATIONS
+    val kdfIterations: Int = DEFAULT_KDF_ITERATIONS,
+    val remotePassphrase: String = ""
 ) {
     fun effectiveChannelKey(): String = channelKey.ifBlank { "DEFAULTKEY000000" }
 
@@ -55,6 +56,7 @@ data class MqttRemoteConfig(
         put("passphraseSalt", passphraseSalt)
         put("e2eeKeyHex", e2eeKeyHex)
         put("kdfIterations", kdfIterations)
+        put("remotePassphrase", remotePassphrase)
     }
 
     companion object {
@@ -157,7 +159,8 @@ data class MqttRemoteConfig(
                     .ifBlank { DEFAULT_CONSOLE_BASE_URL },
                 passphraseSalt = salt,
                 e2eeKeyHex = obj.optString("e2eeKeyHex", "").trim(),
-                kdfIterations = obj.optInt("kdfIterations", DEFAULT_KDF_ITERATIONS).coerceIn(10_000, 500_000)
+                kdfIterations = obj.optInt("kdfIterations", DEFAULT_KDF_ITERATIONS).coerceIn(10_000, 500_000),
+                remotePassphrase = obj.optString("remotePassphrase", "").trim()
             )
         }
     }
