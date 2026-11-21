@@ -318,15 +318,18 @@ class EdgeGestureOverlayManager(private val service: AccessibilityService) {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            // 平时完全隐形，仅在手指从底部上滑时浮现极简视觉反馈，避免与系统手势条重叠发黑
+            if (liftProgress <= 0.02f) return
             val barW = 118f * density
             val barH = 4f * density
             val cx = width / 2f
             val baseBottom = height - 6f * density - liftProgress * 7f * density
             rect.set(cx - barW / 2f, baseBottom - barH, cx + barW / 2f, baseBottom)
+            val alpha = if (ready) 225 else (liftProgress * 180f).toInt().coerceIn(30, 180)
             fillPaint.color = if (ready) {
-                Color.argb(220, 0, 122, 255) // Apple Blue ready cue
+                Color.argb(alpha, 0, 122, 255) // Apple Blue ready cue
             } else {
-                Color.argb(115, 28, 28, 30)
+                Color.argb(alpha, 28, 28, 30)
             }
             val r = barH / 2f
             canvas.drawRoundRect(rect, r, r, fillPaint)
