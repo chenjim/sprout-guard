@@ -777,6 +777,32 @@ class PolicyStore private constructor(appContext: Context) {
         persistRulesLocked(current.values)
     }
 
+    /** 调整同一分类下已开放应用的展示顺序（direction = -1 上移，+1 下移） */
+    fun moveAppOrderInCategory(
+        categoryId: String,
+        packageName: String,
+        orderedPackages: List<String>,
+        direction: Int
+    ): Boolean = synchronized(lock) {
+        val list = orderedPackages.toMutableList()
+        val idx = list.indexOf(packageName)
+        if (idx < 0) return false
+        val targetIdx = idx + direction
+        if (targetIdx !in list.indices) return false
+        val moved = list.removeAt(idx)
+        list.add(targetIdx, moved)
+
+        val current = getAllRules().toMutableMap()
+        list.forEachIndexed { order, pkg ->
+            val existing = current[pkg]
+            if (existing != null && existing.categoryId == categoryId) {
+                current[pkg] = existing.copy(sortOrder = order)
+            }
+        }
+        persistRulesLocked(current.values)
+        true
+    }
+
     private fun persistRulesLocked(rules: Collection<AppRule>) {
         val arr = JSONArray()
         rules.forEach { arr.put(it.toJson()) }
