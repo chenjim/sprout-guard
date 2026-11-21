@@ -902,7 +902,7 @@
         </div>
         <div>
           <div class="brand-title">青芽 SproutTime</div>
-          <div class="brand-sub">PadTimeGuard 官方分发门户</div>
+          <div class="brand-sub">SproutTime 官方分发门户</div>
         </div>
       </a>
       <nav class="nav-links">
@@ -960,7 +960,7 @@
             </button>
 
             <a href="#install" class="btn-secondary">
-              🤖 WorkBuddy / Agent 一键装机
+              🤖 WorkBuddy 一键装机
             </a>
           </div>
 
@@ -985,24 +985,39 @@
     <section class="section" id="install">
       <div class="section-header">
         <h2>快速安装与 Device Owner 激活</h2>
-        <p>首次部署需通过电脑 ADB 授予设备所有者权限（仅需 1 分钟，后续支持 App 内静默 OTA 自动升级）</p>
+        <p>首次部署需通过电脑 ADB 授予设备所有者权限（仅需 1 分钟，全程免翻墙，后续支持 App 内静默 OTA 自动升级）</p>
       </div>
 
       <!-- AI Agent 专属大卡片 -->
       <div class="agent-hero-card">
         <div class="agent-top-row">
           <div class="agent-title-group">
-            <span class="guide-tag" style="background:rgba(52,199,89,0.14);color:#1E8E3E;">最推荐 · 零基础 AI Agent 全自动代办</span>
-            <h3>复制 Prompt 发给 WorkBuddy / Cursor / Claude Code / Antigravity</h3>
+            <span class="guide-tag" style="background:rgba(52,199,89,0.14);color:#1E8E3E;">最推荐 · 零基础 AI Agent 全自动代办 · 全程免翻墙</span>
+            <h3>不会命令行？交给 WorkBuddy 等桌面 AI 助手全自动搞定</h3>
             <p>
-              用数据线将 Android 手机或平板连接电脑，直接点击下方按钮复制 Prompt 发给你的桌面 AI Agent。它会自动下载最新签名 APK、校验 SHA-256、安装 ADB、体检账号与双开并完成 Device Owner 激活。
+              不需要手动装 Android Studio / Homebrew / 配环境变量，也<strong>不需要翻墙</strong>。Prompt 会让 AI 自动从国内直连 CDN 下载约 7MB 官方绿色版 ADB 并直接运行，带你 1 分钟完成安装与 Device Owner 激活。
             </p>
           </div>
         </div>
 
+        <!-- 小白直达 WorkBuddy 引导条 -->
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;background:#FFFFFF;border:1px solid rgba(0,122,255,0.16);border-radius:16px;padding:16px 20px;margin-bottom:18px;">
+          <div style="min-width:240px;flex:1;">
+            <div style="font-size:14px;font-weight:700;color:#1D1D1F;margin-bottom:4px;">
+              第 1 步：电脑还没有桌面 AI 助手？先安装腾讯官方 WorkBuddy
+            </div>
+            <div style="font-size:13px;color:#6E6E73;">
+              支持 Windows / Mac，国内直连免翻墙、免配置。装好打开后，用数据线连上手机/平板，再点下方绿色按钮复制 Prompt 发给它即可。
+            </div>
+          </div>
+          <a href="https://www.workbuddy.cn/" target="_blank" rel="noopener" class="btn-primary" style="white-space:nowrap;">
+            前往下载 WorkBuddy ↗
+          </a>
+        </div>
+
         <div class="prompt-toolbar">
           <button type="button" class="btn-primary btn-green" id="btn-copy-agent-prompt">
-            📋 一键复制完整 Agent Prompt（已注入最新版直链）
+            📋 第 2 步：一键复制完整 Prompt（已注入最新版直链）
           </button>
           <button type="button" class="btn-secondary" id="btn-copy-short-prompt">
             ⚡ 复制一句话短指令（联网 Agent 专用）
@@ -1169,8 +1184,9 @@
 
   <footer>
     <p>
-      青芽 (SproutTime / PadTimeGuard) · 开源 Android 专注成长桌面 &nbsp;|&nbsp;
+      青芽 (SproutTime) · 开源 Android 专注成长桌面 &nbsp;|&nbsp;
       <a href="https://gitlab.com/altjz/sprout-time" target="_blank" rel="noopener">GitLab 源码</a> &nbsp;·&nbsp;
+      <a href="https://www.workbuddy.cn/" target="_blank" rel="noopener">下载 WorkBuddy</a> &nbsp;·&nbsp;
       <a href="./agent-setup-prompt.md" target="_blank" rel="noopener">Agent Prompt</a> &nbsp;·&nbsp;
       <a href="https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json" target="_blank" rel="noopener">version.json</a> &nbsp;·&nbsp;
       <a href="https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/history.json" target="_blank" rel="noopener">history.json</a>
@@ -1254,17 +1270,18 @@
 
       const downloadStep = release && release.apk_url
         ? `1. 直接使用以下官方签名 APK 直链下载到临时目录（若我已提供本地路径则优先用本地文件）：
-   \`curl -fL -o pad-time-guard-v${release.versionName}.apk "${release.apk_url}"\`
-2. 校验文件 SHA-256 是否与 \`${release.sha256 || ''}\` 完全一致（macOS 用 \`shasum -a 256\`，Linux 用 \`sha256sum\`，Windows 用 \`certutil -hashfile ... SHA256\`）。
-3. 执行 \`adb install -r pad-time-guard-v${release.versionName}.apk\` 完成安装。`
+   \`curl -fL -o sprout-time-v${release.versionName}.apk "${release.apk_url}"\`（Windows PowerShell 也可用 \`Invoke-WebRequest\`）
+2. 校验文件 SHA-256 是否与 \`${release.sha256 || ''}\` 完全一致（macOS 用 \`shasum -a 256\`，Linux 用 \`sha256sum\`，Windows 用 \`Get-FileHash -Algorithm SHA256\`）。
+3. 执行 \`<ADB> install -r sprout-time-v${release.versionName}.apk\` 完成安装。`
         : `1. 请求 \`${MANIFEST_URL}\`（或 API 镜像 \`${MANIFEST_API_URL}\`）解析最新 \`apk_url\` 与 \`sha256\`；
-2. 用 \`curl -fL -o pad-time-guard-latest.apk "<apk_url>"\` 下载并校验 SHA-256；
-3. 执行 \`adb install -r pad-time-guard-latest.apk\` 完成安装。`;
+2. 下载 APK 到临时目录并校验 SHA-256；
+3. 执行 \`<ADB> install -r sprout-time-latest.apk\` 完成安装。`;
 
-      return `请你作为我的 Android 设备安装助手，帮我把开源家长控时成长桌面软件「青芽 (SproutTime / PadTimeGuard)」安装到我用 USB 线连上电脑的 Android 手机或平板上，并完成 Device Owner（设备所有者）最高权限激活。
+      return `请你作为我的 Android 设备安装助手，帮我把开源家长控时成长桌面软件「青芽 (SproutTime)」安装到我用 USB 线连上电脑的 Android 手机或平板上，并完成 Device Owner（设备所有者）最高权限激活。
 
 【软件与下载信息】
 ${apkBlock}
+- 开源仓库：https://gitlab.com/altjz/sprout-time
 - 应用包名：com.tjz.padguard
 - Device Owner 接收器：com.tjz.padguard/.admin.GuardDeviceAdminReceiver
 - 最低系统要求：Android 9.0+（API 28+，arm64-v8a）
@@ -1275,19 +1292,31 @@ ${apkBlock}
 
 【请你按以下 6 步依次执行】
 
-### 第 1 步：检查并准备 ADB 工具
-1. 检查当前系统（macOS / Windows / Linux）是否已安装 \`adb\`。
-2. 如未安装，自动帮我安装 Android Platform Tools（macOS 用 \`brew install android-platform-tools\`，Windows 用 \`winget install Google.PlatformTools\`，Linux 用 \`sudo apt install -y android-tools-adb\`），并运行 \`adb version\` 验证可用。
+### 第 1 步：零门槛准备绿色免安装 ADB（免翻墙、免配环境变量）
+1. 先检查当前系统是否已有 \`adb\`（执行 \`adb version\`）。若已有，直接记录 \`ADB=adb\` 并跳到第 2 步。
+2. 若未安装，**严禁要求我安装 Android Studio，也不要依赖容易失败的 Homebrew / winget**！请直接从 Google 国内直连 CDN 下载约 7MB 官方绿色版压缩包到临时目录解压即用（完全不需要翻墙，也不污染系统 PATH）：
+   - **Windows (PowerShell)**：
+     - 优先下载 \`https://googledownloads.cn/android/repository/platform-tools-latest-windows.zip\`（若失败换 \`https://dl.google.com/android/repository/platform-tools-latest-windows.zip\`）到 \`$env:TEMP\\sprout-adb.zip\`；
+     - 用 \`Expand-Archive -Force\` 解压到 \`$env:TEMP\\sprout-adb\`；
+     - 后续所有 \`<ADB>\` 命令均直接调用 \`& "$env:TEMP\\sprout-adb\\platform-tools\\adb.exe"\`。
+   - **macOS**：
+     - 优先用 \`curl -fL\` 下载 \`https://googledownloads.cn/android/repository/platform-tools-latest-darwin.zip\`（备用 \`https://dl.google.com/android/repository/platform-tools-latest-darwin.zip\`）到 \`/tmp/sprout-adb.zip\`；
+     - 用 \`unzip -oq /tmp/sprout-adb.zip -d /tmp/sprout-adb\` 解压，并执行 \`xattr -dr com.apple.quarantine /tmp/sprout-adb/platform-tools\` 解除 macOS 拦截；
+     - 后续所有 \`<ADB>\` 命令均直接调用 \`/tmp/sprout-adb/platform-tools/adb\`。
+   - **Linux**：
+     - 下载 \`https://googledownloads.cn/android/repository/platform-tools-latest-linux.zip\`（备用 \`dl.google.com\`）解压到 \`/tmp/sprout-adb\`，调用 \`/tmp/sprout-adb/platform-tools/adb\`（或用 \`sudo apt install -y android-tools-adb\`）。
+3. 运行 \`<ADB> version\` 确认工具就绪。
 
 ### 第 2 步：连接设备并识别品牌型号
-1. 运行 \`adb devices\` 检查设备连接：
-   - 若未识别或显示 \`unauthorized\`，请指导我在设备「设置 → 关于手机/平板」连续点击版本号 7 次开启「开发者选项」，打开「USB 调试」，重插数据线并勾选「一律允许」。
+1. 运行 \`<ADB> devices\` 检查设备连接：
+   - 若未识别或显示 \`unauthorized\`，请指导我在设备「设置 → 关于手机/平板」连续点击版本号 7 次开启「开发者选项」，打开「USB 调试」，重插数据线并在弹窗勾选「一律允许」。
+   - 若 Windows 开启 USB 调试后仍检测不到，提醒我下滑手机通知栏把 USB 用途从「仅充电」改为「传输文件 (MTP)」或更换带数据传输功能的线。
 2. 连接成功后读取品牌、型号、Android 版本与架构：
-   - \`adb shell getprop ro.product.manufacturer\`
-   - \`adb shell getprop ro.product.model\`
-   - \`adb shell getprop ro.build.version.release\`
-   - \`adb shell getprop ro.build.version.sdk\`
-   - \`adb shell getprop ro.product.cpu.abi\`
+   - \`<ADB> shell getprop ro.product.manufacturer\`
+   - \`<ADB> shell getprop ro.product.model\`
+   - \`<ADB> shell getprop ro.build.version.release\`
+   - \`<ADB> shell getprop ro.build.version.sdk\`
+   - \`<ADB> shell getprop ro.product.cpu.abi\`
 3. 确认 SDK >= 28 且为 arm64-v8a，并根据品牌提醒打开额外开关：
    - **小米 / 红米 / POCO（HyperOS / MIUI）**：务必打开「USB 调试（安全设置）」。
    - **OPPO / 一加 / 真我（ColorOS）**：务必打开「禁止权限监控」。
@@ -1295,9 +1324,9 @@ ${apkBlock}
 
 ### 第 3 步：激活前环境体检（最关键，防止报错）
 激活 Device Owner 要求设备上临时没有多余用户和已登录账号（激活成功后可立刻登回，不丢数据）：
-1. 检查多用户与双开：\`adb shell pm list users\`
-   - 除 \`UserInfo{0:...}\` 外若有应用双开（如 999）/访客/分身，请列出并引导关闭或征得我同意后 \`adb shell pm remove-user <ID>\` 清理。
-2. 检查残留账号：\`adb shell dumpsys account | grep "Account {"\`（Windows 用 \`Select-String "Account {"\`）
+1. 检查多用户与双开：\`<ADB> shell pm list users\`
+   - 除 \`UserInfo{0:...}\` 外若有应用双开（如 999）/访客/分身，请列出并引导关闭或征得我同意后 \`<ADB> shell pm remove-user <ID>\` 清理。
+2. 检查残留账号：\`<ADB> shell dumpsys account | grep "Account {"\`（Windows 用 \`Select-String "Account {"\`）
    - 若有已登录账号（小米/Google/OPPO/vivo/微信同步等），逐一列出并引导我去「设置 → 账号与同步」临时退出；我确认退出后再复检确保为 0。
 
 ### 第 4 步：下载最新 APK、校验 SHA-256 并安装
@@ -1305,15 +1334,15 @@ ${downloadStep}
 
 ### 第 5 步：授予 Device Owner 与基础权限
 依次执行：
-1. \`adb shell dpm set-device-owner com.tjz.padguard/.admin.GuardDeviceAdminReceiver\`
-2. \`adb shell appops set com.tjz.padguard GET_USAGE_STATS allow\`
-3. \`adb shell pm grant com.tjz.padguard android.permission.WRITE_SECURE_SETTINGS\`
-4. \`adb shell pm grant com.tjz.padguard android.permission.CAMERA\`
+1. \`<ADB> shell dpm set-device-owner com.tjz.padguard/.admin.GuardDeviceAdminReceiver\`
+2. \`<ADB> shell appops set com.tjz.padguard GET_USAGE_STATS allow\`
+3. \`<ADB> shell pm grant com.tjz.padguard android.permission.WRITE_SECURE_SETTINGS\`
+4. \`<ADB> shell pm grant com.tjz.padguard android.permission.CAMERA\`
 
 若第 1 条报错请按错误直接排查：\`already some accounts\` 查残留账号；\`already several users\` 查多余用户；\`SecurityException\` 确认已打开「USB 调试（安全设置）」或「禁止权限监控」。
 
 ### 第 6 步：验证与移交清单
-1. 运行 \`adb shell dpm list-owners\` 确认已显示 \`com.tjz.padguard/.admin.GuardDeviceAdminReceiver\`。
+1. 运行 \`<ADB> shell dpm list-owners\` 确认已显示 \`com.tjz.padguard/.admin.GuardDeviceAdminReceiver\`。
 2. 成功后提醒我收尾：按需重新登录账号、打开「青芽」设家长密码与离线人脸、小米设备允许自启动并设省电无限制（锁定态需手势可开内置边缘手势）、最后关闭「USB 调试」即可。同时提醒我：任意界面长按「音量上 + 音量下」5 秒可呼出急救页，App 内可随时一键解除管控并卸载。`;
     }
 
@@ -1323,10 +1352,10 @@ ${downloadStep}
       const metaEl = document.getElementById('prompt-meta-label');
       const copyBtn = document.getElementById('btn-copy-agent-prompt');
       if (release && release.versionName) {
-        metaEl.textContent = `已自动注入最新版 v${release.versionName}（Build ${release.versionCode || ''}）直链与 SHA-256 · 直接复制发给 WorkBuddy 即可`;
-        copyBtn.textContent = `📋 一键复制完整 Agent Prompt（含 v${release.versionName} 直链）`;
+        metaEl.textContent = `已自动注入最新版 v${release.versionName}（Build ${release.versionCode || ''}）直链与 SHA-256 · 免翻墙自动下载绿色 ADB`;
+        copyBtn.textContent = `📋 第 2 步：一键复制完整 Prompt（含 v${release.versionName} 直链）`;
       } else {
-        metaEl.textContent = 'agent-setup-prompt.md · 自动引导 Agent 从 OTA 清单拉取最新版';
+        metaEl.textContent = 'agent-setup-prompt.md · 免翻墙自动下载绿色 ADB 并拉取最新版 APK';
       }
     }
 
@@ -1392,9 +1421,9 @@ ${downloadStep}
 
         if (data.apk_url) {
           btnDownload.href = data.apk_url;
-          btnDownload.setAttribute('download', data.apk || 'pad-time-guard.apk');
+          btnDownload.setAttribute('download', data.apk || 'sprout-time.apk');
           btnDownload.removeAttribute('aria-disabled');
-          btnText.textContent = '立即下载 ' + (data.apk || ('v' + data.versionName + '.apk'));
+          btnText.textContent = '立即下载 青芽 v' + (data.versionName || 'Latest') + ' (.apk)';
           renderQrCode(data.apk_url);
         }
 

@@ -22,7 +22,7 @@
 
 原生手机/平板的“未成年人模式”通常只有粗糙的“每日总时长”，无法做到**“看 15 分钟必须休息 25 分钟”**、**“防止切回桌面立刻清零重新刷”**、**“听歌后台不断线但前台不准狂刷评论”**。
 
-**专注守护**通过 Android 官方企业级 **Device Owner + LockTaskMode**（无需 Root、不改系统），把任意一台闲置或专用的 Android 手机 / 平板变成体验媲美 Apple iPadOS 的孩子专属专注设备。
+**青芽 (SproutTime)** 通过 Android 官方企业级 **Device Owner + LockTaskMode**（无需 Root、不改系统），把任意一台闲置或专用的 Android 手机 / 平板变成体验媲美 Apple iPadOS 的孩子专属专注设备。
 
 ---
 
