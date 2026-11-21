@@ -29,10 +29,9 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.SeekBar
+import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -83,9 +82,11 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var llStatusBanner: LinearLayout
     private lateinit var tvPermissionBanner: TextView
     private lateinit var btnBannerAction: TextView
-    private lateinit var flCategoryBarWrapper: FrameLayout
-    private lateinit var hsvCategoryFilter: HorizontalScrollView
-    private lateinit var llCategoryFilterContainer: LinearLayout
+    private lateinit var flCategoryBarWrapper: LinearLayout
+    private lateinit var llCategoryDropdownTrigger: LinearLayout
+    private lateinit var viewSelectedCatDot: View
+    private lateinit var tvSelectedCatLabel: TextView
+    private var visibleFilterCategories: List<CategoryConfig> = emptyList()
     private lateinit var llNowPlayingBar: LinearLayout
     private lateinit var viewMediaPulseDot: View
     private lateinit var tvNowPlayingTitle: TextView
@@ -185,8 +186,12 @@ class KidsLauncherActivity : AppCompatActivity() {
         tvPermissionBanner = findViewById(R.id.tvPermissionBanner)
         btnBannerAction = findViewById(R.id.btnBannerAction)
         flCategoryBarWrapper = findViewById(R.id.flCategoryBarWrapper)
-        hsvCategoryFilter = findViewById(R.id.hsvCategoryFilter)
-        llCategoryFilterContainer = findViewById(R.id.llCategoryFilterContainer)
+        llCategoryDropdownTrigger = findViewById(R.id.llCategoryDropdownTrigger)
+        viewSelectedCatDot = findViewById(R.id.viewSelectedCatDot)
+        tvSelectedCatLabel = findViewById(R.id.tvSelectedCatLabel)
+        llCategoryDropdownTrigger.setOnClickListener {
+            showCategoryDropdownMenu()
+        }
         llNowPlayingBar = findViewById(R.id.llNowPlayingBar)
         viewMediaPulseDot = findViewById(R.id.viewMediaPulseDot)
         tvNowPlayingTitle = findViewById(R.id.tvNowPlayingTitle)
@@ -856,81 +861,125 @@ class KidsLauncherActivity : AppCompatActivity() {
             .map { it.categoryId }
             .toSet()
 
-        val visibleCategories = store.getCategories()
+        visibleFilterCategories = store.getCategories()
             .filter { !it.hiddenFromLauncher && activeVisibleCatIds.contains(it.id) }
 
-        if (selectedCategoryId != null && visibleCategories.none { it.id == selectedCategoryId }) {
+        if (selectedCategoryId != null && visibleFilterCategories.none { it.id == selectedCategoryId }) {
             selectedCategoryId = null
         }
 
-        // 少于 2 个可见分类时无需筛选栏，保持首页极致干净
-        if (visibleCategories.size <= 1) {
+        // 少于 2 个可见分类时隐藏筛选器，保持首页简洁
+        if (visibleFilterCategories.size <= 1) {
             flCategoryBarWrapper.visibility = View.GONE
-            llCategoryFilterContainer.removeAllViews()
             return
         }
         flCategoryBarWrapper.visibility = View.VISIBLE
 
+        val selectedCat = selectedCategoryId?.let { id ->
+            visibleFilterCategories.firstOrNull { it.id == id }
+        }
+        if (selectedCat == null) {
+            viewSelectedCatDot.visibility = View.GONE
+            tvSelectedCatLabel.text = "全部分类"
+        } else {
+            viewSelectedCatDot.visibility = View.VISIBLE
+            viewSelectedCatDot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(selectedCat.palette.textHex))
+            }
+            tvSelectedCatLabel.text = selectedCat.name
+        }
+    }
+
+    private fun showCategoryDropdownMenu() {
+        if (visibleFilterCategories.isEmpty()) return
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density + 0.5f).toInt()
 
-        llCategoryFilterContainer.removeAllViews()
-        val activeText = ContextCompat.getColor(this, R.color.ink_primary)
-        val normalText = ContextCompat.getColor(this, R.color.ink_secondary)
-        var selectedChipView: View? = null
+        val menuCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.WHITE)
+                setStroke(1, ContextCompat.getColor(this@KidsLauncherActivity, R.color.divider_line))
+            }
+            setPadding(0, dp(6), 0, dp(6))
+            elevation = dp(8).toFloat()
+        }
 
-        fun addSegment(label: String, catId: String?, dotHex: String?) {
+        val popup = PopupWindow(
+            menuCard,
+            dp(208),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            true
+        ).apply {
+            isOutsideTouchable = true
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            elevation = dp(8).toFloat()
+        }
+
+        fun addOptionRow(label: String, catId: String?, dotHex: String?, addTopDivider: Boolean) {
+            if (addTopDivider) {
+                menuCard.addView(View(this).apply {
+                    setBackgroundColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.divider_line))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                        marginStart = dp(14)
+                        marginEnd = dp(14)
+                    }
+                })
+            }
             val isSelected = selectedCategoryId == catId
-            val chip = LinearLayout(this).apply {
+            val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(7), dp(14), dp(7))
-                background = GradientDrawable().apply {
-                    cornerRadius = 999f
-                    setColor(if (isSelected) Color.WHITE else Color.TRANSPARENT)
-                }
-                elevation = if (isSelected) dp(2).toFloat() else 0f
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(2) }
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                isClickable = true
+                isFocusable = true
                 setOnClickListener {
                     selectedCategoryId = catId
+                    popup.dismiss()
                     rebuildCategoryFilterBar()
                     refreshCards()
                 }
             }
             if (dotHex != null) {
-                chip.addView(View(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply {
-                        marginEnd = dp(6)
-                    }
+                row.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(9) }
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
                         setColor(Color.parseColor(dotHex))
                     }
                 })
             }
-            chip.addView(TextView(this).apply {
+            row.addView(TextView(this).apply {
                 text = label
-                textSize = 13.5f
-                maxLines = 1
+                textSize = 14f
                 typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                setTextColor(if (isSelected) activeText else normalText)
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@KidsLauncherActivity,
+                        if (isSelected) R.color.brand_primary else R.color.ink_primary
+                    )
+                )
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
-            llCategoryFilterContainer.addView(chip)
-            if (isSelected) selectedChipView = chip
-        }
-
-        addSegment("全部", null, null)
-        visibleCategories.forEach { cat -> addSegment(cat.name, cat.id, cat.palette.textHex) }
-
-        selectedChipView?.let { target ->
-            hsvCategoryFilter.post {
-                val scrollX = (target.left - (hsvCategoryFilter.width - target.width) / 2).coerceAtLeast(0)
-                hsvCategoryFilter.smoothScrollTo(scrollX, 0)
+            if (isSelected) {
+                row.addView(TextView(this).apply {
+                    text = "✓"
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.brand_primary))
+                })
             }
+            menuCard.addView(row)
         }
+
+        addOptionRow("全部分类", null, null, addTopDivider = false)
+        visibleFilterCategories.forEach { cat ->
+            addOptionRow(cat.name, cat.id, cat.palette.textHex, addTopDivider = true)
+        }
+
+        popup.showAsDropDown(llCategoryDropdownTrigger, 0, dp(6))
     }
 
     private fun refreshNowPlayingBar() {
