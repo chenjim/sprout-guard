@@ -21,7 +21,7 @@ import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.TotpVerifyOutcome
-import com.tjz.padguard.remote.WxPusherClient
+import com.tjz.padguard.remote.WeChatOfficialPushClient
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
 import java.time.LocalDate
@@ -131,7 +131,7 @@ class BlockOverlayActivity : AppCompatActivity() {
                     openParentTempUnlockSheet()
                 }
                 is PinVerifyOutcome.LockedOut -> {
-                    WxPusherClient.sendSecurityAlertAsync(
+                    WeChatOfficialPushClient.sendSecurityAlertAsync(
                         this,
                         alertKey = "block_pin_lockout",
                         title = "拦截页家长密码连错触发锁定",
@@ -181,7 +181,7 @@ class BlockOverlayActivity : AppCompatActivity() {
         btnTotp.visibility = if (allowActions) View.VISIBLE else View.GONE
 
         val btnWechatBonus = findViewById<Button?>(R.id.btnRequestBonusWechat)
-        btnWechatBonus?.visibility = if (allowActions && WxPusherClient.canChildRequestBonus(this)) {
+        btnWechatBonus?.visibility = if (allowActions && WeChatOfficialPushClient.canChildRequestBonus(this)) {
             View.VISIBLE
         } else {
             View.GONE
@@ -201,7 +201,7 @@ class BlockOverlayActivity : AppCompatActivity() {
                     .apps[targetPkg]?.totalSec ?: 0
                 val btnWechat = findViewById<Button?>(R.id.btnRequestBonusWechat)
                 btnWechat?.isEnabled = false
-                WxPusherClient.requestBonusFromChildAsync(
+                WeChatOfficialPushClient.requestBonusFromChildAsync(
                     context = this,
                     appLabel = targetLabel,
                     packageName = targetPkg,
@@ -257,7 +257,7 @@ class BlockOverlayActivity : AppCompatActivity() {
                             "应用：「$targetLabel」（剩余冷却 ${outcome.remainingSec} 秒）",
                             targetPkg
                         )
-                        WxPusherClient.sendSecurityAlertAsync(
+                        WeChatOfficialPushClient.sendSecurityAlertAsync(
                             this,
                             alertKey = "block_totp_lockout",
                             title = "拦截页离线口令连错锁定",

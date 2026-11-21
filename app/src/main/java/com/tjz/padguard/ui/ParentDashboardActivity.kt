@@ -1413,19 +1413,20 @@ class ParentDashboardActivity : AppCompatActivity() {
         ) {
             showUnifiedRemoteQrFlow()
         }
-        val wxCfg = store.getWxPusherConfig()
+        val wxCfg = store.getWeChatPushConfig()
         addCardActionRow(
             remoteCard,
-            title = "微信消息推送（扫码绑定）",
-            subtitle = if (wxCfg.isActive()) {
-                "已开启 · ${wxCfg.recipientSummary()}"
+            title = "微信官方消息推送（扫码绑定）",
+            subtitle = if (wxCfg.isAnyPushChannelActive()) {
+                "已开启 · ${wxCfg.statusSummary()}"
             } else {
-                "零服务器免费推微信 · 支持微信扫一扫绑定、孩子申请加时、安全告警与日报"
+                "直连腾讯官方接口 · 不装额外 App · 支持扫码绑定、孩子申请加时与晚间日报"
             },
-            trailingText = if (wxCfg.isActive()) "已开启" else "去绑定",
+            trailingText = if (wxCfg.isAnyPushChannelActive()) "已开启" else "去绑定",
             addTopDivider = true
         ) {
-            WxPusherUiHelper.showManageDialog(this, store) {
+            WeChatPushUiHelper.showManageDialog(this, store) {
+                com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
                 renderCurrentSection()
             }
         }

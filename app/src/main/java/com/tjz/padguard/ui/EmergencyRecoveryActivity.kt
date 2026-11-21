@@ -24,7 +24,7 @@ import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
-import com.tjz.padguard.remote.WxPusherClient
+import com.tjz.padguard.remote.WeChatOfficialPushClient
 
 /**
  * 零依赖极简独立急救逃生页（永不卡死最后防线）：
@@ -40,7 +40,7 @@ class EmergencyRecoveryActivity : AppCompatActivity() {
         val reason = intent?.getStringExtra(EXTRA_REASON).orEmpty()
             .ifBlank { "已进入紧急逃生恢复窗口" }
         runCatching {
-            WxPusherClient.sendSecurityAlertAsync(
+            WeChatOfficialPushClient.sendSecurityAlertAsync(
                 this,
                 alertKey = "emergency_recovery_opened",
                 title = "设备触发紧急逃生恢复页",
