@@ -1413,6 +1413,22 @@ class ParentDashboardActivity : AppCompatActivity() {
         ) {
             showUnifiedRemoteQrFlow()
         }
+        val wxCfg = store.getWxPusherConfig()
+        addCardActionRow(
+            remoteCard,
+            title = "微信消息推送（扫码绑定）",
+            subtitle = if (wxCfg.isActive()) {
+                "已开启 · ${wxCfg.recipientSummary()}"
+            } else {
+                "零服务器免费推微信 · 支持微信扫一扫绑定、孩子申请加时、安全告警与日报"
+            },
+            trailingText = if (wxCfg.isActive()) "已开启" else "去绑定",
+            addTopDivider = true
+        ) {
+            WxPusherUiHelper.showManageDialog(this, store) {
+                renderCurrentSection()
+            }
+        }
         addCardActionRow(
             remoteCard,
             title = if (showAdvancedRemote) "▾ 收起高级远程设置" else "▸ 高级远程设置",

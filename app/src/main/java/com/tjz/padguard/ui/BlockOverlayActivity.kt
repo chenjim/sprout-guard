@@ -21,6 +21,7 @@ import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.TotpVerifyOutcome
+import com.tjz.padguard.remote.WxPusherClient
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
 import java.time.LocalDate
@@ -58,6 +59,10 @@ class BlockOverlayActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnReturnKidsHome).setOnClickListener {
             navigateBackToKidsLauncher()
+        }
+
+        findViewById<Button?>(R.id.btnRequestBonusWechat)?.setOnClickListener {
+            promptChildWechatBonusRequest()
         }
 
         findViewById<Button>(R.id.btnEnterTotpCode).apply {
@@ -126,6 +131,12 @@ class BlockOverlayActivity : AppCompatActivity() {
                     openParentTempUnlockSheet()
                 }
                 is PinVerifyOutcome.LockedOut -> {
+                    WxPusherClient.sendSecurityAlertAsync(
+                        this,
+                        alertKey = "block_pin_lockout",
+                        title = "拦截页家长密码连错触发锁定",
+                        detail = "目标应用：「$targetLabel」，已自动锁定 ${outcome.remainingSec} 秒"
+                    )
                     showError("连续输错过多，请 ${outcome.remainingSec} 秒后再试")
                 }
                 is PinVerifyOutcome.Invalid -> {
@@ -166,11 +177,55 @@ class BlockOverlayActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.tvBlockedDetail).text = reason
 
         val btnTotp = findViewById<Button>(R.id.btnEnterTotpCode)
-        btnTotp.visibility = if (targetPkg.isNotBlank() && targetPkg != "com.android.settings") {
+        val allowActions = targetPkg.isNotBlank() && targetPkg != "com.android.settings"
+        btnTotp.visibility = if (allowActions) View.VISIBLE else View.GONE
+
+        val btnWechatBonus = findViewById<Button?>(R.id.btnRequestBonusWechat)
+        btnWechatBonus?.visibility = if (allowActions && WxPusherClient.canChildRequestBonus(this)) {
             View.VISIBLE
         } else {
             View.GONE
         }
+    }
+
+    private fun promptChildWechatBonusRequest() {
+        if (targetPkg.isBlank()) return
+        val options = arrayOf("申请加时 10 分钟", "申请加时 15 分钟", "申请加时 30 分钟")
+        val minutesList = intArrayOf(10, 15, 30)
+        AlertDialog.Builder(this)
+            .setTitle("微信向家长申请「$targetLabel」加时")
+            .setItems(options) { _, which ->
+                val minutes = minutesList[which]
+                val todayUsedSec = AuditLogStore.get(this)
+                    .getDailyReport(LocalDate.now().toString())
+                    .apps[targetPkg]?.totalSec ?: 0
+                val btnWechat = findViewById<Button?>(R.id.btnRequestBonusWechat)
+                btnWechat?.isEnabled = false
+                WxPusherClient.requestBonusFromChildAsync(
+                    context = this,
+                    appLabel = targetLabel,
+                    packageName = targetPkg,
+                    requestedMinutes = minutes,
+                    todayUsedMinutes = todayUsedSec / 60
+                ) { res ->
+                    btnWechat?.isEnabled = true
+                    if (res.isSuccess) {
+                        Toast.makeText(
+                            this,
+                            "已微信通知家长申请 +${minutes} 分钟，请等待家长在远程控制台放行",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        Toast.makeText(
+                            this,
+                            res.exceptionOrNull()?.message ?: "发送申请失败，请检查网络连接",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun promptTotpBonusDialog() {
@@ -201,6 +256,12 @@ class BlockOverlayActivity : AppCompatActivity() {
                             "拦截页口令连错已锁定",
                             "应用：「$targetLabel」（剩余冷却 ${outcome.remainingSec} 秒）",
                             targetPkg
+                        )
+                        WxPusherClient.sendSecurityAlertAsync(
+                            this,
+                            alertKey = "block_totp_lockout",
+                            title = "拦截页离线口令连错锁定",
+                            detail = "目标应用：「$targetLabel」，已自动锁定 ${outcome.remainingSec} 秒"
                         )
                         Toast.makeText(this, "连续输错次数过多，请 ${outcome.remainingSec} 秒后再试", Toast.LENGTH_LONG).show()
                     }

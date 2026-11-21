@@ -40,6 +40,7 @@ NAV_SECTIONS = [
         [
             ("features/time-rules", "四维控时引擎与场景", "docs/features/time-rules.md"),
             ("features/remote-control", "统一远程控制与安全", "docs/features/remote-control.md"),
+            ("features/wechat-push", "微信推送与扫码绑定", "docs/features/wechat-push.md"),
             ("features/music-and-tools", "音乐软拦截与隐藏工具", "docs/features/music-and-tools.md"),
             ("features/security-and-escape", "身份认证、急救与卸载", "docs/features/security-and-escape.md"),
         ],

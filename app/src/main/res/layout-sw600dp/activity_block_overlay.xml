@@ -59,10 +59,20 @@
                 android:textSize="14sp" />
 
             <Button
+                android:id="@+id/btnRequestBonusWechat"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="46dp"
+                android:layout_marginStart="12dp"
+                android:text="微信申请加时"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <Button
                 android:id="@+id/btnReturnKidsHome"
                 android:layout_width="wrap_content"
                 android:layout_height="46dp"
-                android:layout_marginStart="14dp"
+                android:layout_marginStart="12dp"
                 android:text="返回专注桌面"
                 android:textSize="14sp" />
         </LinearLayout>

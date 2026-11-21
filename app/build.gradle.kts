@@ -18,16 +18,29 @@ if (requireFixedSigning && resolvedKeystoreFile == null) {
     )
 }
 
+val wxPusherBuiltInAppToken: String = (System.getenv("WXPUSHER_APP_TOKEN") ?: "")
+    .trim()
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 android {
     namespace = "com.tjz.padguard"
     compileSdk = 34
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     defaultConfig {
         applicationId = "com.tjz.padguard"
         minSdk = 28
         targetSdk = 34
-        versionCode = 244
-        versionName = "3.24.3"
+        versionCode = 245
+        versionName = "3.25.0"
+
+        // 可选：通过 GitLab CI 受保护变量 WXPUSHER_APP_TOKEN 安全注入（绝不提交明文到 Git），
+        // 注入后家长在平板端即可直接展示微信扫码绑定二维码；未注入时支持 App 内手动填 AT_ 或免注册 SPT
+        buildConfigField("String", "WXPUSHER_DEFAULT_APP_TOKEN", "\"$wxPusherBuiltInAppToken\"")
 
         // 目标设备（小米平板 5 / 小米平板 7 Pro）均为 64 位 ARM，仅打包 arm64-v8a 以大幅减小 ML Kit 体积
         ndk {
