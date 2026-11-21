@@ -1,0 +1,269 @@
+package com.tjz.padguard.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
+import com.tjz.padguard.audit.AuditEventType
+import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.kiosk.OemCompatibility
+import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.remote.LanRemoteServer
+import com.tjz.padguard.remote.MqttRemoteWebExporter
+import com.tjz.padguard.remote.ReverseQrPairingProtocol
+import com.tjz.padguard.updater.SilentApkUpdater
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 反向扫码授权页：家长在电脑浏览器打开远程控制台后，用平板/孩子手机扫描电脑屏幕上的临时配对二维码，
+ * 一键把本设备加密配对参数推送给电脑端（零复制粘贴、不含明文口令）。
+ */
+class ScanWebLoginQrActivity : AppCompatActivity() {
+
+    private lateinit var previewView: PreviewView
+    private lateinit var tvStatus: TextView
+    private val cameraExecutor = Executors.newSingleThreadExecutor()
+    private val handled = AtomicBoolean(false)
+    private val qrReader = QRCodeReader()
+
+    private val permLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startCamera()
+        } else {
+            Toast.makeText(this, "需要相机权限才能扫描电脑网页二维码", Toast.LENGTH_LONG).show()
+            finish()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+        previewView = PreviewView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        root.addView(previewView)
+
+        val overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(36), dp(24), dp(32))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        topBar.addView(TextView(this).apply {
+            text = "扫电脑网页二维码授权登录"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        topBar.addView(TextView(this).apply {
+            text = "关闭"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(Color.parseColor("#66000000"))
+            }
+            setOnClickListener { finish() }
+        })
+        overlay.addView(topBar)
+
+        val frameBox = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(3), Color.parseColor("#34C759"))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(240), dp(240)).apply {
+                topMargin = dp(72)
+                bottomMargin = dp(24)
+            }
+        }
+        overlay.addView(frameBox)
+
+        tvStatus = TextView(this).apply {
+            text = "请将取景框对准电脑浏览器上的「扫码登录二维码」"
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#88000000"))
+            }
+        }
+        overlay.addView(tvStatus)
+        root.addView(overlay)
+
+        setContentView(root)
+        OemCompatibility.applyPageWindowPolicy(this, overlay, applyBottomInset = true)
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startCamera()
+        } else {
+            permLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun startCamera() {
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            val provider = runCatching { future.get() }.getOrNull() ?: return@addListener
+            val preview = Preview.Builder().build().also {
+                it.setSurfaceProvider(previewView.surfaceProvider)
+            }
+            val analysis = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+            analysis.setAnalyzer(cameraExecutor) { image ->
+                decodeQrFrame(image)
+            }
+            runCatching {
+                provider.unbindAll()
+                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+            }.onFailure {
+                runCatching {
+                    provider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
+                }
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun decodeQrFrame(image: ImageProxy) {
+        try {
+            if (handled.get()) return
+            val plane = image.planes.firstOrNull() ?: return
+            val buf = plane.buffer
+            val bytes = ByteArray(buf.remaining())
+            buf.get(bytes)
+            val source = PlanarYUVLuminanceSource(
+                bytes,
+                plane.rowStride,
+                image.height,
+                0,
+                0,
+                image.width.coerceAtMost(plane.rowStride),
+                image.height,
+                false
+            )
+            val bitmap = BinaryBitmap(HybridBinarizer(source))
+            val result = runCatching { qrReader.decode(bitmap) }.getOrNull() ?: return
+            qrReader.reset()
+            val req = ReverseQrPairingProtocol.parsePairingQr(result.text) ?: return
+            if (handled.compareAndSet(false, true)) {
+                runOnUiThread { confirmAndPushPairing(req) }
+            }
+        } finally {
+            image.close()
+        }
+    }
+
+    private fun confirmAndPushPairing(req: ReverseQrPairingProtocol.WebPairingRequest) {
+        tvStatus.text = "已识别电脑配对二维码，等待确认..."
+        AlertDialog.Builder(this)
+            .setTitle("授权电脑网页绑定本设备？")
+            .setMessage("确认后将通过一次性加密通道把本设备的远程连接参数推送给电脑浏览器（不含明文口令，电脑端仍需输入独立公网强口令才能控制）。")
+            .setCancelable(false)
+            .setPositiveButton("确认推送绑定") { _, _ ->
+                tvStatus.text = "正在通过加密通道推送配置到电脑..."
+                val store = PolicyStore.get(this)
+                val mqttCfg = store.getMqttRemoteConfig()
+                val salt = store.getPinSaltAndHash()?.first.orEmpty()
+                val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
+                val primaryIp = LanRemoteServer.listLocalAccessIps().firstOrNull()?.second
+                val lanUrl = if (primaryIp != null) {
+                    "http://$primaryIp:${store.lanRemotePort}/#k=${store.getLanRemoteSecret()}"
+                } else ""
+                val cfgJson = MqttRemoteWebExporter.buildOnlineConfigJson(
+                    cfg = mqttCfg,
+                    pinSalt = salt,
+                    pinMode = store.getPinInputMode().name,
+                    deviceLabel = "${Build.BRAND} ${Build.MODEL}".trim(),
+                    appVersion = "v$verName",
+                    versionCode = verCode,
+                    lanUrl = lanUrl
+                )
+                val env = ReverseQrPairingProtocol.buildEncryptedPairingEnvelope(req, cfgJson)
+                if (env == null) {
+                    Toast.makeText(this, "加密配对参数失败", Toast.LENGTH_SHORT).show()
+                    handled.set(false)
+                    return@setPositiveButton
+                }
+                Thread {
+                    val res = ReverseQrPairingProtocol.publishPairingEnvelope(req, env)
+                    runOnUiThread {
+                        if (res.isSuccess) {
+                            AuditLogStore.get(this).logEvent(
+                                AuditEventType.POLICY_CHANGE,
+                                "反向扫码授权电脑网页绑定",
+                                "已通过一次性加密通道推送设备远程配置"
+                            )
+                            Toast.makeText(this, "已成功推送到电脑网页！请在电脑端输入独立远程强口令连接", Toast.LENGTH_LONG).show()
+                            finish()
+                        } else {
+                            tvStatus.text = "推送失败，请检查网络后重新扫码"
+                            Toast.makeText(this, "推送失败：${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                            handled.set(false)
+                        }
+                    }
+                }.start()
+            }
+            .setNegativeButton("取消") { _, _ ->
+                tvStatus.text = "请将取景框对准电脑浏览器上的「扫码登录二维码」"
+                handled.set(false)
+            }
+            .show()
+    }
+
+    override fun onDestroy() {
+        cameraExecutor.shutdown()
+        super.onDestroy()
+    }
+}

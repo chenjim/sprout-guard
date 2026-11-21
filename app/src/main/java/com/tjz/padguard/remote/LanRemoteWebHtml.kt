@@ -54,7 +54,10 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
       <div class="title">青芽守护 · 远程控制</div>
       <div class="sub" id="devSub">应用层端到端加密连接（零明文传输）</div>
     </div>
-    <button class="mini-btn hide" id="btnRefresh" onclick="refreshStatus()">刷新</button>
+    <div class="row" style="gap:6px">
+      <a class="mini-btn hide" id="btnOnlineSwitch" style="text-decoration:none;background:#E8F8ED;color:var(--green)" target="_blank">公网版</a>
+      <button class="mini-btn hide" id="btnRefresh" onclick="refreshStatus()">刷新</button>
+    </div>
   </div>
 
   <div id="loginBox" class="card">
@@ -171,7 +174,8 @@ async function rpc(payload,silent){
 async function refreshStatus(){
   const d=await rpc({action:'get_status'},true);
   if(!d)return;
-  document.getElementById('devSub').textContent=d.deviceModel+' · '+d.appVersion+' · E2EE 已连接';
+  document.getElementById('devSub').textContent=d.deviceModel+' · '+d.appVersion+' · 局域网直连';
+  if(d.onlineConsoleUrl){const bo=document.getElementById('btnOnlineSwitch');bo.href=d.onlineConsoleUrl;bo.classList.remove('hide')}
   document.getElementById('kUsage').textContent=d.todayUsageText;
   document.getElementById('kCount').textContent=d.todayLaunches+' / '+d.todayBlocks;
   const kt=document.getElementById('kTier');

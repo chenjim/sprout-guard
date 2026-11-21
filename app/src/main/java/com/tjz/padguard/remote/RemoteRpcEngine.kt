@@ -130,6 +130,7 @@ object RemoteRpcEngine {
             put("deviceFrozen", store.isDeviceFrozenEffective(nowEpoch))
             put("deviceFrozenAutoRelockEpochSec", store.deviceFrozenAutoRelockEpochSec)
             put("emergencyContactsCount", store.getEmergencyContacts().size)
+            put("onlineConsoleUrl", store.getMqttRemoteConfig().effectiveConsoleBaseUrl())
             val peersArr = JSONArray()
             LanNsdDiscoveryManager.listPeers().forEach { peer ->
                 peersArr.put(JSONObject().apply {
