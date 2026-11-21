@@ -9,16 +9,20 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.security.VolumeComboEscapeDetector
 import com.tjz.padguard.ui.BlockOverlayActivity
+import java.time.LocalDate
+import java.time.LocalTime
 
 class GuardAccessibilityService : AccessibilityService() {
 
     private var edgeGestureManager: EdgeGestureOverlayManager? = null
     private val keyHandler = Handler(Looper.getMainLooper())
+    private var lastInterceptAtMs: Long = 0L
     private val volumeEscapeDetector = VolumeComboEscapeDetector(VolumeComboEscapeDetector.DEFAULT_HOLD_MS)
     private val escapeTimerRunnable = Runnable {
         if (volumeEscapeDetector.checkTimerElapsed(SystemClock.elapsedRealtime())) {
@@ -96,22 +100,102 @@ class GuardAccessibilityService : AccessibilityService() {
         if (pkg == packageName) return
 
         val store = PolicyStore.get(this)
-        if (!store.isGuardActive) return
+        if (!store.isGuardActive || KioskController.isParentSessionActive) return
 
         if (KioskController.isDeviceOwner(this) && KioskController.isInLockTaskMode(this)) {
             return
         }
 
         if (OemCompatibility.isSensitiveSettingsOrInstaller(this, pkg)) {
-            performGlobalAction(GLOBAL_ACTION_HOME)
-            val intercept = Intent(this, BlockOverlayActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra(BlockOverlayActivity.EXTRA_PACKAGE_NAME, pkg)
-                putExtra(BlockOverlayActivity.EXTRA_APP_LABEL, "系统设置")
-                putExtra(BlockOverlayActivity.EXTRA_REASON_TEXT, "受控模式下访问系统设置需家长密码验证")
-            }
-            startActivity(intercept)
+            triggerLightweightIntercept(
+                pkg = pkg,
+                label = "系统设置",
+                reason = "受控模式下访问系统设置或应用安装器需家长验证"
+            )
+            return
         }
+
+        // 轻量辅助守护模式：放行系统基础组件、默认桌面、电话/通话及无桌面入口的后台组件，防误杀
+        if (OemCompatibility.isEssentialSystemPackage(this, pkg) ||
+            OemCompatibility.isSystemHomePackage(this, pkg) ||
+            isPhoneOrEmergencyPackage(pkg)
+        ) {
+            return
+        }
+        val hasLauncherEntry = runCatching {
+            packageManager.getLaunchIntentForPackage(pkg) != null
+        }.getOrDefault(false)
+        if (!hasLauncherEntry) return
+
+        // 允许已绑定的时钟应用
+        if (store.clockAppEnabled && pkg == store.resolveEffectiveClockPackage(this)) return
+
+        val rule = store.getAllRules()[pkg]
+        val appLabel = rule?.appLabel?.takeIf { it.isNotBlank() } ?: runCatching {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            ai.loadLabel(packageManager).toString()
+        }.getOrDefault(pkg)
+
+        if (rule == null || !rule.allowedInLauncher) {
+            triggerLightweightIntercept(
+                pkg = pkg,
+                label = appLabel,
+                reason = "「$appLabel」未在家长白名单中，请回到青芽桌面使用已开放应用"
+            )
+            return
+        }
+
+        val today = LocalDate.now()
+        val nowTime = LocalTime.now()
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        val cat = store.getCategoryMap()[rule.categoryId]
+        val (_, eval) = store.evaluateApp(
+            rule = rule,
+            category = cat,
+            states = store.getAllStates(),
+            nowEpochSec = nowEpoch,
+            today = today,
+            minuteOfDay = nowTime.hour * 60 + nowTime.minute,
+            isForegroundTick = false,
+            deltaSec = 0
+        )
+        if (!eval.isAllowedNow) {
+            val reasonText = when (val r = eval.blockReason) {
+                is BlockReason.SleepTime -> "当前处于睡眠保护时段（${r.windowDesc}），请早点休息"
+                is BlockReason.InCooldown -> "休息冷却中，还需等待 ${(r.remainingCooldownSec + 59) / 60} 分钟"
+                is BlockReason.DailyQuotaExhausted -> "今日可用时长已满 ${r.quotaSec / 60} 分钟，明天 00:00 重置"
+                is BlockReason.SharedPoolExhausted -> "「${r.poolName}」今日合计额度已用完"
+                is BlockReason.OutsideTimeWindow -> "当前不在允许时段（开放时段：${r.allowedDesc}）"
+                is BlockReason.SingleAppFocusOnly -> "当前单应用专注中，仅允许使用「${r.focusAppLabel}」"
+                else -> "当前应用暂不可用，请返回青芽桌面"
+            }
+            triggerLightweightIntercept(pkg = pkg, label = appLabel, reason = reasonText)
+        }
+    }
+
+    private fun isPhoneOrEmergencyPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower.contains("dialer") ||
+            lower.contains("telecom") ||
+            lower.contains("incallui") ||
+            lower.contains("contacts") ||
+            lower.contains("emergency") ||
+            lower.contains("phone") && lower.startsWith("com.android.")
+    }
+
+    private fun triggerLightweightIntercept(pkg: String, label: String, reason: String) {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastInterceptAtMs < 600L) return
+        lastInterceptAtMs = nowMs
+
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        val intercept = Intent(this, BlockOverlayActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(BlockOverlayActivity.EXTRA_PACKAGE_NAME, pkg)
+            putExtra(BlockOverlayActivity.EXTRA_APP_LABEL, label)
+            putExtra(BlockOverlayActivity.EXTRA_REASON_TEXT, reason)
+        }
+        runCatching { startActivity(intercept) }
     }
 
     override fun onInterrupt() = Unit
