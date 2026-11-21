@@ -37,6 +37,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.audit.CrashLogStore
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.AppPolicyInheritance
@@ -44,7 +45,9 @@ import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.CategoryConfig
 import com.tjz.padguard.policy.CategoryPalette
 import com.tjz.padguard.policy.GuardMode
+import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.policy.QuotaPoolConfig
 import com.tjz.padguard.policy.ScheduleRule
 import com.tjz.padguard.policy.SleepScheduleConfig
 import com.tjz.padguard.policy.SpecialScenario
@@ -940,6 +943,37 @@ class ParentDashboardActivity : AppCompatActivity() {
             catOverviewCard.addView(row)
         }
 
+        // 可选：跨分类总时长上限池（例如：视频30分 + 游戏20分，合计不超过40分）
+        addSectionHeader("跨分类总时长上限池（可选：自由决定多个分类是否共享总上限）")
+        val poolCard = createGroupedCard()
+        val pools = store.getQuotaPools()
+        val catMap = store.getCategoryMap()
+        val states = store.getAllStates()
+        val todayKey = today.toString()
+        pools.forEachIndexed { idx, pool ->
+            val catNames = pool.categoryIds.mapNotNull { catMap[it]?.name }.joinToString(" + ").ifBlank { "未选分类" }
+            val usedMin = store.computeQuotaPoolUsedSec(pool, states, todayKey) / 60
+            val statusStr = if (pool.enabled) "今日已用 ${usedMin}/${pool.dailyLimitSec / 60} 分" else "已暂停"
+            addCardActionRow(
+                poolCard,
+                title = "${pool.name}（合计上限 ${pool.dailyLimitSec / 60} 分钟）",
+                subtitle = "包含分类：$catNames · $statusStr",
+                trailingText = if (pool.enabled) "已开启" else "未开启",
+                addTopDivider = idx > 0
+            ) {
+                showEditQuotaPoolDialog(pool)
+            }
+        }
+        addCardActionRow(
+            poolCard,
+            title = "+ 新增跨分类总时长上限池",
+            subtitle = "例如：视频(30分) + 游戏(20分) 共享一个 40 分钟总上限池",
+            showChevron = false,
+            addTopDivider = pools.isNotEmpty()
+        ) {
+            showEditQuotaPoolDialog(null)
+        }
+
         addSectionHeader("当前情景模式")
         val scCard = createGroupedCard()
         addCardActionRow(
@@ -1270,6 +1304,20 @@ class ParentDashboardActivity : AppCompatActivity() {
             addTopDivider = true
         ) {
             showCleanupSimulationDialog()
+        }
+        val crashRecords = CrashLogStore.get(this).getRecords()
+        addCardActionRow(
+            debugCard,
+            title = "崩溃日志与运行健康（三重加固守护）",
+            subtitle = if (crashRecords.isEmpty()) {
+                "运行稳定 · 已启用异常防崩溃捕获与 1.5 秒崩溃自愈重锁保护"
+            } else {
+                "最近记录：${crashRecords.first().timestamp} · ${crashRecords.first().summary}"
+            },
+            trailingText = if (crashRecords.isEmpty()) "0 条异常" else "${crashRecords.size} 条日志",
+            addTopDivider = true
+        ) {
+            showCrashLogsDialog()
         }
 
         addSectionHeader("设备底层权限与退出")
@@ -2701,6 +2749,124 @@ class ParentDashboardActivity : AppCompatActivity() {
         showHighRiskPinDialog(purpose, onVerified)
     }
 
+    private fun showEditQuotaPoolDialog(existing: QuotaPoolConfig?) {
+        val ctx = this
+        val categories = store.getCategories()
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(8))
+        }
+        val etName = EditText(ctx).apply {
+            hint = "例如：娱乐总时长池"
+            setText(existing?.name ?: "娱乐总时长池")
+        }
+        val etLimitMin = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(((existing?.dailyLimitSec ?: (40 * 60)) / 60).toString())
+        }
+        val cbEnabled = CheckBox(ctx).apply {
+            text = "启用此跨分类总时长上限池"
+            isChecked = existing?.enabled ?: true
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        root.addView(TextView(ctx).apply { text = "总池名称："; textSize = 13f })
+        root.addView(etName)
+        root.addView(TextView(ctx).apply {
+            text = "池内分类每日合计上限（分钟）："
+            textSize = 13f
+            setPadding(0, dp(10), 0, dp(2))
+        })
+        root.addView(etLimitMin)
+        root.addView(cbEnabled)
+        root.addView(TextView(ctx).apply {
+            text = "勾选要纳入此总上限池的分类（至少选 2 个）："
+            textSize = 13f
+            setPadding(0, dp(10), 0, dp(4))
+        })
+
+        val checkMap = linkedMapOf<String, CheckBox>()
+        val selectedSet = existing?.categoryIds?.toSet() ?: emptySet()
+        categories.forEach { cat ->
+            val cb = CheckBox(ctx).apply {
+                text = cat.name
+                isChecked = cat.id in selectedSet
+            }
+            checkMap[cat.id] = cb
+            root.addView(cb)
+        }
+
+        val builder = AlertDialog.Builder(ctx)
+            .setTitle(if (existing == null) "新增跨分类总时长上限池" else "编辑「${existing.name}」")
+            .setView(ScrollView(ctx).apply { addView(root) })
+            .setPositiveButton("保存") { _, _ ->
+                val name = etName.text?.toString()?.trim().orEmpty().ifBlank { "共享总时长池" }
+                val limitMin = (etLimitMin.text.toString().toIntOrNull() ?: 40).coerceAtLeast(1)
+                val chosenIds = checkMap.filterValues { it.isChecked }.keys.toList()
+                if (chosenIds.size < 2) {
+                    Toast.makeText(ctx, "请至少勾选 2 个分类组成共享总上限池", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                val pool = QuotaPoolConfig(
+                    id = existing?.id ?: "pool_${System.currentTimeMillis()}",
+                    name = name,
+                    categoryIds = chosenIds,
+                    dailyLimitSec = limitMin * 60,
+                    enabled = cbEnabled.isChecked
+                )
+                store.upsertQuotaPool(pool)
+                AuditLogStore.get(ctx).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "保存跨分类总时长池「$name」",
+                    "上限=${limitMin}分，启用=${pool.enabled}，分类=${chosenIds.joinToString(",")}"
+                )
+                KioskController.syncEnforcementPolicies(ctx)
+                renderCurrentSection()
+                Toast.makeText(ctx, "已保存总时长池「$name」（上限 ${limitMin} 分钟）", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+
+        if (existing != null) {
+            builder.setNeutralButton("删除") { _, _ ->
+                store.deleteQuotaPool(existing.id)
+                KioskController.syncEnforcementPolicies(ctx)
+                renderCurrentSection()
+                Toast.makeText(ctx, "已删除总时长池「${existing.name}」", Toast.LENGTH_SHORT).show()
+            }
+        }
+        builder.show()
+    }
+
+    private fun showCrashLogsDialog() {
+        val crashStore = CrashLogStore.get(this)
+        val records = crashStore.getRecords()
+        val msg = if (records.isEmpty()) {
+            "当前运行健康，暂无崩溃或异常日志。\n\n" +
+                "已启用三重加固保护：\n" +
+                "• 安全加固：家长密码连错 5 次锁定 60 秒 + 禁止侧载未知来源 APK\n" +
+                "• 防崩溃加固：全局未捕获异常持久化记录 + 监控服务异常隔离\n" +
+                "• 崩溃自愈加固：异常闪退或进程被杀后 1.5 秒自动拉起并重锁受控桌面"
+        } else {
+            records.take(10).joinToString("\n\n") { r ->
+                "[${r.level}] ${r.timestamp} (${r.appVersion})\n${r.summary}"
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("崩溃日志与运行健康（共 ${records.size} 条）")
+            .setMessage(msg)
+            .setPositiveButton("复制全部诊断日志") { _, _ ->
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("PadGuardCrashLogs", crashStore.exportAllAsText()))
+                Toast.makeText(this, "诊断日志已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("清空日志") { _, _ ->
+                crashStore.clearAll()
+                renderCurrentSection()
+                Toast.makeText(this, "已清空崩溃日志", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
     private fun showHighRiskPinDialog(purpose: String, onVerified: () -> Unit) {
         ApplePinDialog.show(
             context = this,
@@ -2711,13 +2877,20 @@ class ParentDashboardActivity : AppCompatActivity() {
             minLength = 4,
             maxLength = 8
         ) { pin, dismiss, showError ->
-            if (store.verifyPin(pin)) {
-                AuditLogStore.get(this).logEvent(AuditEventType.PIN_SUCCESS, "高危操作二次验证通过", "用途：$purpose")
-                dismiss()
-                onVerified()
-            } else {
-                AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "高危操作二次验证失败", "用途：$purpose")
-                showError("家长密码错误，请重试")
+            when (val outcome = store.verifyPinWithLockout(pin)) {
+                is PinVerifyOutcome.Success -> {
+                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_SUCCESS, "高危操作二次验证通过", "用途：$purpose")
+                    dismiss()
+                    onVerified()
+                }
+                is PinVerifyOutcome.LockedOut -> {
+                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "高危操作密码连错已锁定", "用途：$purpose")
+                    showError("连续输错过多，请 ${outcome.remainingSec} 秒后再试")
+                }
+                is PinVerifyOutcome.Invalid -> {
+                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "高危操作二次验证失败", "用途：$purpose")
+                    showError("家长密码错误（还可重试 ${outcome.remainingAttempts} 次）")
+                }
             }
         }
     }

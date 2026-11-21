@@ -102,6 +102,7 @@ object KioskController {
                 }
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
             }
             GuardAccessibilityService.refreshOverlayState()
             restoreFullScreenGestureIfNeeded(context)
@@ -149,6 +150,7 @@ object KioskController {
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
+            dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
         }
         syncNavigationMode(context)
 
@@ -436,6 +438,7 @@ object KioskController {
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
             restoreFullScreenGestureIfNeeded(activity)
             AuditLogStore.get(activity).logEvent(
                 AuditEventType.PERM_ACTION,

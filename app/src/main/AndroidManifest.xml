@@ -162,6 +162,10 @@
             android:name=".updater.SilentInstallResultReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".receiver.CrashRecoveryReceiver"
+            android:exported="false" />
+
     </application>
 
 </manifest>
