@@ -405,13 +405,14 @@ body {
   padding: 12px 22px; border-radius: 14px; font-size: 14.5px; font-weight: 600;
   text-decoration: none; cursor: pointer; border: none; transition: transform .15s, background .15s, box-shadow .15s;
 }
+a.btn, .doc-body a.btn { text-decoration: none !important; }
 .btn:hover { transform: translateY(-1px); }
-.btn-primary { background: var(--blue); color: #fff; box-shadow: 0 8px 20px rgba(0, 122, 255, 0.24); }
-.btn-primary:hover { background: var(--blue-hover); }
-.btn-green { background: linear-gradient(135deg, #28B84D 0%, #1E9E40 100%); color: #fff; box-shadow: 0 8px 20px rgba(52, 199, 89, 0.24); }
-.btn-indigo { background: var(--indigo); color: #fff; box-shadow: 0 8px 20px rgba(88, 86, 214, 0.24); }
-.btn-secondary { background: var(--surface-soft); color: var(--ink); border: 1px solid var(--border); }
-.btn-secondary:hover { background: var(--border); }
+.btn-primary, a.btn-primary, .doc-body a.btn-primary { background: var(--blue); color: #FFFFFF !important; box-shadow: 0 8px 20px rgba(0, 122, 255, 0.24); }
+.btn-primary:hover, a.btn-primary:hover, .doc-body a.btn-primary:hover { background: var(--blue-hover); color: #FFFFFF !important; }
+.btn-green, a.btn-green, .doc-body a.btn-green { background: linear-gradient(135deg, #28B84D 0%, #1E9E40 100%); color: #FFFFFF !important; box-shadow: 0 8px 20px rgba(52, 199, 89, 0.24); }
+.btn-indigo, a.btn-indigo, .doc-body a.btn-indigo { background: var(--indigo); color: #FFFFFF !important; box-shadow: 0 8px 20px rgba(88, 86, 214, 0.24); }
+.btn-secondary, a.btn-secondary, .doc-body a.btn-secondary { background: var(--surface-soft); color: var(--ink) !important; border: 1px solid var(--border); }
+.btn-secondary:hover, a.btn-secondary:hover, .doc-body a.btn-secondary:hover { background: var(--border); color: var(--ink) !important; }
 .badge {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
@@ -422,7 +423,7 @@ body {
 
 /* 首页容器 */
 .home-container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
-.hero { padding: 48px 0 36px; display: grid; grid-template-columns: 1.2fr 0.88fr; gap: 34px; align-items: center; }
+.hero { padding: 44px 0 36px; display: grid; grid-template-columns: 1.08fr 0.96fr; gap: 34px; align-items: center; }
 .hero-eyebrow {
   display: inline-flex; align-items: center; gap: 8px;
   background: var(--surface); border: 1px solid var(--border);
@@ -431,29 +432,72 @@ body {
 }
 .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px rgba(52,199,89,0.2); }
 .hero h1 {
-  font-size: clamp(30px, 4.4vw, 48px); font-weight: 800; letter-spacing: -0.03em;
+  font-size: clamp(30px, 4.2vw, 46px); font-weight: 800; letter-spacing: -0.03em;
   line-height: 1.15; margin-bottom: 16px;
 }
-.hero-desc { font-size: 16px; color: var(--ink-2); margin-bottom: 26px; max-width: 560px; }
+.hero-desc { font-size: 15.5px; color: var(--ink-2); margin-bottom: 24px; max-width: 540px; }
 .hero-actions { display: flex; flex-wrap: wrap; gap: 11px; margin-bottom: 16px; }
 .hero-sublinks { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; color: var(--ink-3); }
 .hero-sublinks a { color: var(--ink-2); text-decoration: none; }
 .hero-sublinks a:hover { color: var(--blue); }
 
-/* 首屏右侧下载卡 */
+/* 首屏右侧 Apple 分段双标签卡片 */
 .dl-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 24px;
-  padding: 24px; box-shadow: var(--shadow-hero);
+  padding: 22px 24px; box-shadow: var(--shadow-hero);
 }
+.seg-control {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+  background: var(--bg); padding: 4px; border-radius: 14px;
+  border: 1px solid var(--border); margin-bottom: 18px;
+}
+.seg-btn {
+  border: none; background: transparent; color: var(--ink-2);
+  padding: 9px 10px; border-radius: 10px; font-size: 13.5px; font-weight: 600;
+  cursor: pointer; transition: background .18s, color .18s, box-shadow .18s;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+}
+.seg-btn:hover { color: var(--ink); }
+.seg-btn.active {
+  background: var(--surface); color: var(--ink);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+.seg-rec {
+  font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
+  background: var(--green-soft); color: var(--green-dark);
+}
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+.ai-step-card {
+  background: var(--surface-soft); border: 1px solid var(--border);
+  border-radius: 14px; padding: 13px 15px; margin-bottom: 12px;
+}
+.ai-step-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.ai-step-title { font-size: 13.5px; font-weight: 700; color: var(--ink); margin-bottom: 2px; }
+.ai-step-desc { font-size: 12.5px; color: var(--ink-2); line-height: 1.5; }
+.ai-footer-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.ai-footer-row a { color: var(--blue); text-decoration: none; font-weight: 600; }
+.ai-footer-row a:hover { text-decoration: underline; }
+.mini-text-btn {
+  border: none; background: transparent; color: var(--ink-2); font-size: 12.5px; font-weight: 600;
+  cursor: pointer; padding: 2px 0;
+}
+.mini-text-btn:hover { color: var(--blue); }
 .dl-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-.dl-ver { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+.dl-ver { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 10px; }
 .dl-notes {
   background: var(--surface-soft); border: 1px solid var(--border); border-radius: 12px;
   padding: 10px 13px; font-size: 13px; color: var(--ink-2); margin-bottom: 16px; word-break: break-word;
 }
 .dl-qr-row { display: flex; align-items: center; gap: 16px; margin-bottom: 16px; }
 .qr-box {
-  width: 116px; height: 116px; flex-shrink: 0; background: #fff; border-radius: 14px;
+  width: 112px; height: 112px; flex-shrink: 0; background: #fff; border-radius: 14px;
   padding: 8px; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center;
 }
 .qr-box canvas, .qr-box img { max-width: 100%; max-height: 100%; display: block; }
@@ -880,11 +924,57 @@ function fallbackQr(container, url) {
   container.appendChild(img);
 }
 
-// 首页实时下载卡
+// 首页双标签卡片（电脑默认 AI 一键装机，手机/平板默认直接下载 APK）
+function initHeroTabs() {
+  const btns = document.querySelectorAll('.js-hero-tab');
+  const panelAi = document.getElementById('hero-panel-ai');
+  const panelApk = document.getElementById('hero-panel-apk');
+  if (!btns.length || !panelAi || !panelApk) return;
+
+  function setTab(mode) {
+    btns.forEach(b => {
+      const active = b.dataset.tab === mode;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    panelAi.classList.toggle('active', mode === 'ai');
+    panelApk.classList.toggle('active', mode === 'apk');
+  }
+
+  btns.forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+  const isMobileOrTablet = /Android|iPhone|iPad|iPod|HarmonyOS/i.test(navigator.userAgent) ||
+    (window.matchMedia && window.matchMedia('(max-width: 860px)').matches);
+  setTab(isMobileOrTablet ? 'apk' : 'ai');
+}
+
+function injectLatestIntoPrompt(basePrompt, data) {
+  if (!data || !data.apk_url) return basePrompt;
+  const inject = `- 当前最新版：v${data.versionName}（Build ${data.versionCode || ''}）\n- APK 直链：${data.apk_url}\n- 预期 SHA-256：${data.sha256 || ''}\n`;
+  return basePrompt.replace('【软件与官方分发信息】\n', '【软件与官方分发信息】\n' + inject);
+}
+
+// 首页实时下载卡 + 首页 AI 一键装机 Prompt
 async function initHomeDownload() {
   const btnMain = document.getElementById('home-btn-dl');
-  const btnHero = document.getElementById('hero-btn-dl');
-  if (!btnMain && !btnHero) return;
+  const btnCopyPrompt = document.getElementById('home-btn-copy-prompt');
+  const btnCopyShort = document.getElementById('home-btn-copy-short');
+  const promptTplEl = document.getElementById('home-prompt-template');
+  if (!btnMain && !btnCopyPrompt) return;
+
+  let homePromptText = promptTplEl ? promptTplEl.textContent : '';
+  const promptUrl = new URL(ROOT_REL + 'agent-setup-prompt.md', location.href).href;
+
+  if (btnCopyPrompt) {
+    btnCopyPrompt.addEventListener('click', () => {
+      copyText(homePromptText, '已复制完整 AI 装机 Prompt，直接粘贴给 WorkBuddy 即可');
+    });
+  }
+  if (btnCopyShort) {
+    btnCopyShort.addEventListener('click', () => {
+      copyText(`请先读取 ${promptUrl}，然后严格按里面的步骤，帮我下载最新签名版「青芽守护 (SproutGuard)」APK、校验 SHA-256，并安装激活 Device Owner 到我通过 USB 连接电脑的 Android 设备上。`, '已复制一句话短指令，直接发给联网 Agent 即可');
+    });
+  }
+
   try {
     const data = await fetchJsonWithFallback(MANIFEST_API_URL, MANIFEST_URL);
     window.__latestRelease = data;
@@ -893,20 +983,26 @@ async function initHomeDownload() {
     const sizeEl = document.getElementById('dl-ver-size');
     const shaEl = document.getElementById('dl-ver-sha');
     const badgeEl = document.getElementById('dl-sync-badge');
+    const aiBadgeEl = document.getElementById('ai-sync-badge');
     if (badgeEl) badgeEl.textContent = '● 最新正式版已同步';
+    if (aiBadgeEl) aiBadgeEl.textContent = '● 已自动注入 v' + data.versionName + ' 直链';
     if (verEl) verEl.textContent = 'v' + data.versionName + ' (Build ' + data.versionCode + ')';
     if (noteEl) noteEl.textContent = data.notes || '已通过 GitLab CI 自动化测试与签名校验';
     if (sizeEl) sizeEl.textContent = formatBytes(data.size);
     if (shaEl) { shaEl.textContent = data.sha256 ? data.sha256.slice(0,16) + '...' + data.sha256.slice(-10) : '--'; shaEl.title = data.sha256 || ''; }
     if (data.apk_url) {
-      [btnMain, btnHero].forEach(b => {
-        if (!b) return;
-        b.href = data.apk_url;
-        b.setAttribute('download', data.apk || ('sprout-guard-v' + data.versionName + '.apk'));
-      });
-      if (btnHero) btnHero.textContent = '⬇ 立即下载 v' + data.versionName + ' (.apk)';
-      if (btnMain) btnMain.textContent = '直接下载 APK';
+      if (btnMain) {
+        btnMain.href = data.apk_url;
+        btnMain.setAttribute('download', data.apk || ('sprout-guard-v' + data.versionName + '.apk'));
+        btnMain.textContent = '⬇ 下载 v' + data.versionName + ' (.apk)';
+      }
       renderQr(document.getElementById('home-qr'), data.apk_url);
+      if (homePromptText) {
+        homePromptText = injectLatestIntoPrompt(homePromptText, data);
+      }
+      if (btnCopyPrompt) {
+        btnCopyPrompt.textContent = '📋 一键复制装机 Prompt（含 v' + data.versionName + ' 直链）';
+      }
     }
     const copyBtn = document.getElementById('home-btn-copy');
     if (copyBtn) copyBtn.addEventListener('click', () => copyText(data.apk_url, '已复制最新 APK 下载直链'));
@@ -943,8 +1039,7 @@ async function initAgentPromptWidget() {
   try {
     const data = await fetchJsonWithFallback(MANIFEST_API_URL, MANIFEST_URL);
     if (data && data.apk_url) {
-      const inject = `- 当前最新版：v${data.versionName}（Build ${data.versionCode || ''}）\n- APK 直链：${data.apk_url}\n- 预期 SHA-256：${data.sha256 || ''}\n`;
-      finalPrompt = basePrompt.replace('【软件与官方分发信息】\n', '【软件与官方分发信息】\n' + inject);
+      finalPrompt = injectLatestIntoPrompt(basePrompt, data);
       pre.textContent = finalPrompt;
       if (meta) meta.textContent = `已自动注入最新版 v${data.versionName} 直链与 SHA-256 · 直接复制发给 WorkBuddy 即可`;
       if (btnCopy) btnCopy.textContent = `📋 第 2 步：一键复制完整 Prompt（含 v${data.versionName} 直链）`;
@@ -989,6 +1084,7 @@ async function initHistoryDownloads() {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
+  initHeroTabs();
   initHomeDownload();
   initAgentPromptWidget();
   initHistoryDownloads();
@@ -1120,8 +1216,9 @@ def render_workbuddy_widget(prompt_text):
 """
 
 
-def build_home_html(ver_name, ver_code, recent_changelog_items):
+def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text):
     recent_li = "".join(f"<li>{html.escape(item)}</li>" for item in recent_changelog_items[:4])
+    safe_prompt_tpl = prompt_text.replace("</script>", "<\\/script>")
     body = f"""
 <main class="home-container">
   <section class="hero">
@@ -1132,38 +1229,80 @@ def build_home_html(ver_name, ver_code, recent_changelog_items):
         免 Root · 官方企业级 Device Owner 硬件防退出 · 单次时长与强制冷却 · 双通道端到端加密远程家长控制台。
       </p>
       <div class="hero-actions">
-        <a id="hero-btn-dl" href="{PACKAGES_URL}" class="btn btn-primary">⬇ 立即下载 v{html.escape(ver_name)} (.apk)</a>
-        <a href="./guide/install-with-ai/" class="btn btn-green">🤖 AI 助手 1 分钟装机</a>
         <a href="./remote/" class="btn btn-indigo">📡 在线远程控制台</a>
+        <a href="./guide/what-is-sproutguard/" class="btn btn-secondary">📖 浏览文档中心</a>
       </div>
       <div class="hero-sublinks">
-        <a href="./guide/what-is-sproutguard/">📖 浏览文档中心 →</a>
-        <a href="./reference/devices/">📱 查看真机实测表</a>
+        <a href="./guide/install-with-ai/">🤖 AI 装机图文详情</a>
+        <a href="./reference/devices/">📱 真机实测表</a>
         <a href="./reference/faq/">🛠️ 常见问题排障</a>
+        <a href="./reference/changelog/">📝 更新日志</a>
       </div>
     </div>
 
     <div class="dl-card">
-      <div class="dl-head">
-        <span class="badge badge-green" id="dl-sync-badge">● 正在同步最新构建...</span>
-        <span class="badge badge-blue">arm64-v8a</span>
+      <div class="seg-control" role="tablist" aria-label="安装与下载方式">
+        <button type="button" class="seg-btn active js-hero-tab" data-tab="ai" role="tab" aria-selected="true">
+          <span>🤖 AI 一键装机</span><span class="seg-rec">推荐</span>
+        </button>
+        <button type="button" class="seg-btn js-hero-tab" data-tab="apk" role="tab" aria-selected="false">
+          <span>📦 直接下载 APK</span>
+        </button>
       </div>
-      <div class="dl-ver" id="dl-ver-title">v{html.escape(ver_name)} (Build {ver_code})</div>
-      <div class="dl-notes" id="dl-ver-notes">正在从 GitLab OTA 清单拉取最新构建摘要...</div>
-      <div class="dl-qr-row">
-        <div class="qr-box" id="home-qr"><span style="font-size:11px;color:#86868B;">二维码</span></div>
-        <div class="dl-meta">
-          <div><strong>手机 / 平板扫码直装</strong></div>
-          <div>体积：<strong id="dl-ver-size">--</strong></div>
-          <div class="sha mono">SHA-256: <span id="dl-ver-sha">--</span></div>
+
+      <!-- 标签 1：AI 一键装机（电脑端默认展示，零跳转） -->
+      <div class="tab-panel active" id="hero-panel-ai" role="tabpanel">
+        <div class="dl-head">
+          <span class="badge badge-green" id="ai-sync-badge">● 已就绪 · v{html.escape(ver_name)}</span>
+          <span class="badge badge-blue">免命令行 · 1 分钟</span>
+        </div>
+
+        <div class="ai-step-card">
+          <div class="ai-step-row">
+            <div style="flex:1;min-width:170px;">
+              <div class="ai-step-title">第 1 步：准备桌面 AI 助手</div>
+              <div class="ai-step-desc">支持 Windows / Mac，装好后用数据线连上手机或平板</div>
+            </div>
+            <a href="{WORKBUDDY_INVITE_URL}" target="_blank" rel="noopener" class="btn btn-primary js-workbuddy-link" style="padding:9px 14px;font-size:13px;border-radius:11px;white-space:nowrap;">下载 WorkBuddy ↗</a>
+          </div>
+        </div>
+
+        <div class="ai-step-card" style="margin-bottom:0;">
+          <div class="ai-step-title" style="margin-bottom:4px;">第 2 步：复制指令发给 AI 自动装机与激活</div>
+          <div class="ai-step-desc" style="margin-bottom:11px;">自动下载 7MB 绿色 ADB、拉取最新签名 APK 并引导完成 Device Owner 授权</div>
+          <button type="button" id="home-btn-copy-prompt" class="btn btn-green" style="width:100%;padding:11px 16px;font-size:14px;border-radius:12px;">📋 一键复制装机 Prompt（含 v{html.escape(ver_name)} 直链）</button>
+        </div>
+
+        <div class="ai-footer-row">
+          <button type="button" id="home-btn-copy-short" class="mini-text-btn">⚡ 复制一句话短指令</button>
+          <a href="./guide/install-with-ai/">预览全文与小米顺序提醒 →</a>
         </div>
       </div>
-      <div class="dl-card-btns">
-        <a id="home-btn-dl" href="{PACKAGES_URL}" class="btn btn-primary">直接下载 APK</a>
-        <button type="button" id="home-btn-copy" class="btn btn-secondary">复制 APK 直链</button>
+
+      <!-- 标签 2：直接下载 APK 与扫码（手机/平板默认展示） -->
+      <div class="tab-panel" id="hero-panel-apk" role="tabpanel">
+        <div class="dl-head">
+          <span class="badge badge-green" id="dl-sync-badge">● 正在同步最新构建...</span>
+          <span class="badge badge-blue">arm64-v8a</span>
+        </div>
+        <div class="dl-ver" id="dl-ver-title">v{html.escape(ver_name)} (Build {ver_code})</div>
+        <div class="dl-notes" id="dl-ver-notes">正在从 GitLab OTA 清单拉取最新构建摘要...</div>
+        <div class="dl-qr-row">
+          <div class="qr-box" id="home-qr"><span style="font-size:11px;color:#86868B;">二维码</span></div>
+          <div class="dl-meta">
+            <div><strong>手机 / 平板扫码直装</strong></div>
+            <div>体积：<strong id="dl-ver-size">--</strong></div>
+            <div class="sha mono">SHA-256: <span id="dl-ver-sha">--</span></div>
+          </div>
+        </div>
+        <div class="dl-card-btns">
+          <a id="home-btn-dl" href="{PACKAGES_URL}" class="btn btn-primary">⬇ 下载 v{html.escape(ver_name)} (.apk)</a>
+          <button type="button" id="home-btn-copy" class="btn btn-secondary">复制 APK 直链</button>
+        </div>
       </div>
     </div>
   </section>
+  <script type="text/plain" id="home-prompt-template">{safe_prompt_tpl}</script>
 
   <section class="home-sec">
     <div class="home-sec-head">
@@ -1410,7 +1549,7 @@ def build_site(out_dir: Path):
     # 4. Build Home page
     recent_bullets = extract_latest_changelog_bullets(changelog_md)
     (out_dir / "index.html").write_text(
-        build_home_html(ver_name, ver_code, recent_bullets), encoding="utf-8"
+        build_home_html(ver_name, ver_code, recent_bullets, prompt_text), encoding="utf-8"
     )
 
     print(f"✅ SproutGuard 统一官网 + 文档中心 + /remote/ 构建成功: {out_dir} (v{ver_name}, {len(flat_pages)} 篇文档)")
