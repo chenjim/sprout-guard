@@ -1,13 +1,13 @@
 # 青芽守护 (SproutGuard) — 开源 Android 手机 & 平板专注成长桌面
 
-> **免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 全品牌 Android 通用**
+> **免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 小米真机实测验证**
 >
 > **官方下载门户（自动同步最新构建 + 扫码安装）**：[https://altjz.gitlab.io/apk-dist/](https://altjz.gitlab.io/apk-dist/)（本地备份源码见 [`docs/portal/index.html`](docs/portal/index.html)）  
 > **固定在线远程控制台（GitLab Pages · 扫码多设备 E2EE 远程控制）**：[https://altjz.gitlab.io/sprout-guard/](https://altjz.gitlab.io/sprout-guard/)（详细说明见 [`docs/REMOTE_CONTROL.md`](docs/REMOTE_CONTROL.md)）  
 > **固定 OTA 更新清单 (`version.json`)**：`https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json`  
 > **历史版本 Package Registry**：[查看所有构建包](https://gitlab.com/altjz/apk-dist/-/packages)
 
-[![Android](https://img.shields.io/badge/Android-9%20~%2016-34C759)](#全品牌兼容性)
+[![Android](https://img.shields.io/badge/Android-9%20~%2016-34C759)](#设备兼容性与实测状态)
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9.24-007AFF)](#本地构建)
 
 ## 快速下载（官方下载门户）
@@ -54,17 +54,16 @@
 
 ---
 
-## 全品牌兼容性
+## 设备兼容性与实测状态
 
-底层已通过 `OemCompatibility` 适配层动态识别各品牌系统桌面、权限弹窗与输入法，无小米硬编码依赖：
+底层已通过 `OemCompatibility` 适配层做跨品牌通用解耦（动态识别系统桌面、权限弹窗与输入法，无小米硬编码依赖），但**目前仅在小米设备上完成了真机实测**，其余品牌尚待社区验证：
 
-| 品牌 / 系统 | 兼容度 | 激活注意事项 |
+| 品牌 / 机型与系统 | 实测状态 | 激活与使用说明 |
 | :--- | :--- | :--- |
-| **小米 / 红米（HyperOS 1/2/3 & MIUI）** | 深度适配 | 开发者选项需打开「USB 调试（安全设置）」；激活前临时退出小米账号并关闭应用双开 |
-| **联想小新 Pad / Y700（ZUI）** | 高兼容 | 临时退出联想/Google 账号后标准 ADB 一键激活 |
-| **三星 Galaxy Tab / 手机（One UI）** | 高兼容 | 临时退出三星/Google 账号，避开 Knox 安全文件夹 |
-| **原生 Android / Pixel / 类原生** | 高兼容 | 临时退出 Google 账号即可一键激活 |
-| **OPPO / 一加（ColorOS）& vivo（OriginOS）** | 可用 | 需开启「禁止权限监控 / USB 安全调试」并彻底退出品牌账号、关闭应用分身 |
+| **小米平板 5（HyperOS 1）** | ✅ 已实测通过 | 主力平板验证机型；须**先登录小米账号且联网**开启开发者选项中的「USB 调试（安全设置）」，再临时退出小米账号并关闭应用双开后激活；锁定态可开启内置无障碍边缘手势恢复侧滑返回 |
+| **小米 MIX 2S（MIUI 12+）** | ✅ 已实测通过 | 手机端竖屏自适应验证机型（需 Android 9+）；MIUI 12+ 同样须**先登录小米账号**才能打开「USB 调试（安全设置）」（即 USB 安全调试），开启后再临时退出小米账号完成激活 |
+| **小米平板 7 Pro（HyperOS 4）** | ⏳ 待实测 | 已有设备，尚未进行真机实测验证 |
+| **其他品牌（联想 ZUI / 三星 One UI / OPPO ColorOS / vivo OriginOS / 原生 Android）** | 🧪 理论兼容（未实测） | 理论上支持 Android 9+（`arm64-v8a`）标准 Device Owner 激活，但**目前均未进行真机测试**，欢迎测试后提 Issue 反馈 |
 
 ---
 

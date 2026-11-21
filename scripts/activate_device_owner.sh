@@ -5,7 +5,7 @@ APK_PATH="${1:-}"
 PKG_NAME="com.tjz.padguard"
 ADMIN_COMPONENT="${PKG_NAME}/.admin.GuardDeviceAdminReceiver"
 
-echo "=== 青芽守护 (SproutGuard) 全品牌 Android 手机/平板 Device Owner 一键激活脚本 ==="
+echo "=== 青芽守护 (SproutGuard) Android 手机/平板 Device Owner 一键激活脚本 ==="
 
 if ! command -v adb >/dev/null 2>&1; then
   echo "[错误] 未检测到 adb 命令，请先安装 Android Platform Tools："
@@ -50,11 +50,8 @@ echo "[5/5] 正在授予 Device Owner 设备所有者权限及基础权限..."
 if ! adb shell dpm set-device-owner "$ADMIN_COMPONENT"; then
   echo ""
   echo "[激活未成功] 常见品牌排查建议："
-  echo "  • 小米/红米 (HyperOS/MIUI)：打开「开发者选项 → USB 调试（安全设置）」，关闭应用双开并临时退出小米账号。"
-  echo "  • OPPO/一加 (ColorOS)：打开「开发者选项 → 禁止权限监控」，退出欢太账号并关闭应用分身。"
-  echo "  • vivo/iQOO (OriginOS)：打开「USB 安全调试」，临时退出 vivo 账号。"
-  echo "  • 三星 (One UI)：临时退出三星/Google 账号，勿启用 Knox 安全文件夹。"
-  echo "  • 联想 (ZUI)：临时退出联想/Google 账号后重试。"
+  echo "  • 小米/红米 (MIUI 12+ / HyperOS，已实测)：必须先登录小米账号且联网，在「开发者选项」打开「USB 调试（安全设置）」，然后再临时退出小米账号并关闭应用双开后重试。"
+  echo "  • 其他品牌（未实测，通用参考）：OPPO/一加留意「禁止权限监控」、vivo 留意「USB 安全调试」、三星避开 Knox 安全文件夹，均需临时退出品牌/Google 账号并关闭应用分身。"
   exit 1
 fi
 

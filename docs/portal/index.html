@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>青芽守护 SproutGuard — 开源 Android 手机 &amp; 平板专注成长桌面</title>
-  <meta name="description" content="免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 全品牌 Android 通用" />
+  <meta name="description" content="免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 小米真机实测验证" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%2334C759'/%3E%3Cstop offset='100%25' stop-color='%23007AFF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M32 46V27M32 32c-7 0-12-5-12-12 7 0 12 5 12 12zm0-4c7 0 12-5 12-12-7 0-12 5-12 12z' stroke='%23fff' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
   <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js" defer></script>
   <style>
@@ -1042,8 +1042,8 @@
           <span class="guide-tag" style="background:rgba(0,122,255,0.12);color:#007AFF;">开发者方式 · 手动 ADB 命令</span>
           <h3>下载 APK 后连接 USB 一键激活</h3>
           <ol>
-            <li>在设备「设置 → 账号」<strong>临时退出所有已登录账号</strong>（小米/OPPO/vivo/Google 等），并关闭「应用双开/分身」（激活完成后可立刻登回）。</li>
-            <li>开启「开发者选项 → <strong>USB 调试</strong>」；小米/红米需额外开启「<strong>USB 调试（安全设置）</strong>」。</li>
+            <li><strong>先开启调试开关</strong>：进入「开发者选项」开启 <strong>USB 调试</strong>；小米/红米（MIUI 12+ / HyperOS）须在<strong>登录小米账号且联网</strong>状态下额外开启「<strong>USB 调试（安全设置）</strong>」（即 USB 安全调试，如用 ADB 安装亦建议同时打开「USB 安装」）。</li>
+            <li><strong>再临时退出账号与分身</strong>：在设备「设置 → 账号」<strong>临时退出所有已登录账号</strong>（小米/Google/其他同步账号；退出后已开启的「USB 调试（安全设置）」会保持生效），并关闭「应用双开/分身」（激活完成后可立刻登回）。</li>
             <li>连接电脑运行安装与激活命令（或在家长设置中随时一键解除管控并卸载）：</li>
           </ol>
           <div class="code-block mono" id="adb-cmd-block">
@@ -1105,41 +1105,41 @@
       </div>
     </section>
 
-    <!-- 全品牌兼容性 -->
+    <!-- 设备兼容性与实测状态 -->
     <section class="section" id="devices">
       <div class="section-header">
-        <h2>全品牌设备兼容性</h2>
-        <p>内置 OemCompatibility 厂商适配层，覆盖主流 Android 平板与手机</p>
+        <h2>设备兼容性与实测状态</h2>
+        <p>底层已通过 OemCompatibility 做跨品牌解耦；目前仅在小米设备上完成真机实测，其余品牌尚待实测验证</p>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>品牌 / 设备系列</th>
-              <th>兼容状态</th>
+              <th>品牌 / 机型与系统</th>
+              <th>实测状态</th>
               <th>激活与使用说明</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong>小米 / 红米（HyperOS 1/2/3 &amp; MIUI）</strong><br /><span style="font-size:12px;color:var(--ink-secondary);">如小米平板 5 / 7 Pro、小米 MIX 2S（需 Android 9+）</span></td>
-              <td><span class="status-pill">深度适配</span></td>
-              <td>开发者选项需同时开启「USB 调试」与「USB 调试（安全设置）」；LockTask 下可开启内置无障碍边缘手势恢复侧滑返回。</td>
+              <td><strong>小米平板 5（HyperOS 1）</strong><br /><span style="font-size:12px;color:var(--ink-secondary);">主力平板实测机型</span></td>
+              <td><span class="status-pill">✅ 已实测通过</span></td>
+              <td>须<strong>先登录小米账号</strong>在开发者选项开启「USB 调试」与「USB 调试（安全设置）」，再临时退出小米账号并关闭应用双开后激活；LockTask 下可开启内置无障碍边缘手势恢复侧滑返回。</td>
             </tr>
             <tr>
-              <td><strong>联想小新 Pad / Y700（ZUI）</strong></td>
-              <td><span class="status-pill">高兼容</span></td>
-              <td>临时退出联想/Google 账号后标准 ADB 命令一键激活，第三方桌面限制宽松。</td>
+              <td><strong>小米 MIX 2S（MIUI 12+）</strong><br /><span style="font-size:12px;color:var(--ink-secondary);">手机端竖屏实测机型（需 Android 9+）</span></td>
+              <td><span class="status-pill">✅ 已实测通过</span></td>
+              <td>MIUI 12+ 同样须<strong>先登录小米账号且联网</strong>才能打开「USB 调试（安全设置）」（即 USB 安全调试），开关打开后再临时退出小米账号执行激活；建议开启自启动并将省电策略设为无限制。</td>
             </tr>
             <tr>
-              <td><strong>三星 Galaxy Tab / 手机（One UI）</strong></td>
-              <td><span class="status-pill">高兼容</span></td>
-              <td>临时退出三星/Google 账号，确认未启用 Knox 安全文件夹即可一键激活。</td>
+              <td><strong>小米平板 7 Pro（HyperOS 4）</strong><br /><span style="font-size:12px;color:var(--ink-secondary);">计划实测机型</span></td>
+              <td><span class="status-pill" style="background:rgba(255,149,0,0.14);color:#C96A00;">⏳ 待实测</span></td>
+              <td>已有设备但尚未进行真机实测，后续验证完成后将同步更新结果。</td>
             </tr>
             <tr>
-              <td><strong>OPPO / 一加（ColorOS）&amp; vivo（OriginOS）</strong></td>
-              <td><span class="status-pill">可用</span></td>
-              <td>需开启「禁止权限监控 / USB 安全调试」并彻底退出品牌账号、关闭应用分身。</td>
+              <td><strong>其他品牌（联想 ZUI / 三星 One UI / OPPO / vivo / 原生 Android）</strong><br /><span style="font-size:12px;color:var(--ink-secondary);">需 Android 9+（API 28+，arm64-v8a）</span></td>
+              <td><span class="status-pill" style="background:var(--bg-pill);color:var(--ink-secondary);">🧪 理论兼容（未实测）</span></td>
+              <td>底层无小米硬编码，理论上支持标准 Android Device Owner 激活，但作者均<strong>未进行真机测试</strong>，欢迎测试后在仓库反馈兼容情况。</td>
             </tr>
           </tbody>
         </table>
@@ -1317,13 +1317,12 @@ ${apkBlock}
    - \`<ADB> shell getprop ro.build.version.release\`
    - \`<ADB> shell getprop ro.build.version.sdk\`
    - \`<ADB> shell getprop ro.product.cpu.abi\`
-3. 确认 SDK >= 28 且为 arm64-v8a，并根据品牌提醒打开额外开关：
-   - **小米 / 红米 / POCO（HyperOS / MIUI）**：务必打开「USB 调试（安全设置）」。
-   - **OPPO / 一加 / 真我（ColorOS）**：务必打开「禁止权限监控」。
-   - **vivo / iQOO（OriginOS）**：务必打开「USB 安全调试」。
+3. 确认 SDK >= 28 且为 arm64-v8a，并在**退出账号之前**根据品牌提醒打开额外开关（顺序非常重要）：
+   - **小米 / 红米 / POCO（MIUI 12+ / HyperOS，已实测）**：必须在开发者选项中打开「**USB 调试（安全设置）**」（即 USB 安全调试；如用 ADB 安装受阻也需打开「USB 安装」）。**注意：MIUI 12+ 与 HyperOS 强制要求先登录小米账号且联网才能打开此开关**，务必引导我先在登录状态下把开关打开，再进入第 3 步退出小米账号（退出账号不会关闭已开启的开关；若已提前退出导致无法打开，需先重新登录开启后再退出）。
+   - **其他品牌（尚未真机实测，按通用规则提示）**：OPPO/一加/真我留意「禁止权限监控」，vivo/iQOO 留意「USB 安全调试」。
 
 ### 第 3 步：激活前环境体检（最关键，防止报错）
-激活 Device Owner 要求设备上临时没有多余用户和已登录账号（激活成功后可立刻登回，不丢数据）：
+确认第 2 步的厂商安全调试开关已打开后，再进行账号与用户清理（Device Owner 要求设备上临时没有多余用户和已登录账号，激活成功后可立刻登回，不丢数据）：
 1. 检查多用户与双开：\`<ADB> shell pm list users\`
    - 除 \`UserInfo{0:...}\` 外若有应用双开（如 999）/访客/分身，请列出并引导关闭或征得我同意后 \`<ADB> shell pm remove-user <ID>\` 清理。
 2. 检查残留账号：\`<ADB> shell dumpsys account | grep "Account {"\`（Windows 用 \`Select-String "Account {"\`）
@@ -1339,7 +1338,7 @@ ${downloadStep}
 3. \`<ADB> shell pm grant com.tjz.padguard android.permission.WRITE_SECURE_SETTINGS\`
 4. \`<ADB> shell pm grant com.tjz.padguard android.permission.CAMERA\`
 
-若第 1 条报错请按错误直接排查：\`already some accounts\` 查残留账号；\`already several users\` 查多余用户；\`SecurityException\` 确认已打开「USB 调试（安全设置）」或「禁止权限监控」。
+若第 1 条报错请按错误直接排查：\`already some accounts\` 查残留账号；\`already several users\` 查多余用户；\`SecurityException\` 确认已打开「USB 调试（安全设置）」（小米 MIUI 12+ / HyperOS 若打不开该开关，需先临时登录小米账号开启后再退出账号重试）或「禁止权限监控」。
 
 ### 第 6 步：验证与移交清单
 1. 运行 \`<ADB> shell dpm list-owners\` 确认已显示 \`com.tjz.padguard/.admin.GuardDeviceAdminReceiver\`。

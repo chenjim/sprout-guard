@@ -55,13 +55,12 @@
    - `<ADB> shell getprop ro.build.version.sdk`
    - `<ADB> shell getprop ro.product.cpu.abi`
 3. 校验兼容性：确认 SDK >= 28（Android 9+）且为 64 位 `arm64-v8a`（例如小米 MIX 2S 需确保已升级到 MIUI 10-12.5 的 Android 9/10，不能停留在出厂 Android 8.0）。
-4. 根据识别出的品牌，主动提醒我打开对应厂商的额外调试开关：
-   - **小米 / 红米 / POCO（HyperOS / MIUI）**：务必在开发者选项中打开「USB 调试（安全设置）」（开启时若提示登录小米账号，可先登录打开后再在下一步退出账号）。
-   - **OPPO / 一加 / 真我（ColorOS）**：务必在开发者选项中打开「禁止权限监控」。
-   - **vivo / iQOO（OriginOS）**：务必在开发者选项中打开「USB 安全调试」。
+4. 在**退出账号之前**，根据识别出的品牌主动提醒我打开对应厂商的额外调试开关（顺序非常重要）：
+   - **小米 / 红米 / POCO（MIUI 12+ / HyperOS，已实测）**：务必在开发者选项中打开「**USB 调试（安全设置）**」（即 USB 安全调试；如 ADB 安装被拦亦需打开「USB 安装」）。**注意：MIUI 12+ 与 HyperOS 强制要求先登录小米账号且联网才能打开该开关**，请务必先确认我在**未退出小米账号前**已把该开关打开，再进入第 3 步退出小米账号（退出小米账号后开关仍保持生效；若已提前退出导致打不开，需先重新登录小米账号开启开关后再退出）。
+   - **其他品牌（尚未真机实测，按通用规则提示）**：OPPO / 一加 / 真我（ColorOS）留意「禁止权限监控」；vivo / iQOO（OriginOS）留意「USB 安全调试」。
 
 ### 第 3 步：激活前环境体检（最关键，避免报错）
-激活 Android Device Owner 要求设备上临时没有多余用户和已登录账号（激活成功后 1 分钟即可立刻重新登录回来，不会丢数据）。请你自动执行以下检查：
+确认第 2 步的厂商安全调试开关已开启后，再执行账号与多用户检查（激活 Android Device Owner 要求设备上临时没有多余用户和已登录账号，激活成功后 1 分钟即可立刻重新登录回来，不会丢数据）：
 1. 检查多用户与双开：`<ADB> shell pm list users`
    - 如果结果里除了 `UserInfo{0:...}` 之外还有其他用户（例如应用双开 `999`、访客、手机分身），请清晰列出这些用户 ID，引导我在系统设置关闭「应用双开 / 手机分身」，或征得我同意后执行 `<ADB> shell pm remove-user <ID>` 清理。
 2. 检查残留账号：`<ADB> shell dumpsys account | grep "Account {"`（Windows PowerShell 可用 `<ADB> shell dumpsys account | Select-String "Account {"`）
@@ -85,7 +84,7 @@
 如果第 1 条命令报错，请直接根据报错排查：
 - 报错 `already some accounts` → 重新检查 `<ADB> shell dumpsys account`，找出漏掉的隐藏账号并引导退出。
 - 报错 `already several users` → 重新检查 `<ADB> shell pm list users`，清理残留的访客/双开用户。
-- 报错 `SecurityException`（小米 / OPPO / vivo 常见）→ 确认已开启「USB 调试（安全设置）」或「禁止权限监控」。
+- 报错 `SecurityException`（小米 MIUI 12+ / HyperOS 常见）→ 确认已开启「USB 调试（安全设置）」（若因未登录小米账号导致打不开，需先临时登录小米账号开启该开关，再退出账号重新执行本步骤）；其他品牌留意「禁止权限监控」等安全开关。
 
 ### 第 6 步：验证与移交清单
 1. 运行 `<ADB> shell dpm list-owners` 确认输出包含 `com.tjz.padguard/.admin.GuardDeviceAdminReceiver`。
