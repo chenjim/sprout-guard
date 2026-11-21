@@ -1560,38 +1560,13 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun promptInitialPinSetup() {
-        val input = EditText(this).apply {
-            hint = "设置 4-8 位家长数字密码"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        ParentPinSetupDialog.show(
+            context = this,
+            store = store,
+            isInitialSetup = true
+        ) {
+            startActivity(Intent(this, ParentDashboardActivity::class.java))
         }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(56, 24, 56, 12)
-            addView(input)
-        }
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("欢迎使用 · 设置家长密码")
-            .setMessage("请设置一个 4-8 位数字密码，用于进入家长设置与解锁（进入设置后可录入多位家长离线刷脸）。")
-            .setView(container)
-            .setCancelable(false)
-            .setPositiveButton("保存并开始配置", null)
-            .create()
-
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val pin = input.text?.toString()?.trim().orEmpty()
-                if (pin.length !in 4..8 || pin.any { !it.isDigit() }) {
-                    Toast.makeText(this, "请输入 4 到 8 位纯数字密码", Toast.LENGTH_SHORT).show()
-                } else {
-                    store.setupOrUpdatePin(pin)
-                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_SUCCESS, "首次设置家长密码", "初始化完成并进入家长管理台")
-                    dialog.dismiss()
-                    startActivity(Intent(this, ParentDashboardActivity::class.java))
-                }
-            }
-        }
-        dialog.show()
     }
 
     private fun verifyPinThen(purpose: String, onVerified: () -> Unit) {
@@ -1613,14 +1588,16 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun showPinInputDialog(purpose: String, onVerified: () -> Unit) {
-        ApplePinDialog.show(
+        ApplePinDialog.showParentPinVerify(
             context = this,
+            store = store,
             title = "验证家长身份",
             subtitle = "操作：$purpose",
-            fixedLength = 6,
-            maskDigits = true,
-            minLength = 4,
-            maxLength = 8
+            onForgotPin = {
+                SecurityQuestionDialog.showRecoveryDialog(this, store) {
+                    onVerified()
+                }
+            }
         ) { pin, dismiss, showError ->
             when (val outcome = store.verifyPinWithLockout(pin)) {
                 is PinVerifyOutcome.Success -> {

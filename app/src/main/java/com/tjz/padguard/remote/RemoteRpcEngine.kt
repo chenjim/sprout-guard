@@ -54,7 +54,7 @@ object RemoteRpcEngine {
         val todayKey = today.toString()
 
         val report = auditStore.getDailyReport(todayKey)
-        val (_, verName) = SilentApkUpdater(context).localVersionInfo()
+        val (verCode, verName) = SilentApkUpdater(context).localVersionInfo()
         val tier = KioskController.resolveProtectionTier(context)
         val singleFocus = store.getSingleAppFocus()
 
@@ -113,6 +113,8 @@ object RemoteRpcEngine {
             put("ok", true)
             put("deviceModel", "${Build.BRAND} ${Build.MODEL}".trim())
             put("appVersion", "v$verName")
+            put("appVersionCode", verCode)
+            put("capabilities", JSONArray(listOf("homework_mode", "single_focus", "exclude_shared_bonus")))
             put("protectionTier", tier.name)
             put("protectionLabel", when (tier) {
                 KioskController.ProtectionTier.ENTERPRISE_STRONG -> "企业级强力锁定"

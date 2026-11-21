@@ -1,14 +1,51 @@
 package com.tjz.padguard.remote
 
 import android.os.Build
+import java.nio.charset.StandardCharsets
+import java.util.Base64
 
 /**
- * 导出单文件「青芽守护 · 公网 MQTT 远程控制台 (.html)」：
- * - 零外部 CDN 依赖（内置纯 JS MQTT 3.1.1 over WebSocket + 纯 JS SHA-256/HMAC/CTR 加密），
- *   发到家长手机或电脑直接用浏览器打开即可 4G/5G 远程看和控；
- * - 绝不在 HTML 中嵌入家长明文密码或 pinHash，仅写入非敏感的 Broker WSS 地址、混淆主题与 pinSalt。
+ * 公网 MQTT 远程控制台：
+ * 1) 固定在线访问链接（GitLab Pages: https://altjz.gitlab.io/sprout-guard/），
+ *    配对参数通过浏览器端 URL Fragment (#cfg=...) 传递，绝不发送到网页服务器，也不含家长明文密码或 pinHash；
+ * 2) 仍保留单文件离线 .html 导出作为离线备份方案。
  */
 object MqttRemoteWebExporter {
+
+    const val GITLAB_PAGES_BASE_URL = "https://altjz.gitlab.io/sprout-guard/"
+
+    fun buildOnlineConsoleUrl(
+        cfg: MqttRemoteConfig,
+        pinSalt: String,
+        pinMode: String = "PIN6",
+        deviceLabel: String = "${Build.BRAND} ${Build.MODEL}".trim(),
+        appVersion: String = "",
+        versionCode: Int = 0
+    ): String {
+        val safeDevice = deviceLabel.ifBlank { "青芽守护设备" }
+        val json = buildString {
+            append('{')
+            append("\"wss\":\""); append(escapeJson(cfg.wssUrl)); append("\",")
+            append("\"user\":\""); append(escapeJson(cfg.username)); append("\",")
+            append("\"pass\":\""); append(escapeJson(cfg.password)); append("\",")
+            append("\"channelKey\":\""); append(escapeJson(cfg.effectiveChannelKey())); append("\",")
+            append("\"cmdTopic\":\""); append(escapeJson(cfg.cmdTopic())); append("\",")
+            append("\"respTopic\":\""); append(escapeJson(cfg.respTopic())); append("\",")
+            append("\"pinSalt\":\""); append(escapeJson(pinSalt)); append("\",")
+            append("\"pinMode\":\""); append(escapeJson(pinMode)); append("\",")
+            append("\"device\":\""); append(escapeJson(safeDevice)); append("\",")
+            append("\"preset\":\""); append(escapeJson(cfg.presetName)); append("\",")
+            append("\"appVer\":\""); append(escapeJson(appVersion)); append("\",")
+            append("\"verCode\":"); append(versionCode)
+            append('}')
+        }
+        val encoded = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(json.toByteArray(StandardCharsets.UTF_8))
+        return "${GITLAB_PAGES_BASE_URL}#cfg=$encoded"
+    }
+
+    private fun escapeJson(s: String): String =
+        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "").replace("\r", "")
 
     fun buildStandaloneHtml(
         cfg: MqttRemoteConfig,

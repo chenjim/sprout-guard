@@ -103,14 +103,16 @@ class BlockOverlayActivity : AppCompatActivity() {
 
     private fun showParentPinForTempUnlock() {
         val store = PolicyStore.get(this)
-        ApplePinDialog.show(
+        ApplePinDialog.showParentPinVerify(
             context = this,
+            store = store,
             title = "验证家长身份",
             subtitle = "操作：临时放行「$targetLabel」",
-            fixedLength = 6,
-            maskDigits = true,
-            minLength = 4,
-            maxLength = 8
+            onForgotPin = {
+                SecurityQuestionDialog.showRecoveryDialog(this, store) {
+                    openParentTempUnlockSheet()
+                }
+            }
         ) { pin, dismiss, showError ->
             when (val outcome = store.verifyPinWithLockout(pin)) {
                 is PinVerifyOutcome.Success -> {

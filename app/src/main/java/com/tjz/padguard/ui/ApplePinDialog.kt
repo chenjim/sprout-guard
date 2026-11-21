@@ -6,10 +6,13 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.text.InputType
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -17,6 +20,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import com.tjz.padguard.R
 import com.tjz.padguard.kiosk.OemCompatibility
+import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.security.PinInputMode
 
 /**
  * Apple iOS / iPadOS 风格密码与 6 位 TOTP 输入弹窗：
@@ -24,6 +29,257 @@ import com.tjz.padguard.kiosk.OemCompatibility
  * - 平板端（>= sw600dp）：保留原 iPadOS 居中弹窗排版，零改动
  */
 object ApplePinDialog {
+
+    /**
+     * 家长密码统一验证入口：
+     * - 6 位数字 PIN 模式：自动匹配已记录位数，输满即自动解锁（无需再点确认）
+     * - 自定义字符密码模式：自动弹出支持字母/数字/符号的全键盘输入框
+     * - 可选在底部提供「忘记密码？通过安全问题找回」入口
+     */
+    fun showParentPinVerify(
+        context: Context,
+        store: PolicyStore,
+        title: String,
+        subtitle: String,
+        allowForgotPassword: Boolean = true,
+        onForgotPin: (() -> Unit)? = null,
+        onSubmit: (code: String, dismiss: () -> Unit, showError: (String) -> Unit) -> Unit
+    ) {
+        val mode = store.getPinInputMode()
+        val storedLen = store.getStoredPinLength()
+        val forgotCallback = if (allowForgotPassword) onForgotPin else null
+
+        if (mode == PinInputMode.CUSTOM) {
+            showCustomPasswordDialog(
+                context = context,
+                title = title,
+                subtitle = subtitle,
+                onForgotPin = forgotCallback,
+                onSubmit = onSubmit
+            )
+            return
+        }
+
+        val knownExactLen = storedLen in 4..8
+        show(
+            context = context,
+            title = title,
+            subtitle = subtitle,
+            fixedLength = if (knownExactLen) storedLen else 6,
+            maskDigits = true,
+            minLength = if (knownExactLen) storedLen else 4,
+            maxLength = if (knownExactLen) storedLen else 8,
+            onForgotPin = forgotCallback,
+            onSubmit = onSubmit
+        )
+    }
+
+    private fun showCustomPasswordDialog(
+        context: Context,
+        title: String,
+        subtitle: String,
+        onForgotPin: (() -> Unit)?,
+        onSubmit: (code: String, dismiss: () -> Unit, showError: (String) -> Unit) -> Unit
+    ) {
+        val density = context.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+        val isPhone = OemCompatibility.isPhone(context)
+        val brandBlue = ContextCompat.getColor(context, R.color.brand_primary)
+        val errRed = ContextCompat.getColor(context, R.color.apple_red)
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                if (isPhone) {
+                    val r = dp(28).toFloat()
+                    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                } else {
+                    cornerRadius = dp(24).toFloat()
+                }
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(22), dp(18), dp(22), dp(24))
+        }
+
+        val dialog = AlertDialog.Builder(context).setView(root).create()
+
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(context).apply {
+            text = title
+            textSize = 18.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(context, R.color.ink_primary))
+        })
+        if (subtitle.isNotBlank()) {
+            titleCol.addView(TextView(context).apply {
+                text = subtitle
+                textSize = 12.5f
+                setTextColor(ContextCompat.getColor(context, R.color.ink_secondary))
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
+        header.addView(titleCol)
+        header.addView(TextView(context).apply {
+            text = "✕"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(ContextCompat.getColor(context, R.color.ink_secondary))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(ContextCompat.getColor(context, R.color.bg_segment_track))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+            setOnClickListener { dialog.dismiss() }
+        })
+        root.addView(header)
+
+        var showPlain = false
+        val inputRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(ContextCompat.getColor(context, R.color.bg_canvas))
+                setStroke(dp(1), ContextCompat.getColor(context, R.color.divider_line))
+            }
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        }
+        val etPassword = EditText(context).apply {
+            hint = "输入家长自定义密码（支持字母/数字）"
+            background = null
+            textSize = 15.5f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val tvToggle = TextView(context).apply {
+            text = "显示"
+            textSize = 13f
+            setTextColor(brandBlue)
+            setPadding(dp(8), dp(8), dp(4), dp(8))
+            setOnClickListener {
+                showPlain = !showPlain
+                val sel = etPassword.selectionEnd.coerceAtLeast(0)
+                etPassword.inputType = if (showPlain) {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                } else {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                etPassword.setSelection(sel.coerceAtMost(etPassword.text?.length ?: 0))
+                text = if (showPlain) "隐藏" else "显示"
+            }
+        }
+        inputRow.addView(etPassword)
+        inputRow.addView(tvToggle)
+        root.addView(inputRow)
+
+        val tvError = TextView(context).apply {
+            text = ""
+            textSize = 12.5f
+            setTextColor(errRed)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8); bottomMargin = dp(12) }
+        }
+        root.addView(tvError)
+
+        fun triggerSubmit() {
+            val code = etPassword.text?.toString()?.trim().orEmpty()
+            if (code.isEmpty()) {
+                tvError.text = "请输入家长密码"
+                return
+            }
+            onSubmit(
+                code,
+                { if (dialog.isShowing) dialog.dismiss() },
+                { errMsg ->
+                    etPassword.setText("")
+                    tvError.text = errMsg
+                    ObjectAnimator.ofFloat(
+                        inputRow,
+                        "translationX",
+                        0f, -dp(10).toFloat(), dp(10).toFloat(), -dp(6).toFloat(), dp(6).toFloat(), 0f
+                    ).apply { duration = 280L; start() }
+                }
+            )
+        }
+
+        etPassword.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                triggerSubmit()
+                true
+            } else {
+                false
+            }
+        }
+
+        val btnVerify = TextView(context).apply {
+            text = "验证并解锁"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(brandBlue)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { triggerSubmit() }
+        }
+        root.addView(btnVerify)
+
+        if (onForgotPin != null) {
+            root.addView(TextView(context).apply {
+                text = "忘记密码？通过安全问题找回"
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(brandBlue)
+                setPadding(dp(8), dp(14), dp(8), dp(2))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                setOnClickListener {
+                    dialog.dismiss()
+                    onForgotPin()
+                }
+            })
+        }
+
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.35f)
+            if (isPhone) {
+                setGravity(Gravity.BOTTOM)
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            } else {
+                val widthPx = minOf(dp(380), (context.resources.displayMetrics.widthPixels * 0.90f).toInt())
+                setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        }
+    }
 
     fun show(
         context: Context,
@@ -33,6 +289,7 @@ object ApplePinDialog {
         maskDigits: Boolean = false,
         maxLength: Int = fixedLength,
         minLength: Int = fixedLength,
+        onForgotPin: (() -> Unit)? = null,
         onSubmit: (code: String, dismiss: () -> Unit, showError: (String) -> Unit) -> Unit
     ) {
         val density = context.resources.displayMetrics.density
@@ -379,6 +636,24 @@ object ApplePinDialog {
             keypad.addView(r)
         }
         root.addView(keypad)
+
+        if (onForgotPin != null) {
+            root.addView(TextView(context).apply {
+                text = "忘记密码？通过安全问题找回"
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(brandBlue)
+                setPadding(dp(8), dp(8), dp(8), dp(2))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                setOnClickListener {
+                    dialog.dismiss()
+                    onForgotPin()
+                }
+            })
+        }
 
         dialog.show()
         dialog.window?.apply {
