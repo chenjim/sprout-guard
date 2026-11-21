@@ -354,3 +354,26 @@ test-build-publish:
   environment:
     name: ota
     url: https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json
+
+# GitLab Pages 固定在线远程控制台（https://altjz.gitlab.io/sprout-guard/）
+# 仅发布静态前端页面与 version.json，不含任何密钥或密码；所有配对参数仅存于家长浏览器本地
+pages:
+  tags: [home]
+  stage: build
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - when: never
+  script:
+    - |
+      set -euo pipefail
+      rm -rf public
+      mkdir -p public
+      cp -r web/remote/* public/
+      VER_NAME="$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -1)"
+      VER_CODE="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)"
+      printf '{"versionName":"%s","versionCode":%s,"commit":"%s"}\n' "${VER_NAME:-3.19.0}" "${VER_CODE:-235}" "${CI_COMMIT_SHORT_SHA:-local}" > public/version.json
+      echo "✅ GitLab Pages 在线远程控制台已准备就绪 (v${VER_NAME:-unknown})"
+  artifacts:
+    paths:
+      - public
+

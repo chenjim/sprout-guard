@@ -139,14 +139,23 @@ class EmergencyRecoveryActivity : AppCompatActivity() {
             finish()
             return
         }
-        ApplePinDialog.show(
+        ApplePinDialog.showParentPinVerify(
             context = this,
+            store = store,
             title = "家长密码紧急逃生验证",
             subtitle = "验证通过后立即解除锁定、回原桌面并临时开放 USB 调试",
-            fixedLength = 6,
-            maskDigits = true,
-            minLength = 4,
-            maxLength = 8
+            onForgotPin = {
+                SecurityQuestionDialog.showRecoveryDialog(this, store) {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.UNLOCK_MODE,
+                        "紧急逃生窗口通过安全问题重置密码并解锁",
+                        "已临时解除锁定、开放 USB 调试并切回系统原桌面"
+                    )
+                    KioskController.switchToDesktopUnlockOnce(this)
+                    Toast.makeText(this, "密码已重置并切回系统桌面（USB 调试已临时放开）", Toast.LENGTH_LONG).show()
+                    finish()
+                }
+            }
         ) { pin, dismiss, showError ->
             when (val outcome = store.verifyPinWithLockout(pin)) {
                 is PinVerifyOutcome.Success -> {

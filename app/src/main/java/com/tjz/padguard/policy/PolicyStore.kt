@@ -10,6 +10,9 @@ import com.tjz.padguard.engine.AppEvaluation
 import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.remote.MqttRemoteConfig
+import com.tjz.padguard.security.PinInputMode
+import com.tjz.padguard.security.SecurityQuestionManager
+import com.tjz.padguard.security.StoredSecurityQuestion
 import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.security.TotpExtensionVerifier
 import org.json.JSONArray
@@ -105,13 +108,79 @@ class PolicyStore private constructor(appContext: Context) {
         !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank()
     }
 
-    fun setupOrUpdatePin(newPin: String) = synchronized(lock) {
+    fun setupOrUpdatePin(
+        newPin: String,
+        mode: PinInputMode = inferPinMode(newPin)
+    ) = synchronized(lock) {
+        val clean = newPin.trim()
         val salt = TotpExtensionVerifier.generateSaltHex()
-        val hash = TotpExtensionVerifier.hashPin(newPin, salt)
+        val hash = TotpExtensionVerifier.hashPin(clean, salt)
         prefs.edit()
             .putString(KEY_PIN_SALT, salt)
             .putString(KEY_PIN_HASH, hash)
+            .putString(KEY_PIN_MODE, mode.name)
+            .putInt(KEY_PIN_LENGTH, clean.length)
+            .putInt(KEY_PIN_FAIL_COUNT, 0)
+            .putLong(KEY_PIN_LOCKOUT_UNTIL, 0L)
             .apply()
+    }
+
+    private fun inferPinMode(pin: String): PinInputMode {
+        val clean = pin.trim()
+        return if (clean.length in 4..8 && clean.all { it.isDigit() }) PinInputMode.PIN6 else PinInputMode.CUSTOM
+    }
+
+    fun getPinInputMode(): PinInputMode = synchronized(lock) {
+        PinInputMode.fromName(prefs.getString(KEY_PIN_MODE, null))
+    }
+
+    /** 已记录的密码长度（0 表示旧版本未记录长度，首次验证通过后自动回填） */
+    fun getStoredPinLength(): Int = synchronized(lock) {
+        prefs.getInt(KEY_PIN_LENGTH, 0)
+    }
+
+    fun getSecurityQuestions(): List<StoredSecurityQuestion> = synchronized(lock) {
+        SecurityQuestionManager.parseJsonArrayString(prefs.getString(KEY_SECURITY_QUESTIONS_JSON, null))
+    }
+
+    fun isSecurityQuestionsConfigured(): Boolean = synchronized(lock) {
+        getSecurityQuestions().size >= SecurityQuestionManager.REQUIRED_QUESTION_COUNT
+    }
+
+    fun saveSecurityQuestions(entries: List<StoredSecurityQuestion>) = synchronized(lock) {
+        prefs.edit()
+            .putString(KEY_SECURITY_QUESTIONS_JSON, SecurityQuestionManager.toJsonArrayString(entries))
+            .putInt(KEY_SEC_Q_FAIL_COUNT, 0)
+            .putLong(KEY_SEC_Q_LOCKOUT_UNTIL, 0L)
+            .apply()
+    }
+
+    fun verifySecurityQuestionsWithLockout(
+        rawAnswers: List<String>,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): PinVerifyOutcome = synchronized(lock) {
+        val lockoutUntil = prefs.getLong(KEY_SEC_Q_LOCKOUT_UNTIL, 0L)
+        if (lockoutUntil > nowEpochSec) {
+            return PinVerifyOutcome.LockedOut((lockoutUntil - nowEpochSec).toInt())
+        }
+        val entries = getSecurityQuestions()
+        if (SecurityQuestionManager.verifyAnswers(entries, rawAnswers)) {
+            prefs.edit()
+                .putInt(KEY_SEC_Q_FAIL_COUNT, 0)
+                .putLong(KEY_SEC_Q_LOCKOUT_UNTIL, 0L)
+                .apply()
+            return PinVerifyOutcome.Success
+        }
+        val fails = prefs.getInt(KEY_SEC_Q_FAIL_COUNT, 0) + 1
+        if (fails >= MAX_PIN_ATTEMPTS) {
+            prefs.edit()
+                .putInt(KEY_SEC_Q_FAIL_COUNT, 0)
+                .putLong(KEY_SEC_Q_LOCKOUT_UNTIL, nowEpochSec + PIN_LOCKOUT_SECONDS)
+                .apply()
+            return PinVerifyOutcome.LockedOut(PIN_LOCKOUT_SECONDS.toInt())
+        }
+        prefs.edit().putInt(KEY_SEC_Q_FAIL_COUNT, fails).apply()
+        return PinVerifyOutcome.Invalid(MAX_PIN_ATTEMPTS - fails)
     }
 
     fun verifyPin(inputPin: String): Boolean = synchronized(lock) {
@@ -178,10 +247,17 @@ class PolicyStore private constructor(appContext: Context) {
             return PinVerifyOutcome.LockedOut((lockoutUntil - nowEpochSec).toInt())
         }
         if (verifyPin(inputPin)) {
-            prefs.edit()
+            val editor = prefs.edit()
                 .putInt(KEY_PIN_FAIL_COUNT, 0)
                 .putLong(KEY_PIN_LOCKOUT_UNTIL, 0L)
-                .apply()
+            if (prefs.getInt(KEY_PIN_LENGTH, 0) <= 0) {
+                val clean = inputPin.trim()
+                editor.putInt(KEY_PIN_LENGTH, clean.length)
+                if (!prefs.contains(KEY_PIN_MODE)) {
+                    editor.putString(KEY_PIN_MODE, inferPinMode(clean).name)
+                }
+            }
+            editor.apply()
             return PinVerifyOutcome.Success
         }
         val fails = prefs.getInt(KEY_PIN_FAIL_COUNT, 0) + 1
@@ -1291,8 +1367,13 @@ class PolicyStore private constructor(appContext: Context) {
         private const val PREF_NAME = "pad_time_guard_store"
         private const val KEY_PIN_SALT = "pin_salt"
         private const val KEY_PIN_HASH = "pin_hash"
+        private const val KEY_PIN_MODE = "pin_input_mode"
+        private const val KEY_PIN_LENGTH = "pin_length"
         private const val KEY_PIN_FAIL_COUNT = "pin_fail_count"
         private const val KEY_PIN_LOCKOUT_UNTIL = "pin_lockout_until"
+        private const val KEY_SECURITY_QUESTIONS_JSON = "security_questions_json"
+        private const val KEY_SEC_Q_FAIL_COUNT = "sec_q_fail_count"
+        private const val KEY_SEC_Q_LOCKOUT_UNTIL = "sec_q_lockout_until"
         private const val MAX_PIN_ATTEMPTS = 5
         private const val PIN_LOCKOUT_SECONDS = 60L
         private const val KEY_QUOTA_POOLS_JSON = "quota_pools_json"

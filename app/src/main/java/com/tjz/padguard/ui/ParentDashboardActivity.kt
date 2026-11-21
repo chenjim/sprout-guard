@@ -1510,13 +1510,34 @@ class ParentDashboardActivity : AppCompatActivity() {
         ) {
             startExportTotpWebPageFlow()
         }
+        val pinModeDesc = if (store.getPinInputMode() == com.tjz.padguard.security.PinInputMode.CUSTOM) {
+            "当前：自定义字符密码（支持字母/数字）"
+        } else {
+            "当前：6 位数字 PIN（输满自动解锁）"
+        }
         addCardActionRow(
             secCard,
             title = "修改家长管理密码",
-            subtitle = "更换进入家长设置、紧急逃生与返回原桌面的 4-8 位 PIN 码（连错 5 次锁定 60 秒）",
+            subtitle = "$pinModeDesc · 强制二次确认（连错 5 次锁定 60 秒）",
             addTopDivider = true
         ) {
             showChangePinDialog()
+        }
+        val secQConfigured = store.isSecurityQuestionsConfigured()
+        addCardActionRow(
+            secCard,
+            title = "忘记密码找回（安全问题）",
+            subtitle = if (secQConfigured) {
+                "已设置 2 道家长专属安全问题（忘记密码时可验证找回）"
+            } else {
+                "尚未设置：建议配置 2 道孩子猜不到的成人问题；开启「无后门模式」时为必填项"
+            },
+            trailingText = if (secQConfigured) "已设置" else "去设置",
+            addTopDivider = true
+        ) {
+            SecurityQuestionDialog.showSetupDialog(this, store) {
+                renderCurrentSection()
+            }
         }
 
         addSectionHeader("守护总控")
@@ -1543,10 +1564,40 @@ class ParentDashboardActivity : AppCompatActivity() {
         val shieldCard = createGroupedCard()
         addCardSwitchRow(
             shieldCard,
-            title = "极致防破解模式（锁定态禁用 USB 调试与外接存储）",
-            subtitle = "开启后受控锁定态会封堵 ADB 调试、USB 传文件与 U 盘挂载；一旦临时解锁或永久解开立即自动放开",
+            title = "极致防破解模式（无后门 · 锁定态禁用 USB 调试与外接存储）",
+            subtitle = "开启前必须先设置安全问题；开启后受控锁定态会封堵 ADB 调试、USB 传文件与 U 盘挂载，解锁后立即自动放开",
             checked = store.strictAntiBypassEnabled
         ) { checked ->
+            if (checked && !store.isSecurityQuestionsConfigured()) {
+                renderCurrentSection()
+                AlertDialog.Builder(this)
+                    .setTitle("开启无后门模式前必须设置安全问题")
+                    .setMessage("「极致防破解（无后门模式）」会禁用 USB 调试与外部后门通道。\n\n为防止日后忘记家长密码导致无法管理平板，请先设置 2 道只有大人知道的安全问题。")
+                    .setPositiveButton("立即设置安全问题") { _, _ ->
+                        SecurityQuestionDialog.showSetupDialog(
+                            context = this,
+                            store = store,
+                            mandatoryReason = "无后门模式强制要求：请先完成 2 道安全问题配置，保存后将自动为您开启极致防破解模式。"
+                        ) {
+                            store.strictAntiBypassEnabled = true
+                            KioskController.syncEnforcementPolicies(this)
+                            AuditLogStore.get(this).logEvent(
+                                AuditEventType.POLICY_CHANGE,
+                                "开启极致防破解模式（无后门）",
+                                "已完成安全问题前置校验，锁定态已禁用 USB 调试与外接存储"
+                            )
+                            Toast.makeText(
+                                this,
+                                "已开启极致防破解模式（紧急时可同时长按音量上下 5 秒逃生）",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            renderCurrentSection()
+                        }
+                    }
+                    .setNegativeButton("暂不开启", null)
+                    .show()
+                return@addCardSwitchRow
+            }
             store.strictAntiBypassEnabled = checked
             KioskController.syncEnforcementPolicies(this)
             AuditLogStore.get(this).logEvent(
@@ -1647,8 +1698,51 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             mqttCard,
-            title = "导出手机端公网远程控制台 (.html)",
-            subtitle = "单文件零依赖网页（不含明文密码），发到手机浏览器即可随时 4G/5G 查看统计与远程加时锁屏",
+            title = "在线远程控制台链接（GitLab Pages 固定网址 · 推荐）",
+            subtitle = "免导出 .html！手机打开一次后永久记住本设备，后续升级自动识别版本号并同步新功能",
+            trailingText = "复制链接",
+            addTopDivider = true
+        ) {
+            val saltAndHash = store.getPinSaltAndHash()
+            if (saltAndHash == null) {
+                Toast.makeText(this, "请先设置家长管理密码后再获取在线控制台链接", Toast.LENGTH_LONG).show()
+            } else {
+                val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
+                val onlineUrl = MqttRemoteWebExporter.buildOnlineConsoleUrl(
+                    cfg = mqttCfg,
+                    pinSalt = saltAndHash.first,
+                    pinMode = store.getPinInputMode().name,
+                    appVersion = "v$verName",
+                    versionCode = verCode
+                )
+                AlertDialog.Builder(this)
+                    .setTitle("在线远程控制台（免导出）")
+                    .setMessage(
+                        "固定网址：${MqttRemoteWebExporter.GITLAB_PAGES_BASE_URL}\n\n" +
+                            "点击下方「复制专属直连链接」发到手机浏览器打开即可自动绑定（配置参数仅通过 # 锚点在手机本地读取，绝不上传服务器，也不含家长密码）。\n\n" +
+                            "绑定后把网页添加到手机主屏幕，以后升级 App 无需再导出网页。"
+                    )
+                    .setPositiveButton("复制专属直连链接") { _, _ ->
+                        val cm = getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText("SproutOnlineRemoteUrl", onlineUrl))
+                        Toast.makeText(this, "已复制在线控制台链接，发到手机浏览器打开即可", Toast.LENGTH_LONG).show()
+                    }
+                    .setNeutralButton("系统分享") { _, _ ->
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "青芽守护在线远程控制台")
+                            putExtra(Intent.EXTRA_TEXT, onlineUrl)
+                        }
+                        runCatching { startActivity(Intent.createChooser(share, "分享在线控制台链接")) }
+                    }
+                    .setNegativeButton("关闭", null)
+                    .show()
+            }
+        }
+        addCardActionRow(
+            mqttCard,
+            title = "导出离线单文件远程控制台 (.html 备用)",
+            subtitle = "若需完全离线单文件备份，仍可导出零依赖本地网页（不含明文密码）",
             trailingText = "导出网页",
             addTopDivider = true
         ) {
@@ -2974,18 +3068,16 @@ class ParentDashboardActivity : AppCompatActivity() {
     }
 
     private fun startExportTotpWebPageFlow() {
-        ApplePinDialog.show(
+        ApplePinDialog.showParentPinVerify(
             context = this,
+            store = store,
             title = "验证家长密码并加密网页",
             subtitle = "将用此密码加密绑定当前密钥，打开网页时需输入同一密码",
-            fixedLength = 6,
-            maskDigits = true,
-            minLength = 4,
-            maxLength = 8
+            allowForgotPassword = false
         ) { pin, dismiss, showError ->
             if (!store.verifyPin(pin)) {
                 showError("家长密码错误，请重试")
-                return@show
+                return@showParentPinVerify
             }
             dismiss()
             val (_, verName) = SilentApkUpdater(this).localVersionInfo()
@@ -3224,31 +3316,13 @@ class ParentDashboardActivity : AppCompatActivity() {
     }
 
     private fun showChangePinDialog() {
-        val input = EditText(this).apply {
-            hint = "输入新的 4-8 位家长数字密码"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        ParentPinSetupDialog.show(
+            context = this,
+            store = store,
+            isInitialSetup = false
+        ) {
+            renderCurrentSection()
         }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(56, 24, 56, 12)
-            addView(input)
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("修改家长密码")
-            .setView(box)
-            .setPositiveButton("确认修改") { _, _ ->
-                val newPin = input.text?.toString()?.trim().orEmpty()
-                if (newPin.length !in 4..8 || newPin.any { !it.isDigit() }) {
-                    Toast.makeText(this, "密码需为 4 到 8 位纯数字", Toast.LENGTH_SHORT).show()
-                } else {
-                    store.setupOrUpdatePin(newPin)
-                    AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "修改家长密码", "家长在管理台更新了 PIN 密码")
-                    Toast.makeText(this, "家长密码已更新", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNegativeButton("取消", null)
-            .show()
     }
 
     private fun verifyParentForHighRiskAction(purpose: String, onVerified: () -> Unit) {
@@ -3538,14 +3612,16 @@ class ParentDashboardActivity : AppCompatActivity() {
     }
 
     private fun showHighRiskPinDialog(purpose: String, onVerified: () -> Unit) {
-        ApplePinDialog.show(
+        ApplePinDialog.showParentPinVerify(
             context = this,
+            store = store,
             title = "高危操作二次验证",
             subtitle = "请输入家长密码确认：$purpose",
-            fixedLength = 6,
-            maskDigits = true,
-            minLength = 4,
-            maxLength = 8
+            onForgotPin = {
+                SecurityQuestionDialog.showRecoveryDialog(this, store) {
+                    onVerified()
+                }
+            }
         ) { pin, dismiss, showError ->
             when (val outcome = store.verifyPinWithLockout(pin)) {
                 is PinVerifyOutcome.Success -> {

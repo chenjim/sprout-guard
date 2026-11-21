@@ -53,5 +53,17 @@ class MqttRemoteProtocolTest {
         assertTrue(html.contains(cfg.cmdTopic()))
         assertFalse(html.contains("884422"))
         assertFalse(html.contains(pinHash))
+
+        val onlineUrl = MqttRemoteWebExporter.buildOnlineConsoleUrl(
+            cfg = cfg,
+            pinSalt = salt,
+            pinMode = "PIN6",
+            deviceLabel = "Xiaomi Pad",
+            appVersion = "v3.19.0",
+            versionCode = 235
+        )
+        assertTrue(onlineUrl.startsWith("${MqttRemoteWebExporter.GITLAB_PAGES_BASE_URL}#cfg="))
+        assertFalse(onlineUrl.contains("884422"))
+        assertFalse(onlineUrl.contains(pinHash))
     }
 }
