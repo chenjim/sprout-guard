@@ -1,6 +1,10 @@
 # 青芽 (SproutTime) — 开源 Android 手机 & 平板专注成长桌面
 
 > **免 Root · Device Owner 硬件级防退出 · Apple iPadOS/iOS 极简美学 · 手机/平板双端自适应 · 全品牌 Android 通用**
+>
+> **官方下载门户（自动同步最新构建 + 扫码安装）**：[https://altjz.gitlab.io/apk-dist/](https://altjz.gitlab.io/apk-dist/)  
+> **固定 OTA 更新清单 (`version.json`)**：`https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json`  
+> **历史版本 Package Registry**：[查看所有构建包](https://gitlab.com/altjz/apk-dist/-/packages)
 
 [![Android](https://img.shields.io/badge/Android-9%20~%2016-34C759)](#全品牌兼容性)
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9.24-007AFF)](#本地构建)
