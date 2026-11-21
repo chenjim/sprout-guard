@@ -283,6 +283,14 @@ class KidsLauncherActivity : AppCompatActivity() {
                 KioskController.ensureActivityLockedIfGuardActive(this)
                 refreshCards()
                 Toast.makeText(this, "已重新开启受控锁定模式", Toast.LENGTH_SHORT).show()
+            } else if (KioskController.resolveProtectionTier(this) == KioskController.ProtectionTier.NOT_READY) {
+                if (store.isPinConfigured()) {
+                    verifyPinThen("选择守护模式") {
+                        startActivity(Intent(this, GuardModeGuideActivity::class.java))
+                    }
+                } else {
+                    startActivity(Intent(this, GuardModeGuideActivity::class.java))
+                }
             } else {
                 verifyPinThen("进入家长设置") {
                     startActivity(Intent(this, ParentDashboardActivity::class.java))
@@ -1172,17 +1180,17 @@ class KidsLauncherActivity : AppCompatActivity() {
         val nowTime = LocalTime.now()
         val minuteOfDay = nowTime.hour * 60 + nowTime.minute
 
-        val hasUsagePerm = KioskController.hasUsageStatsPermission(this)
+        val protectionTier = KioskController.resolveProtectionTier(this)
         val sleepCfg = store.getSleepSchedule()
         val inSleep = sleepCfg.isInSleepWindow(minuteOfDay) && store.sleepBypassUntilEpochSec <= nowEpoch
         val singleFocus = store.getSingleAppFocus()
 
         when {
-            !hasUsagePerm -> {
+            protectionTier == KioskController.ProtectionTier.NOT_READY && !store.isPermanentUnlocked -> {
                 llStatusBanner.visibility = View.VISIBLE
-                tvPermissionBanner.text = "尚未开启「使用情况访问权限」，请前往家长设置完成初始化。"
+                tvPermissionBanner.text = "青芽尚未开启守护模式，点击选择「轻量辅助」或「企业强力锁定」。"
                 btnBannerAction.visibility = View.VISIBLE
-                btnBannerAction.text = "去开启"
+                btnBannerAction.text = "去选择"
             }
             store.isPermanentUnlocked -> {
                 llStatusBanner.visibility = View.VISIBLE

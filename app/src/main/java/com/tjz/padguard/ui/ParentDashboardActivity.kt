@@ -565,55 +565,190 @@ class ParentDashboardActivity : AppCompatActivity() {
         val securityAlerts = todayEvents.count {
             it.type == AuditEventType.PIN_FAIL || it.type == AuditEventType.TOTP_FAIL
         }
-
-        // 顶部 3 枚统计白卡（手机端等高紧凑，平板端保持原间距）
+        val tier = KioskController.resolveProtectionTier(this)
         val isPhone = OemCompatibility.isPhone(this)
-        val kpiRow = LinearLayout(this).apply {
+
+        // 顶部一体化三列对齐汇总白卡（iPhone 屏幕使用时间风格，严格单行对齐不折行）
+        val summaryCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             isBaselineAligned = false
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(4), if (isPhone) dp(15) else dp(18), dp(4), if (isPhone) dp(15) else dp(18))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4); bottomMargin = dp(8) }
+            ).apply { topMargin = dp(4); bottomMargin = dp(10) }
         }
-        fun addKpiCard(label: String, value: String, accentRes: Int, marginEndDp: Int) {
-            val padH = if (isPhone) dp(13) else dp(20)
-            val padV = if (isPhone) dp(14) else dp(18)
-            val box = LinearLayout(this).apply {
+        fun addSummaryColumn(
+            label: String,
+            value: String,
+            accentRes: Int,
+            addLeftDivider: Boolean = false,
+            onClick: (() -> Unit)? = null
+        ) {
+            if (addLeftDivider) {
+                summaryCard.addView(View(this).apply {
+                    setBackgroundColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.divider_line))
+                    layoutParams = LinearLayout.LayoutParams(1, dp(34))
+                })
+            }
+            val col = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat()
-                    setColor(Color.WHITE)
-                }
-                setPadding(padH, padV, padH, padV)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    marginEnd = dp(marginEndDp)
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                if (onClick != null) {
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { onClick() }
                 }
             }
-            box.addView(TextView(this).apply {
+            col.addView(TextView(this).apply {
                 text = label
-                textSize = if (isPhone) 12f else 13f
+                textSize = if (isPhone) 11.5f else 13f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
                 setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
             })
-            box.addView(TextView(this).apply {
+            col.addView(TextView(this).apply {
                 text = value
-                textSize = if (isPhone) 19f else 24f
+                textSize = if (isPhone) 17.5f else 22f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
                 setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, accentRes))
-                setPadding(0, dp(6), 0, 0)
+                setPadding(0, dp(5), 0, 0)
             })
-            kpiRow.addView(box)
+            summaryCard.addView(col)
         }
-        val kpiGap = if (isPhone) 8 else 12
-        addKpiCard("今日总使用时长", auditStore.formatDurationDetail(report.totalUsageSec), R.color.brand_primary, kpiGap)
-        addKpiCard("启动 / 休息拦截", "${report.totalLaunches} / ${report.totalBlocks}", R.color.ink_primary, kpiGap)
-        addKpiCard(
-            "安全验证提醒",
-            if (securityAlerts == 0) "一切正常" else "输错 $securityAlerts 次",
-            if (securityAlerts == 0) R.color.apple_green else R.color.apple_red,
-            0
+        val (tierLabel, tierColorRes) = when (tier) {
+            KioskController.ProtectionTier.ENTERPRISE_STRONG -> "强力锁定" to R.color.apple_green
+            KioskController.ProtectionTier.LIGHTWEIGHT_ACCESSIBILITY -> "轻量辅助" to R.color.apple_orange
+            KioskController.ProtectionTier.NOT_READY -> "未就绪" to R.color.apple_red
+        }
+        addSummaryColumn(
+            label = "今日使用",
+            value = auditStore.formatDurationDetail(report.totalUsageSec),
+            accentRes = R.color.brand_primary
         )
-        llSectionContent.addView(kpiRow)
+        addSummaryColumn(
+            label = "启动 · 拦截",
+            value = "${report.totalLaunches} / ${report.totalBlocks}",
+            accentRes = R.color.ink_primary,
+            addLeftDivider = true
+        )
+        addSummaryColumn(
+            label = "守护等级",
+            value = tierLabel,
+            accentRes = tierColorRes,
+            addLeftDivider = true
+        ) {
+            startActivity(Intent(this, GuardModeGuideActivity::class.java))
+        }
+        llSectionContent.addView(summaryCard)
+
+        // 未达强力锁定时，显式展示防护提醒横幅卡片（绝不误导家长以为已锁牢）
+        if (tier != KioskController.ProtectionTier.ENTERPRISE_STRONG) {
+            val isNotReady = tier == KioskController.ProtectionTier.NOT_READY
+            val banner = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.parseColor(if (isNotReady) "#FDECEB" else "#FFF4E5"))
+                }
+                setPadding(dp(15), dp(13), dp(14), dp(13))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    startActivity(Intent(this@ParentDashboardActivity, GuardModeGuideActivity::class.java))
+                }
+            }
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            textCol.addView(TextView(this).apply {
+                text = if (isNotReady) "当前尚未开启守护模式" else "当前为轻量辅助守护（未激活企业锁定）"
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@ParentDashboardActivity,
+                        if (isNotReady) R.color.apple_red else R.color.apple_orange
+                    )
+                )
+            })
+            textCol.addView(TextView(this).apply {
+                text = if (isNotReady) {
+                    "设备目前不具备计时与拦截条件，点击选择「轻量辅助」或「企业强力锁定」"
+                } else {
+                    "支持控时与拦截未开放应用/设置，但不防卸载与下拉；点击查看详情或升级"
+                }
+                textSize = 12f
+                setLineSpacing(dp(2).toFloat(), 1f)
+                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary))
+                setPadding(0, dp(3), dp(10), 0)
+            })
+            val actionBtn = TextView(this).apply {
+                text = if (isNotReady) "选择模式" else "详情 / 升级"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(
+                        ContextCompat.getColor(
+                            this@ParentDashboardActivity,
+                            if (isNotReady) R.color.apple_red else R.color.apple_orange
+                        )
+                    )
+                }
+            }
+            banner.addView(textCol)
+            banner.addView(actionBtn)
+            llSectionContent.addView(banner)
+        }
+
+        // 当天真有密码/口令输错时才弹出安全告警条，平时不占版面
+        if (securityAlerts > 0) {
+            val alertBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(Color.parseColor("#FDECEB"))
+                }
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    startActivity(Intent(this@ParentDashboardActivity, UsageReportActivity::class.java))
+                }
+            }
+            alertBar.addView(TextView(this).apply {
+                text = "安全提醒：今日检测到 $securityAlerts 次密码或口令输错记录，点击查看审计日志 ›"
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.apple_red))
+            })
+            llSectionContent.addView(alertBar)
+        }
 
         // 高频快捷操作分组卡
         addSectionHeader("高频快捷操作")

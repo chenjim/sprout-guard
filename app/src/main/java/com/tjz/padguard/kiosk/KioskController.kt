@@ -32,8 +32,26 @@ import java.time.LocalTime
 
 object KioskController {
 
+    enum class ProtectionTier {
+        /** 未开启使用情况权限，或既未激活企业锁定也未开启无障碍守护 */
+        NOT_READY,
+        /** 轻量辅助守护：使用情况权限 + 无障碍服务（免电脑，控时/拦未开放应用与设置，但不防卸载与禁下拉） */
+        LIGHTWEIGHT_ACCESSIBILITY,
+        /** 企业级强力锁定：Device Owner + 使用情况权限（硬件级防退、防卸载、禁下拉、系统挂起与静默升级） */
+        ENTERPRISE_STRONG
+    }
+
     @Volatile
     var isParentSessionActive: Boolean = false
+
+    fun resolveProtectionTier(context: Context): ProtectionTier {
+        val hasUsage = hasUsageStatsPermission(context)
+        if (isDeviceOwner(context) && hasUsage) return ProtectionTier.ENTERPRISE_STRONG
+        if (hasUsage && GuardAccessibilityService.isServiceConnected) {
+            return ProtectionTier.LIGHTWEIGHT_ACCESSIBILITY
+        }
+        return ProtectionTier.NOT_READY
+    }
 
     private val ESSENTIAL_SYSTEM_ALLOWLIST = setOf(
         "com.android.systemui",
