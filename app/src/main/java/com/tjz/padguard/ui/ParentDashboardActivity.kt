@@ -1487,6 +1487,8 @@ class ParentDashboardActivity : AppCompatActivity() {
                 val saltAndHash = store.getPinSaltAndHash()
                 if (saltAndHash == null) {
                     Toast.makeText(this, "请先设置家长管理密码后再导出远程网页", Toast.LENGTH_LONG).show()
+                } else if (!mqttCfg.hasHardenedPassphrase()) {
+                    Toast.makeText(this, "请先在「扫码绑定手机」中生成 12 位专属远程口令后再导出", Toast.LENGTH_LONG).show()
                 } else {
                     pendingMqttWebHtml = MqttRemoteWebExporter.buildStandaloneHtml(mqttCfg, saltAndHash.first)
                     runCatching {

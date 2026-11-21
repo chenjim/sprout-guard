@@ -89,30 +89,6 @@ class PolicyStore private constructor(appContext: Context) {
             }
             if (prefs.getString(KEY_CATEGORIES_JSON, null).isNullOrBlank()) {
                 persistCategoriesLocked(CategoryConfig.defaults())
-                prefs.edit()
-                    .putBoolean(KEY_MIGRATED_AUDIO_CATEGORY, true)
-                    .putBoolean(KEY_MIGRATED_TOOLS_CATEGORY, true)
-                    .apply()
-            } else {
-                val existing = getCategories().toMutableList()
-                var changed = false
-                if (!prefs.getBoolean(KEY_MIGRATED_AUDIO_CATEGORY, false)) {
-                    if (existing.none { it.id == CategoryConfig.ID_AUDIO }) {
-                        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: 0) + 1
-                        existing.add(CategoryConfig.defaultAudioCategory(sortOrder = nextOrder))
-                        changed = true
-                    }
-                    prefs.edit().putBoolean(KEY_MIGRATED_AUDIO_CATEGORY, true).apply()
-                }
-                if (!prefs.getBoolean(KEY_MIGRATED_TOOLS_CATEGORY, false)) {
-                    if (existing.none { it.id == CategoryConfig.ID_TOOLS }) {
-                        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: 0) + 1
-                        existing.add(CategoryConfig.defaultToolsCategory(sortOrder = nextOrder))
-                        changed = true
-                    }
-                    prefs.edit().putBoolean(KEY_MIGRATED_TOOLS_CATEGORY, true).apply()
-                }
-                if (changed) persistCategoriesLocked(existing)
             }
             if (prefs.getString(KEY_TIME_PRESETS_JSON, null).isNullOrBlank()) {
                 persistTimePresetsLocked(TimePreset.defaults())
@@ -266,17 +242,10 @@ class PolicyStore private constructor(appContext: Context) {
             return PinVerifyOutcome.LockedOut((lockoutUntil - nowEpochSec).toInt())
         }
         if (verifyPin(inputPin)) {
-            val editor = prefs.edit()
+            prefs.edit()
                 .putInt(KEY_PIN_FAIL_COUNT, 0)
                 .putLong(KEY_PIN_LOCKOUT_UNTIL, 0L)
-            if (prefs.getInt(KEY_PIN_LENGTH, 0) <= 0) {
-                val clean = inputPin.trim()
-                editor.putInt(KEY_PIN_LENGTH, clean.length)
-                if (!prefs.contains(KEY_PIN_MODE)) {
-                    editor.putString(KEY_PIN_MODE, inferPinMode(clean).name)
-                }
-            }
-            editor.apply()
+                .apply()
             return PinVerifyOutcome.Success
         }
         val fails = prefs.getInt(KEY_PIN_FAIL_COUNT, 0) + 1
@@ -388,20 +357,10 @@ class PolicyStore private constructor(appContext: Context) {
 
     var guardMode: GuardMode
         get() = synchronized(lock) {
-            val saved = GuardMode.fromName(prefs.getString(KEY_GUARD_MODE, null))
-            if (saved != null) return saved
-            when {
-                prefs.getBoolean(KEY_PERMANENT_FREE_DESKTOP, false) -> GuardMode.PERMANENT_UNLOCKED
-                !prefs.getBoolean(KEY_GUARD_ACTIVE, true) -> GuardMode.TEMP_DESKTOP_UNLOCKED
-                else -> GuardMode.LOCKED
-            }
+            GuardMode.fromName(prefs.getString(KEY_GUARD_MODE, null)) ?: GuardMode.LOCKED
         }
         set(value) = synchronized(lock) {
-            prefs.edit()
-                .putString(KEY_GUARD_MODE, value.name)
-                .putBoolean(KEY_GUARD_ACTIVE, value == GuardMode.LOCKED || value == GuardMode.TEMP_DESKTOP_KEEP_GUARD)
-                .putBoolean(KEY_PERMANENT_FREE_DESKTOP, value == GuardMode.PERMANENT_UNLOCKED)
-                .apply()
+            prefs.edit().putString(KEY_GUARD_MODE, value.name).apply()
         }
 
     val isGuardActive: Boolean
@@ -1103,7 +1062,6 @@ class PolicyStore private constructor(appContext: Context) {
             if (root.has("strictAntiBypassEnabled")) {
                 strictAntiBypassEnabled = root.optBoolean("strictAntiBypassEnabled", false)
             }
-            prefs.edit().putBoolean(KEY_MIGRATED_AUDIO_CATEGORY, true).apply()
 
             preview.getOrThrow()
         }
@@ -1463,8 +1421,6 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_TOTP_FAIL_COUNT = "totp_fail_count"
         private const val KEY_TOTP_LOCKOUT_UNTIL = "totp_lockout_until"
         private const val KEY_GUARD_MODE = "guard_mode"
-        private const val KEY_GUARD_ACTIVE = "guard_active"
-        private const val KEY_PERMANENT_FREE_DESKTOP = "permanent_free_desktop"
         private const val KEY_PRESERVE_FSG = "preserve_full_screen_gesture"
         private const val KEY_EDGE_GESTURE_LOCKED = "edge_gesture_in_locked_mode"
         private const val KEY_WARNING_LEAD_SEC = "warning_lead_sec"
@@ -1488,8 +1444,6 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_EMERGENCY_CONTACTS_JSON = "emergency_contacts_json"
         private const val KEY_TIME_PRESETS_JSON = "time_presets_json"
         private const val KEY_CATEGORIES_JSON = "categories_json"
-        private const val KEY_MIGRATED_AUDIO_CATEGORY = "migrated_audio_category_v1"
-        private const val KEY_MIGRATED_TOOLS_CATEGORY = "migrated_tools_category_v1"
         private const val KEY_RULES_JSON = "app_rules_json"
         private const val KEY_STATES_JSON = "app_states_json"
         private const val KEY_SIMULATION_BACKUP_JSON = "debug_simulation_backup_states_json"

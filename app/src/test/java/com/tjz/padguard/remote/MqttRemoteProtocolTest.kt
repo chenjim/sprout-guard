@@ -36,14 +36,21 @@ class MqttRemoteProtocolTest {
     }
 
     @Test
-    fun mqttE2eeKeyAndWebExporterNeverLeakPin() {
+    fun mqttE2eeKeyAndWebExporterNeverLeakPassphrase() {
+        val generated = MqttRemoteConfig.generateStrongPassphrase()
+        val chKey = MqttRemoteConfig.generateChannelKey256Hex()
+        val kdfSalt = LanRemoteCrypto.randomHex(16)
+        val key = MqttRemoteConfig.deriveHardenedE2eeKey(generated, kdfSalt, chKey, iterations = 20_000)
+        val keyHex = LanRemoteCrypto.bytesToHex(key)
+
         val cfg = MqttRemoteConfig(
             enabled = true,
-            channelKey = "TESTCHANNELKEY123456"
+            channelKey = chKey,
+            passphraseSalt = kdfSalt,
+            e2eeKeyHex = keyHex,
+            kdfIterations = 20_000
         )
         val salt = TotpExtensionVerifier.generateSaltHex()
-        val pinHash = TotpExtensionVerifier.hashPin("884422", salt)
-        val key = MqttRemoteConfig.deriveE2eeKey(pinHash, cfg.effectiveChannelKey())
 
         val env = LanRemoteCrypto.encrypt(key, """{"action":"get_status"}""", seq = 1763700000000L)
         assertEquals("""{"action":"get_status"}""", LanRemoteCrypto.decrypt(key, env))
@@ -51,20 +58,21 @@ class MqttRemoteProtocolTest {
         val html = MqttRemoteWebExporter.buildStandaloneHtml(cfg, salt, "Xiaomi Pad")
         assertTrue(html.contains(cfg.wssUrl))
         assertTrue(html.contains(cfg.cmdTopic()))
-        assertFalse(html.contains("884422"))
-        assertFalse(html.contains(pinHash))
+        assertTrue(html.contains("SproutGuard-MQTT-v2:"))
+        assertFalse(html.contains(generated))
+        assertFalse(html.contains(keyHex))
 
         val onlineUrl = MqttRemoteWebExporter.buildOnlineConsoleUrl(
             cfg = cfg,
             pinSalt = salt,
             pinMode = "PIN6",
             deviceLabel = "Xiaomi Pad",
-            appVersion = "v3.21.0",
-            versionCode = 237
+            appVersion = "v3.23.1",
+            versionCode = 240
         )
-        assertTrue(onlineUrl.startsWith("${MqttRemoteWebExporter.GITLAB_PAGES_BASE_URL}#cfg="))
-        assertFalse(onlineUrl.contains("884422"))
-        assertFalse(onlineUrl.contains(pinHash))
+        assertTrue(onlineUrl.startsWith("https://altjz.gitlab.io/sprout-guard/remote/#cfg="))
+        assertFalse(onlineUrl.contains(generated))
+        assertFalse(onlineUrl.contains(keyHex))
     }
 
     @Test

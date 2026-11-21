@@ -1,7 +1,6 @@
 package com.tjz.padguard.remote
 
 import org.json.JSONObject
-import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 
 /**
@@ -67,19 +66,13 @@ data class MqttRemoteConfig(
         const val PRESET_HIVEMQ_HOST = "broker.hivemq.com"
         const val PRESET_HIVEMQ_WSS = "wss://broker.hivemq.com:8884/mqtt"
 
-        const val DEFAULT_CONSOLE_BASE_URL = "https://altjz.gitlab.io/sprout-guard/"
+        const val DEFAULT_CONSOLE_BASE_URL = "https://altjz.gitlab.io/sprout-guard/remote/"
         const val DEFAULT_KDF_ITERATIONS = 150_000
         const val MIN_PASSPHRASE_LENGTH = 10
 
         private const val STRONG_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
 
-        /** 旧版 v1 兼容密钥派生（仅用于尚未配置独立公网口令的旧设备过渡） */
-        fun deriveE2eeKey(pinHashHex: String, channelKey: String): ByteArray {
-            val material = "SproutTime-MQTT-E2EE-v1:$pinHashHex:$channelKey"
-            return LanRemoteCrypto.sha256Bytes(material.toByteArray(StandardCharsets.UTF_8))
-        }
-
-        /** 加固版 v2 密钥派生：独立公网强口令 + 256-bit channelKey + 随机盐，PBKDF2-HMAC-SHA256 15 万轮 */
+        /** 加固版密钥派生：独立公网强口令 + 256-bit channelKey + 随机盐，PBKDF2-HMAC-SHA256 15 万轮 */
         fun deriveHardenedE2eeKey(
             remotePassphrase: String,
             passphraseSalt: String,

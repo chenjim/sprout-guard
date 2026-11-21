@@ -6,9 +6,9 @@ import java.util.Base64
 
 /**
  * 公网 MQTT 远程控制台：
- * 1) 固定在线访问链接（GitLab Pages: https://altjz.gitlab.io/sprout-guard/），
- *    配对参数通过浏览器端 URL Fragment (#cfg=...) 传递，绝不发送到网页服务器，也不含家长明文密码或 pinHash；
- * 2) 仍保留单文件离线 .html 导出作为离线备份方案。
+ * 1) 固定在线访问链接（统一官网远程入口: https://altjz.gitlab.io/sprout-guard/remote/），
+ *    配对参数通过浏览器端 URL Fragment (#cfg=...) 传递，绝不发送到网页服务器，也不含明文口令或派生密钥；
+ * 2) 保留单文件离线 .html 导出作为离线备份方案（同样统一采用 PBKDF2-HMAC-SHA256 15 万轮强加密）。
  */
 object MqttRemoteWebExporter {
 
@@ -24,7 +24,6 @@ object MqttRemoteWebExporter {
         lanUrl: String = ""
     ): String {
         val safeDevice = deviceLabel.ifBlank { "青芽守护设备" }
-        val hardened = cfg.hasHardenedPassphrase()
         return buildString {
             append('{')
             append("\"wss\":\""); append(escapeJson(cfg.wssUrl)); append("\",")
@@ -35,7 +34,7 @@ object MqttRemoteWebExporter {
             append("\"respTopic\":\""); append(escapeJson(cfg.respTopic())); append("\",")
             append("\"pinSalt\":\""); append(escapeJson(pinSalt)); append("\",")
             append("\"pinMode\":\""); append(escapeJson(pinMode)); append("\",")
-            append("\"kdfVer\":"); append(if (hardened) 2 else 1); append(',')
+            append("\"kdfVer\":2,")
             append("\"kdfSalt\":\""); append(escapeJson(cfg.passphraseSalt)); append("\",")
             append("\"kdfIter\":"); append(cfg.kdfIterations); append(',')
             append("\"device\":\""); append(escapeJson(safeDevice)); append("\",")
@@ -76,7 +75,8 @@ object MqttRemoteWebExporter {
         val safeChannelKey = escapeJs(cfg.effectiveChannelKey())
         val safeCmdTopic = escapeJs(cfg.cmdTopic())
         val safeRespTopic = escapeJs(cfg.respTopic())
-        val safeSalt = escapeJs(pinSalt)
+        val safeKdfSalt = escapeJs(cfg.passphraseSalt)
+        val kdfIter = cfg.kdfIterations
         val safeDevice = escapeJs(deviceLabel.ifBlank { "青芽守护设备" })
         val safePreset = escapeJs(cfg.presetName)
 
@@ -87,7 +87,7 @@ object MqttRemoteWebExporter {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>青芽守护 · 公网远程控制台</title>
+<title>青芽守护 · 公网远程控制台（离线单文件版）</title>
 <style>
 :root{--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--sub:#6E6E73;--blue:#007AFF;--green:#34C759;--orange:#FF9500;--red:#FF3B30;--line:#E5E5EA}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -125,16 +125,16 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
   <div class="top">
     <div>
       <div class="title">青芽守护 · 公网远程控制</div>
-      <div class="sub" id="devSub">$safeDevice · $safePreset · 端到端加密</div>
+      <div class="sub" id="devSub">$safeDevice · $safePreset · 离线单文件 E2EE</div>
     </div>
     <button class="mini-btn hide" id="btnRefresh" onclick="refreshStatus()">刷新</button>
   </div>
 
   <div id="loginBox" class="card">
-    <div style="font-size:16px;font-weight:700;margin-bottom:4px">输入家长密码连接设备</div>
-    <div class="sub" style="margin-bottom:14px">密码仅在本地派生端到端密钥，公共 MQTT 节点仅见密文</div>
-    <input id="inPin" type="password" inputmode="numeric" placeholder="输入家长管理密码（PIN）">
-    <button class="btn btn-primary" onclick="connectMqtt()">通过 MQTT 加密连接</button>
+    <div style="font-size:16px;font-weight:700;margin-bottom:4px">输入专属远程口令连接设备</div>
+    <div class="sub" style="margin-bottom:14px">强加密模式（PBKDF2 15万轮 + 256-bit 通道密钥），口令仅在本地派生密钥，绝不上传网络</div>
+    <input id="inPin" type="password" autocomplete="current-password" placeholder="输入 12 位专属远程口令">
+    <button class="btn btn-primary" id="btnConnect" onclick="connectMqtt()">安全加密连接</button>
     <div id="loginErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
   </div>
 
@@ -154,6 +154,9 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
       <div class="row" style="margin-bottom:10px">
         <select id="selScenario" style="margin:0;flex:1"></select>
         <button class="btn btn-soft" style="width:auto;white-space:nowrap" onclick="switchScenario()">切换情景</button>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <button class="btn btn-primary" id="btnFreeze" onclick="toggleFreeze()" style="background:#1C1C1E">一键整机停用锁（含学习全锁 · 仅留紧急呼叫）</button>
       </div>
       <div class="row" style="margin-bottom:10px">
         <button class="btn btn-primary" id="btnHomework" onclick="toggleHomework()" style="background:var(--green)">一键写作业模式（仅留学习）</button>
@@ -180,7 +183,7 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
 <div class="toast" id="toast"></div>
 
 <script>
-const CFG={wss:"$safeWss",user:"$safeUser",pass:"$safePass",channelKey:"$safeChannelKey",cmdTopic:"$safeCmdTopic",respTopic:"$safeRespTopic",pinSalt:"$safeSalt"};
+const CFG={wss:"$safeWss",user:"$safeUser",pass:"$safePass",channelKey:"$safeChannelKey",cmdTopic:"$safeCmdTopic",respTopic:"$safeRespTopic",kdfSalt:"$safeKdfSalt",kdfIter:$kdfIter};
 const SHA256=(()=>{const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
 function rotr(x,n){return(x>>>n)|(x<<(32-n))}
 function digest(bytes){const l=bytes.length,bl=l*8,pl=((l+9+63)&~63),b=new Uint8Array(pl);b.set(bytes);b[l]=0x80;const dv=new DataView(b.buffer);dv.setUint32(pl-8,Math.floor(bl/4294967296),false);dv.setUint32(pl-4,bl>>>0,false);let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a,h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;const w=new Uint32Array(64);for(let i=0;i<pl;i+=64){for(let j=0;j<16;j++)w[j]=dv.getUint32(i+j*4,false);for(let j=16;j<64;j++){const s0=rotr(w[j-15],7)^rotr(w[j-15],18)^(w[j-15]>>>3);const s1=rotr(w[j-2],17)^rotr(w[j-2],19)^(w[j-2]>>>10);w[j]=(w[j-16]+s0+w[j-7]+s1)>>>0}let a=h0,bb=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;for(let j=0;j<64;j++){const S1=rotr(e,6)^rotr(e,11)^rotr(e,25),ch=(e&f)^((~e)&g),t1=(h+S1+ch+K[j]+w[j])>>>0,S0=rotr(a,2)^rotr(a,13)^rotr(a,22),maj=(a&bb)^(a&c)^(bb&c),t2=(S0+maj)>>>0;h=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=bb;bb=a;a=(t1+t2)>>>0}h0=(h0+a)>>>0;h1=(h1+bb)>>>0;h2=(h2+c)>>>0;h3=(h3+d)>>>0;h4=(h4+e)>>>0;h5=(h5+f)>>>0;h6=(h6+g)>>>0;h7=(h7+h)>>>0}const out=new Uint8Array(32),ov=new DataView(out.buffer);[h0,h1,h2,h3,h4,h5,h6,h7].forEach((v,idx)=>ov.setUint32(idx*4,v,false));return out}
@@ -189,26 +192,45 @@ const enc=new TextEncoder(),dec=new TextDecoder();
 const toHex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
 const fromHex=h=>{const a=new Uint8Array(h.length/2);for(let i=0;i<a.length;i++)a[i]=parseInt(h.substr(i*2,2),16);return a};
 function cat(...arrs){let n=0;arrs.forEach(a=>n+=a.length);const r=new Uint8Array(n);let o=0;arrs.forEach(a=>{r.set(a,o);o+=a.length});return r}
-function hmac(kB,msg){const k=kB.length>64?SHA256.digest(kB):kB;const ip=new Uint8Array(64),op=new Uint8Array(64);for(let i=0;i<64;i++){const kb=i<k.length?k[i]:0;ip[i]=kb^0x36;op[i]=kb^0x5c}return SHA256.digest(cat(op,SHA256.digest(cat(ip,enc.encode(msg)))))}
+function hmac(kB,msg){const k=kB.length>64?SHA256.digest(kB):kB;const ip=new Uint8Array(64),op=new Uint8Array(64);for(let i=0;i<64;i++){const kb=i<k.length?k[i]:0;ip[i]=kb^0x36;op[i]=kb^0x5c}return SHA256.digest(cat(op,SHA256.digest(cat(ip,typeof msg==='string'?enc.encode(msg):msg))))}
+async function pbkdf2Sha256(passStr,saltStr,iter){
+  if(window.crypto&&window.crypto.subtle){
+    const keyMat=await crypto.subtle.importKey('raw',enc.encode(passStr),'PBKDF2',false,['deriveBits']);
+    const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(saltStr),iterations:iter,hash:'SHA-256'},keyMat,256);
+    return new Uint8Array(bits);
+  }
+  const pB=enc.encode(passStr),sB=cat(enc.encode(saltStr),new Uint8Array([0,0,0,1]));
+  let u=hmac(pB,sB),t=new Uint8Array(u);
+  for(let i=1;i<iter;i++){u=hmac(pB,u);for(let j=0;j<32;j++)t[j]^=u[j]}
+  return t;
+}
 function xorStream(kB,iv,data){const out=new Uint8Array(data.length),ivB=enc.encode(iv);let off=0,ctr=0;while(off<data.length){const blk=SHA256.digest(cat(kB,ivB,enc.encode(':'+ctr)));const take=Math.min(blk.length,data.length-off);for(let i=0;i<take;i++)out[off+i]=data[off+i]^blk[i];off+=take;ctr++}return out}
-function randHex(n){const a=new Uint8Array(n);for(let i=0;i<n;i++)a[i]=Math.floor(Math.random()*256);return toHex(a)}
+function randHex(n){const a=new Uint8Array(n);if(window.crypto&&window.crypto.getRandomValues)window.crypto.getRandomValues(a);else for(let i=0;i<n;i++)a[i]=Math.floor(Math.random()*256);return toHex(a)}
 
-// 极简纯 JS MQTT 3.1.1 over WebSocket 客户端
 function utf8Field(s){const b=enc.encode(s);return cat(new Uint8Array([(b.length>>8)&255,b.length&255]),b)}
 function encRemLen(n){const a=[];do{let d=n%128;n=Math.floor(n/128);if(n>0)d|=128;a.push(d)}while(n>0);return new Uint8Array(a)}
 function mqttConnectPkt(cid,u,p){let f=2;if(u)f|=128;if(p)f|=64;const vh=cat(utf8Field('MQTT'),new Uint8Array([4,f,0,45]));let pl=utf8Field(cid);if(u)pl=cat(pl,utf8Field(u));if(p)pl=cat(pl,utf8Field(p));const body=cat(vh,pl);return cat(new Uint8Array([0x10]),encRemLen(body.length),body)}
 function mqttSubPkt(pid,topic){const body=cat(new Uint8Array([(pid>>8)&255,pid&255]),utf8Field(topic),new Uint8Array([0]));return cat(new Uint8Array([0x82]),encRemLen(body.length),body)}
 function mqttPubPkt(topic,msg){const body=cat(utf8Field(topic),enc.encode(msg));return cat(new Uint8Array([0x30]),encRemLen(body.length),body)}
 
-let ws=null,e2eeKey=null,pending=new Map(),pingTimer=null,homeworkOn=false;
+let ws=null,e2eeKey=null,pending=new Map(),pingTimer=null,homeworkOn=false,deviceFrozen=false;
 function showToast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2200)}
 
-function connectMqtt(){
+async function connectMqtt(){
   const pin=document.getElementById('inPin').value.trim();
   const errEl=document.getElementById('loginErr');errEl.textContent='';
-  if(!pin){errEl.textContent='请输入家长密码';return}
-  const pinHash=toHex(SHA256.digest(enc.encode(CFG.pinSalt+':'+pin)));
-  e2eeKey=SHA256.digest(enc.encode('SproutTime-MQTT-E2EE-v1:'+pinHash+':'+CFG.channelKey));
+  if(!pin){errEl.textContent='请输入专属远程口令';return}
+  const btnC=document.getElementById('btnConnect');
+  if(btnC)btnC.textContent='正在派生加密密钥...';
+  try{
+    const salt='SproutGuard-MQTT-v2:'+CFG.kdfSalt+':'+CFG.channelKey;
+    e2eeKey=await pbkdf2Sha256(pin,salt,CFG.kdfIter||150000);
+  }catch(e){
+    if(btnC)btnC.textContent='安全加密连接';
+    errEl.textContent='密钥派生失败：'+e.message;
+    return;
+  }
+  if(btnC)btnC.textContent='安全加密连接';
   if(ws)try{ws.close()}catch(_){}
   ws=new WebSocket(CFG.wss,'mqtt');
   ws.binaryType='arraybuffer';
@@ -260,7 +282,7 @@ function sendRpc(payload,silent){
     const reqId=randHex(6),seq=Date.now(),iv=randHex(12);
     const ct=toHex(xorStream(e2eeKey,iv,enc.encode(JSON.stringify(payload))));
     const mac=toHex(hmac(e2eeKey,iv+':'+seq+':'+ct));
-    const timer=setTimeout(()=>{if(pending.has(reqId)){pending.delete(reqId);if(!silent)showToast('设备未响应（请确认设备在线且密码正确）');resolve(null)}},9000);
+    const timer=setTimeout(()=>{if(pending.has(reqId)){pending.delete(reqId);if(!silent)showToast('设备未响应（请确认设备在线且口令正确）');resolve(null)}},9000);
     pending.set(reqId,data=>{
       clearTimeout(timer);
       if(!data.ok){showToast(data.error||'操作失败');resolve(null);return}
@@ -274,7 +296,7 @@ function sendRpc(payload,silent){
 
 async function refreshStatus(){
   const d=await sendRpc({action:'get_status'},true);
-  if(!d){showToast('获取状态超时，请核对家长密码或设备网络');return}
+  if(!d){showToast('获取状态超时，请核对远程口令或设备网络');return}
   document.getElementById('devSub').textContent=d.deviceModel+' · '+d.appVersion+' · 公网 E2EE 已连接';
   document.getElementById('kUsage').textContent=d.todayUsageText;
   document.getElementById('kCount').textContent=d.todayLaunches+' / '+d.todayBlocks;
@@ -290,6 +312,10 @@ async function refreshStatus(){
   const bh=document.getElementById('btnHomework');
   bh.textContent=homeworkOn?'结束写作业模式（当前仅留学习）':'一键写作业模式（仅留学习）';
   bh.style.background=homeworkOn?'var(--orange)':'var(--green)';
+  deviceFrozen=!!d.deviceFrozen;
+  const bf=document.getElementById('btnFreeze');
+  bf.textContent=deviceFrozen?'解除整机停用锁（当前含学习全锁）':'一键整机停用锁（含学习全锁 · 仅留紧急呼叫）';
+  bf.style.background=deviceFrozen?'var(--red)':'#1C1C1E';
   const fr=document.getElementById('focusRow');
   if(d.singleFocusActive){fr.classList.remove('hide');document.getElementById('btnClearFocus').textContent='结束专注（'+d.singleFocusLabel+'）'}else{fr.classList.add('hide')}
   const al=document.getElementById('appList');al.innerHTML='';
@@ -302,6 +328,7 @@ async function refreshStatus(){
   const ll=document.getElementById('logList');
   ll.innerHTML=(d.recentLogs||[]).map(l=>'<div><b>'+l.time+'</b> '+l.title+(l.detail?' · '+l.detail:'')+'</div>').join('')||'暂无日志';
 }
+function toggleFreeze(){sendRpc({action:'set_device_freeze',enabled:!deviceFrozen,tempUnlockMinutes:0})}
 function toggleHomework(){sendRpc({action:'set_homework_mode',enabled:!homeworkOn})}
 function bonusApp(pkg,min){sendRpc({action:'grant_bonus',packageName:pkg,minutes:min,excludeShared:document.getElementById('chkExcludeShared').checked})}
 function focusApp(pkg){sendRpc({action:'set_single_focus',packageName:pkg,unlimited:true})}

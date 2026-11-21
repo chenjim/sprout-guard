@@ -162,13 +162,8 @@ class MqttRemoteClient(private val appContext: Context) {
         val nowMs = System.currentTimeMillis()
         if (bruteForceGuard.isLockedOut(nowMs)) return true
 
-        val store = PolicyStore.get(appContext)
-        val e2eeKey: ByteArray = if (cfg.hasHardenedPassphrase()) {
-            LanRemoteCrypto.hexToBytes(cfg.e2eeKeyHex) ?: return false
-        } else {
-            val (_, pinHash) = store.getPinSaltAndHash() ?: return false
-            MqttRemoteConfig.deriveE2eeKey(pinHash, cfg.effectiveChannelKey())
-        }
+        if (!cfg.hasHardenedPassphrase()) return false
+        val e2eeKey: ByteArray = LanRemoteCrypto.hexToBytes(cfg.e2eeKeyHex) ?: return false
 
         val reqObj = runCatching { JSONObject(rawPayload) }.getOrNull() ?: return false
         val reqId = reqObj.optString("reqId", "")

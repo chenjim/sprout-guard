@@ -59,6 +59,7 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
       <div class="sub" id="devSub">在线多设备控制台 · 端到端加密</div>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+      <a class="mini-btn" style="background:#EFEFF4;color:var(--ink);text-decoration:none" href="../">返回官网</a>
       <button class="mini-btn mini-btn-green hide" id="btnSwitchLan" onclick="switchToLan()">⚡ 局域网直连</button>
       <button class="mini-btn hide" id="btnRefresh" onclick="refreshStatus()">刷新</button>
     </div>
@@ -163,9 +164,8 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
 <div class="toast" id="toast"></div>
 
 <script>
-const CONSOLE_VERSION = '3.23.0';
-const CONSOLE_VER_CODE = 239;
-const STORAGE_KEY_V1 = 'sprout_remote_cfg_v1';
+const CONSOLE_VERSION = '3.23.1';
+const CONSOLE_VER_CODE = 240;
 const STORAGE_KEY_V2 = 'sprout_remote_devices_v2';
 const DEFAULT_PAIR_HOST = 'broker.emqx.io';
 const DEFAULT_PAIR_WSS = 'wss://broker.emqx.io:8084/mqtt';
@@ -191,12 +191,8 @@ async function pbkdf2Sha256(passStr,saltStr,iter){
   return t;
 }
 async function deriveDeviceE2eeKey(cfg,secretInput){
-  if((cfg.kdfVer||1)>=2&&cfg.kdfSalt){
-    const salt='SproutGuard-MQTT-v2:'+cfg.kdfSalt+':'+cfg.channelKey;
-    return await pbkdf2Sha256(secretInput,salt,cfg.kdfIter||150000);
-  }
-  const pinHash=toHex(SHA256.digest(enc.encode(cfg.pinSalt+':'+secretInput)));
-  return SHA256.digest(enc.encode('SproutTime-MQTT-E2EE-v1:'+pinHash+':'+cfg.channelKey));
+  const salt='SproutGuard-MQTT-v2:'+(cfg.kdfSalt||'')+':'+cfg.channelKey;
+  return await pbkdf2Sha256(secretInput,salt,cfg.kdfIter||150000);
 }
 function xorStream(kB,iv,data){const out=new Uint8Array(data.length),ivB=enc.encode(iv);let off=0,ctr=0;while(off<data.length){const blk=SHA256.digest(cat(kB,ivB,enc.encode(':'+ctr)));const take=Math.min(blk.length,data.length-off);for(let i=0;i<take;i++)out[off+i]=data[off+i]^blk[i];off+=take;ctr++}return out}
 function randHex(n){
@@ -426,19 +422,9 @@ function applyConfig(cfg,save){
   document.getElementById('devSub').textContent=devName+' · '+preset+' · 控制台 v'+CONSOLE_VERSION;
   const inPin=document.getElementById('inPin');
   const lh=document.getElementById('loginHint');
-  if((cfg.kdfVer||1)>=2){
-    inPin.removeAttribute('inputmode');
-    inPin.placeholder='输入 12 位专属远程口令（支持浏览器密码管理器）';
-    lh.textContent='强加密模式（PBKDF2 15万轮 + 256-bit 通道密钥 + 5次非法密文熔断10分钟）';
-  }else if(cfg.pinMode==='CUSTOM'){
-    inPin.removeAttribute('inputmode');
-    inPin.placeholder='输入家长管理密码（支持字母与数字）';
-    lh.textContent='密码仅在本地浏览器派生端到端密钥，公共 MQTT 节点与网页服务器均不可见';
-  }else{
-    inPin.setAttribute('inputmode','numeric');
-    inPin.placeholder='输入 6 位家长 PIN 密码（输满自动连接）';
-    lh.textContent='密码仅在本地浏览器派生端到端密钥，建议在平板端升级配置独立公网强口令';
-  }
+  inPin.removeAttribute('inputmode');
+  inPin.placeholder='输入 12 位专属远程口令（支持浏览器密码管理器）';
+  lh.textContent='强加密模式（PBKDF2 15万轮 + 256-bit 通道密钥 + 5次非法密文熔断10分钟）';
   document.getElementById('pairBox').classList.add('hide');
   document.getElementById('dashBox').classList.add('hide');
   document.getElementById('btnRefresh').classList.add('hide');
@@ -465,13 +451,6 @@ function importFromInput(){
   }
 }
 
-document.getElementById('inPin').addEventListener('input',ev=>{
-  if(!CFG||(CFG.kdfVer||1)>=2||CFG.pinMode==='CUSTOM'||connecting)return;
-  const val=ev.target.value.trim();
-  if(/^\d{6}$/.test(val)){
-    setTimeout(()=>{if(document.getElementById('inPin').value.trim()===val&&!connecting)connectMqtt()},100);
-  }
-});
 document.getElementById('inPin').addEventListener('keydown',ev=>{
   if(ev.key==='Enter')connectMqtt();
 });
@@ -480,7 +459,7 @@ async function connectMqtt(){
   if(!CFG){openPairBox();return}
   const pin=document.getElementById('inPin').value.trim();
   const errEl=document.getElementById('loginErr');errEl.textContent='';
-  if(!pin){errEl.textContent=(CFG.kdfVer||1)>=2?'请输入专属远程口令':'请输入家长密码';return}
+  if(!pin){errEl.textContent='请输入专属远程口令';return}
   lastPin=pin;
   connecting=true;
   const btnC=document.getElementById('btnConnect');
@@ -563,24 +542,10 @@ async function refreshStatus(){
   const d=await sendRpc({action:'get_status'},true);
   if(!d){showToast('获取状态超时，请核对远程口令或设备网络');return}
   const appVer=d.appVersion||'未知版本';
-  const appCode=d.appVersionCode||0;
   document.getElementById('devSub').textContent=d.deviceModel+' · 平板 '+appVer+' · 控制台 v'+CONSOLE_VERSION;
   updateLanSwitchBtn();
 
-  const vw=document.getElementById('verWarnBanner');
-  const caps=Array.isArray(d.capabilities)?d.capabilities:[];
-  const hasHomework=(appCode>=234)||caps.includes('homework_mode')||typeof d.homeworkStudyOnly==='boolean';
   const bh=document.getElementById('btnHomework');
-  if(!hasHomework){
-    vw.textContent='检测到平板当前版本为 '+appVer+'，升级到 v3.18.0+ 后即可远程使用「一键写作业模式」。';
-    vw.classList.remove('hide');
-    bh.disabled=true;
-    bh.style.opacity='0.5';
-  }else{
-    vw.classList.add('hide');
-    bh.disabled=false;
-    bh.style.opacity='1';
-  }
 
   document.getElementById('kUsage').textContent=d.todayUsageText;
   document.getElementById('kCount').textContent=d.todayLaunches+' / '+d.todayBlocks;
@@ -664,12 +629,6 @@ function switchScenario(){sendRpc({action:'switch_scenario',scenarioId:document.
       if(parsed&&Array.isArray(parsed.devices)){
         DEVICES=parsed.devices.filter(d=>d&&d.wss&&d.cmdTopic);
         ACTIVE_IDX=Math.min(Math.max(0,parsed.activeIdx||0),Math.max(0,DEVICES.length-1));
-      }
-    }else{
-      const rawV1=localStorage.getItem(STORAGE_KEY_V1);
-      if(rawV1){
-        const one=JSON.parse(rawV1);
-        if(one&&one.wss&&one.cmdTopic){DEVICES=[one];ACTIVE_IDX=0;saveDevices()}
       }
     }
   }catch(_){}

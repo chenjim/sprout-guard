@@ -29,12 +29,6 @@ class ParentFaceStore private constructor(appContext: Context) {
 
     private val lock = Any()
 
-    init {
-        synchronized(lock) {
-            migrateLegacyTemplatesIfNeededLocked()
-        }
-    }
-
     var faceUnlockEnabled: Boolean
         get() = synchronized(lock) { prefs.getBoolean(KEY_ENABLED, false) }
         set(value) = synchronized(lock) {
@@ -54,7 +48,6 @@ class ParentFaceStore private constructor(appContext: Context) {
         }
 
     fun getProfiles(): List<ParentFaceProfile> = synchronized(lock) {
-        migrateLegacyTemplatesIfNeededLocked()
         val raw = prefs.getString(KEY_PROFILES_V2, null) ?: return emptyList()
         runCatching {
             val arr = JSONArray(raw)
@@ -134,7 +127,6 @@ class ParentFaceStore private constructor(appContext: Context) {
 
     fun clearTemplates() = synchronized(lock) {
         prefs.edit()
-            .remove(KEY_TEMPLATES_LEGACY)
             .remove(KEY_PROFILES_V2)
             .putBoolean(KEY_ENABLED, false)
             .apply()
@@ -188,34 +180,6 @@ class ParentFaceStore private constructor(appContext: Context) {
         else -> "标准"
     }
 
-    private fun migrateLegacyTemplatesIfNeededLocked() {
-        if (prefs.contains(KEY_PROFILES_V2)) return
-        val legacyRaw = prefs.getString(KEY_TEMPLATES_LEGACY, null) ?: return
-        val legacyVectors = runCatching {
-            val outer = JSONArray(legacyRaw)
-            buildList {
-                for (i in 0 until outer.length()) {
-                    val inner = outer.optJSONArray(i) ?: continue
-                    val vec = FloatArray(inner.length()) { j -> inner.optDouble(j, 0.0).toFloat() }
-                    if (vec.size == FaceDescriptorEngine.TOTAL_DIM) add(vec)
-                }
-            }
-        }.getOrDefault(emptyList())
-
-        if (legacyVectors.isNotEmpty()) {
-            persistProfilesLocked(
-                listOf(
-                    ParentFaceProfile(
-                        id = "parent_legacy",
-                        name = "家长 1",
-                        templates = legacyVectors
-                    )
-                )
-            )
-            prefs.edit().remove(KEY_TEMPLATES_LEGACY).apply()
-        }
-    }
-
     private fun persistProfilesLocked(profiles: List<ParentFaceProfile>) {
         val arr = JSONArray()
         profiles.forEach { p ->
@@ -238,7 +202,6 @@ class ParentFaceStore private constructor(appContext: Context) {
 
     companion object {
         private const val PREF_NAME = "pad_guard_parent_faces"
-        private const val KEY_TEMPLATES_LEGACY = "parent_face_templates_v1"
         private const val KEY_PROFILES_V2 = "parent_face_profiles_v2"
         private const val KEY_ENABLED = "face_unlock_enabled"
         private const val KEY_BLINK_LIVENESS = "require_blink_liveness"
