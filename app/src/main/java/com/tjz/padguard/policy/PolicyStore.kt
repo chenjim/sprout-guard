@@ -112,7 +112,7 @@ class PolicyStore private constructor(appContext: Context) {
     }
 
     var lanRemoteEnabled: Boolean
-        get() = synchronized(lock) { prefs.getBoolean(KEY_LAN_REMOTE_ENABLED, false) }
+        get() = synchronized(lock) { prefs.getBoolean(KEY_LAN_REMOTE_ENABLED, true) }
         set(value) = synchronized(lock) {
             prefs.edit().putBoolean(KEY_LAN_REMOTE_ENABLED, value).apply()
         }

@@ -811,27 +811,6 @@ class ParentDashboardActivity : AppCompatActivity() {
         ) {
             showSingleAppFocusDialog()
         }
-
-        // 守护总开关分组卡
-        addSectionHeader("守护总控")
-        val guardCard = createGroupedCard()
-        addCardSwitchRow(
-            guardCard,
-            title = "永久解开管控（自由使用原桌面）",
-            subtitle = "开启后暂停全部锁屏与时长拦截，随时可关闭恢复受控桌面",
-            checked = store.isPermanentUnlocked
-        ) { checked ->
-            if (checked) {
-                KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = false)
-                Toast.makeText(this, "已永久解开管控", Toast.LENGTH_SHORT).show()
-            } else {
-                store.guardMode = GuardMode.LOCKED
-                AuditLogStore.get(this).logEvent(AuditEventType.UNLOCK_MODE, "管理台关闭永久解开开关", "已恢复受控锁定模式")
-                KioskController.syncEnforcementPolicies(this)
-                Toast.makeText(this, "已恢复受控锁定模式", Toast.LENGTH_SHORT).show()
-            }
-            renderCurrentSection()
-        }
     }
 
     // ==================== 2. 应用与分类统一管理面板 ====================
@@ -1463,6 +1442,26 @@ class ParentDashboardActivity : AppCompatActivity() {
             addTopDivider = true
         ) {
             showChangePinDialog()
+        }
+
+        addSectionHeader("守护总控")
+        val guardCard = createGroupedCard()
+        addCardSwitchRow(
+            guardCard,
+            title = "永久解开管控（自由使用原桌面）",
+            subtitle = "开启后暂停全部锁屏与时长拦截，随时可关闭恢复受控桌面",
+            checked = store.isPermanentUnlocked
+        ) { checked ->
+            if (checked) {
+                KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = false)
+                Toast.makeText(this, "已永久解开管控", Toast.LENGTH_SHORT).show()
+            } else {
+                store.guardMode = GuardMode.LOCKED
+                AuditLogStore.get(this).logEvent(AuditEventType.UNLOCK_MODE, "管理台关闭永久解开开关", "已恢复受控锁定模式")
+                KioskController.syncEnforcementPolicies(this)
+                Toast.makeText(this, "已恢复受控锁定模式", Toast.LENGTH_SHORT).show()
+            }
+            renderCurrentSection()
         }
 
         addSectionHeader("防破解加固与永不卡死逃生保护")
