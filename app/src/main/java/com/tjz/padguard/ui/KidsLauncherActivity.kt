@@ -29,6 +29,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -80,6 +81,8 @@ class KidsLauncherActivity : AppCompatActivity() {
     private lateinit var llStatusBanner: LinearLayout
     private lateinit var tvPermissionBanner: TextView
     private lateinit var btnBannerAction: TextView
+    private lateinit var flCategoryBarWrapper: FrameLayout
+    private lateinit var hsvCategoryFilter: HorizontalScrollView
     private lateinit var llCategoryFilterContainer: LinearLayout
     private lateinit var llNowPlayingBar: LinearLayout
     private lateinit var viewMediaPulseDot: View
@@ -169,6 +172,8 @@ class KidsLauncherActivity : AppCompatActivity() {
         llStatusBanner = findViewById(R.id.llStatusBanner)
         tvPermissionBanner = findViewById(R.id.tvPermissionBanner)
         btnBannerAction = findViewById(R.id.btnBannerAction)
+        flCategoryBarWrapper = findViewById(R.id.flCategoryBarWrapper)
+        hsvCategoryFilter = findViewById(R.id.hsvCategoryFilter)
         llCategoryFilterContainer = findViewById(R.id.llCategoryFilterContainer)
         llNowPlayingBar = findViewById(R.id.llNowPlayingBar)
         viewMediaPulseDot = findViewById(R.id.viewMediaPulseDot)
@@ -997,43 +1002,87 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun rebuildCategoryFilterBar() {
-        val categories = store.getCategories()
-        if (selectedCategoryId != null && categories.none { it.id == selectedCategoryId }) {
+        val allRules = store.getAllRules().values
+        val activeVisibleCatIds = allRules
+            .filter { it.allowedInLauncher && !it.hiddenFromLauncher && it.packageName != packageName }
+            .map { it.categoryId }
+            .toSet()
+
+        val visibleCategories = store.getCategories()
+            .filter { !it.hiddenFromLauncher && activeVisibleCatIds.contains(it.id) }
+
+        if (selectedCategoryId != null && visibleCategories.none { it.id == selectedCategoryId }) {
             selectedCategoryId = null
         }
+
+        // 少于 2 个可见分类时无需筛选栏，保持首页极致干净
+        if (visibleCategories.size <= 1) {
+            flCategoryBarWrapper.visibility = View.GONE
+            llCategoryFilterContainer.removeAllViews()
+            return
+        }
+        flCategoryBarWrapper.visibility = View.VISIBLE
+
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
 
         llCategoryFilterContainer.removeAllViews()
         val activeText = ContextCompat.getColor(this, R.color.ink_primary)
         val normalText = ContextCompat.getColor(this, R.color.ink_secondary)
+        var selectedChipView: View? = null
 
-        fun addSegment(label: String, catId: String?) {
+        fun addSegment(label: String, catId: String?, dotHex: String?) {
             val isSelected = selectedCategoryId == catId
-            val chip = TextView(this).apply {
-                text = label
-                textSize = 14f
-                typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                setPadding(26, 10, 26, 10)
-                setTextColor(if (isSelected) activeText else normalText)
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(7), dp(14), dp(7))
                 background = GradientDrawable().apply {
                     cornerRadius = 999f
                     setColor(if (isSelected) Color.WHITE else Color.TRANSPARENT)
                 }
-                elevation = if (isSelected) 2f else 0f
+                elevation = if (isSelected) dp(2).toFloat() else 0f
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = 2 }
+                ).apply { marginEnd = dp(2) }
                 setOnClickListener {
                     selectedCategoryId = catId
                     rebuildCategoryFilterBar()
                     refreshCards()
                 }
             }
+            if (dotHex != null) {
+                chip.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply {
+                        marginEnd = dp(6)
+                    }
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor(dotHex))
+                    }
+                })
+            }
+            chip.addView(TextView(this).apply {
+                text = label
+                textSize = 13.5f
+                maxLines = 1
+                typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (isSelected) activeText else normalText)
+            })
             llCategoryFilterContainer.addView(chip)
+            if (isSelected) selectedChipView = chip
         }
 
-        addSegment("全部", null)
-        categories.forEach { cat -> addSegment(cat.name, cat.id) }
+        addSegment("全部", null, null)
+        visibleCategories.forEach { cat -> addSegment(cat.name, cat.id, cat.palette.textHex) }
+
+        selectedChipView?.let { target ->
+            hsvCategoryFilter.post {
+                val scrollX = (target.left - (hsvCategoryFilter.width - target.width) / 2).coerceAtLeast(0)
+                hsvCategoryFilter.smoothScrollTo(scrollX, 0)
+            }
+        }
     }
 
     private fun refreshNowPlayingBar() {
@@ -1183,7 +1232,13 @@ class KidsLauncherActivity : AppCompatActivity() {
             )
         } else {
             allRules.values
-                .filter { it.allowedInLauncher && !it.hiddenFromLauncher && it.packageName != packageName }
+                .filter { rule ->
+                    val cat = categoryMap[rule.categoryId] ?: fallbackCategory
+                    rule.allowedInLauncher &&
+                        !rule.hiddenFromLauncher &&
+                        !cat.hiddenFromLauncher &&
+                        rule.packageName != packageName
+                }
                 .filter { selectedCategoryId == null || it.categoryId == selectedCategoryId }
         }
 
@@ -1232,9 +1287,9 @@ class KidsLauncherActivity : AppCompatActivity() {
             if (showSections) {
                 val grouped = items.groupBy { it.category.id }
                 val targetCats = if (selectedCategoryId == null) {
-                    categoryList
+                    categoryList.filter { !it.hiddenFromLauncher }
                 } else {
-                    categoryList.filter { it.id == selectedCategoryId }
+                    categoryList.filter { it.id == selectedCategoryId && !it.hiddenFromLauncher }
                 }
                 targetCats.forEach { cat ->
                     val catItems = grouped[cat.id].orEmpty()
@@ -1577,12 +1632,15 @@ class KidsLauncherActivity : AppCompatActivity() {
                     textSize = 12.5f
                     setTextColor(ContextCompat.getColor(parent.context, R.color.ink_muted))
                     setPadding(dp(6), 0, 0, 0)
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
                 val tvUsage = TextView(parent.context).apply {
-                    textSize = 12.5f
+                    textSize = 12f
                     typeface = Typeface.DEFAULT_BOLD
-                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    setPadding(dp(10), dp(3), dp(10), dp(3))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(10) }
                     background = GradientDrawable().apply {
                         cornerRadius = 999f
                         setColor(Color.WHITE)
