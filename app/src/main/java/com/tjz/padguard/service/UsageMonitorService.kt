@@ -43,6 +43,7 @@ class UsageMonitorService : Service() {
     private var activeForegroundPkg: String? = null
     private var lastQueryEndMs: Long = 0L
     private var lastPolicySyncEpochSec: Long = 0L
+    private var lastRelockAttemptEpochSec: Long = 0L
     private val updateCheckInFlight = AtomicBoolean(false)
 
     // 详尽会话追踪状态（用于每日报表与时间轴审计）
@@ -100,6 +101,23 @@ class UsageMonitorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         promoteToForeground()
         startTickLoop()
+        if (intent?.getBooleanExtra(EXTRA_FORCE_RELOCK_LAUNCHER, false) == true) {
+            val store = PolicyStore.get(this)
+            if (store.isKioskLockedMode && !KioskController.isParentSessionActive) {
+                KioskController.syncEnforcementPolicies(this)
+                KioskController.launchKidsLauncherFromBackground(this)
+                // 延迟 1.2 秒二次校验：防止覆盖安装刚完成时系统桌面尚未切稳导致首次拉起丢失
+                mainHandler.postDelayed({
+                    if (PolicyStore.get(this).isKioskLockedMode &&
+                        !KioskController.isParentSessionActive &&
+                        !KioskController.isInLockTaskMode(this)
+                    ) {
+                        KioskController.syncEnforcementPolicies(this)
+                        KioskController.launchKidsLauncherFromBackground(this)
+                    }
+                }, 1200L)
+            }
+        }
         return START_STICKY
     }
 
@@ -164,6 +182,18 @@ class UsageMonitorService : Service() {
         }
 
         if (!store.isGuardActive || KioskController.isParentSessionActive) {
+            return
+        }
+
+        // LockTask 异常掉出自动自愈守护（如静默自更新杀进程、异常崩溃或系统桌面抢焦后，2 秒内自动拉回重锁）
+        if (store.isKioskLockedMode &&
+            KioskController.isDeviceOwner(this) &&
+            !KioskController.isInLockTaskMode(this) &&
+            (nowEpochSec - lastRelockAttemptEpochSec) >= 2L
+        ) {
+            lastRelockAttemptEpochSec = nowEpochSec
+            KioskController.syncEnforcementPolicies(this)
+            KioskController.launchKidsLauncherFromBackground(this)
             return
         }
 
@@ -483,12 +513,17 @@ class UsageMonitorService : Service() {
 
     companion object {
         const val ACTION_RUNTIME_STATE_TICK = "com.tjz.padguard.ACTION_RUNTIME_STATE_TICK"
+        const val EXTRA_FORCE_RELOCK_LAUNCHER = "extra_force_relock_launcher"
         private const val NOTIFICATION_ID_MONITOR = 1001
         private const val NOTIFICATION_ID_HEADS_UP = 1002
         private const val UPDATE_CHECK_INTERVAL_SEC = 12 * 3600L
 
-        fun start(context: Context) {
-            val intent = Intent(context, UsageMonitorService::class.java)
+        fun start(context: Context, forceRelockLauncher: Boolean = false) {
+            val intent = Intent(context, UsageMonitorService::class.java).apply {
+                if (forceRelockLauncher) {
+                    putExtra(EXTRA_FORCE_RELOCK_LAUNCHER, true)
+                }
+            }
             context.startForegroundService(intent)
         }
     }

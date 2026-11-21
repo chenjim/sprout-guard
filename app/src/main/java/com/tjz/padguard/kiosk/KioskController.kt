@@ -2,13 +2,16 @@ package com.tjz.padguard.kiosk
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.ActivityOptions
 import android.app.AppOpsManager
+import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -340,10 +343,53 @@ object KioskController {
         val store = PolicyStore.get(context)
         store.guardMode = GuardMode.LOCKED
         syncEnforcementPolicies(context)
-        val homeIntent = Intent(context, KidsLauncherActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        launchKidsLauncherFromBackground(context)
+    }
+
+    /**
+     * 专治 Android 12–14 / HyperOS 静默自更新或开机后后台拉起受控桌面被 BAL 拦截：
+     * 1. 构造带 setLockTaskEnabled(true) 与 API 34 BAL 白名单选项的 ActivityOptions；
+     * 2. 优先通过 PendingIntent.getActivity().send() 拉起（适配后台广播/前台服务）；
+     * 3. 若未拉起则依次兜底直接 startActivity 与发送系统 HOME Intent。
+     */
+    fun launchKidsLauncherFromBackground(context: Context) {
+        val appCtx = context.applicationContext
+        val homeIntent = Intent(appCtx, KidsLauncherActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_HOME)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+            )
         }
-        context.startActivity(homeIntent)
+
+        val opts = ActivityOptions.makeBasic().apply {
+            if (isDeviceOwner(appCtx) && PolicyStore.get(appCtx).isKioskLockedMode) {
+                setLockTaskEnabled(true)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+            }
+        }
+        val optsBundle = opts.toBundle()
+
+        val launchedViaPi = runCatching {
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pi = PendingIntent.getActivity(appCtx, 9001, homeIntent, piFlags, optsBundle)
+            pi.send()
+            true
+        }.getOrDefault(false)
+
+        if (!launchedViaPi) {
+            runCatching { appCtx.startActivity(homeIntent, optsBundle) }
+                .onFailure {
+                    runCatching { appCtx.startActivity(homeIntent) }
+                }
+        }
     }
 
     fun releaseDeviceOwnerForUninstall(activity: Activity): Boolean {
