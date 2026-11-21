@@ -53,6 +53,7 @@ import com.tjz.padguard.policy.TimeWindow
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.security.TotpExtensionVerifier
+import com.tjz.padguard.security.TotpWebExporter
 import com.tjz.padguard.service.GuardAccessibilityService
 import com.tjz.padguard.service.MediaControlNotificationListener
 import com.tjz.padguard.updater.SilentApkUpdater
@@ -131,6 +132,31 @@ class ParentDashboardActivity : AppCompatActivity() {
             Toast.makeText(this, "配置备份已成功导出为 JSON 文件", Toast.LENGTH_LONG).show()
         }.onFailure { e ->
             Toast.makeText(this, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private var pendingTotpWebHtml: String? = null
+
+    private val exportTotpHtmlLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        val html = pendingTotpWebHtml
+        pendingTotpWebHtml = null
+        if (uri == null || html.isNullOrBlank()) return@registerForActivityResult
+        runCatching {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(html.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: throw IllegalStateException("无法打开目标文件写入流")
+        }.onSuccess {
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.POLICY_CHANGE,
+                "导出离线口令生成器网页",
+                "已导出家长密码加密绑定的 .html 离线口令网页"
+            )
+            Toast.makeText(this, "离线口令网页已导出，传到手机浏览器即可离线使用", Toast.LENGTH_LONG).show()
+        }.onFailure { e ->
+            Toast.makeText(this, "导出网页失败：${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1044,9 +1070,18 @@ class ParentDashboardActivity : AppCompatActivity() {
         addCardActionRow(
             secCard,
             title = "离线远程 6 位口令密钥",
-            subtitle = "查看 16 位共享密钥与当前 5 分钟窗口实时有效口令"
+            subtitle = "查看 16 位共享密钥、当前 5 分钟实时口令或导出手机端离线网页"
         ) {
             showTotpSecretDialog()
+        }
+        addCardActionRow(
+            secCard,
+            title = "导出离线口令生成器网页 (.html)",
+            subtitle = "自动用家长密码加密绑定本机密钥与版本号，发到手机离线打开即可随时生成口令",
+            trailingText = "导出网页",
+            addTopDivider = true
+        ) {
+            startExportTotpWebPageFlow()
         }
         addCardActionRow(
             secCard,
@@ -2241,18 +2276,79 @@ class ParentDashboardActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("离线远程 6 位口令密钥")
             .setMessage(msg)
-            .setPositiveButton("复制密钥") { _, _ ->
-                val cm = getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("PadGuardSecret", secret))
-                Toast.makeText(this, "密钥已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            .setPositiveButton("导出离线口令网页") { _, _ ->
+                startExportTotpWebPageFlow()
             }
-            .setNeutralButton("重置新密钥") { _, _ ->
-                store.regenerateTotpSecret()
-                AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "重置离线口令密钥", "旧 16 位共享密钥已作废")
-                Toast.makeText(this, "已生成全新密钥，请同步更新手机端", Toast.LENGTH_LONG).show()
+            .setNeutralButton("复制密钥 / 重置") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("密钥操作")
+                    .setItems(arrayOf("复制 16 位共享密钥", "重置为全新密钥（旧网页将失效）")) { _, which ->
+                        if (which == 0) {
+                            val cm = getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText("PadGuardSecret", secret))
+                            Toast.makeText(this, "密钥已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                        } else {
+                            store.regenerateTotpSecret()
+                            AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "重置离线口令密钥", "旧 16 位共享密钥已作废")
+                            Toast.makeText(this, "已生成全新密钥，请重新导出离线口令网页", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
             }
             .setNegativeButton("关闭", null)
             .show()
+    }
+
+    private fun startExportTotpWebPageFlow() {
+        ApplePinDialog.show(
+            context = this,
+            title = "验证家长密码并加密网页",
+            subtitle = "将用此密码加密绑定当前密钥，打开网页时需输入同一密码",
+            fixedLength = 6,
+            maskDigits = true,
+            minLength = 4,
+            maxLength = 8
+        ) { pin, dismiss, showError ->
+            if (!store.verifyPin(pin)) {
+                showError("家长密码错误，请重试")
+                return@show
+            }
+            dismiss()
+            val (_, verName) = SilentApkUpdater(this).localVersionInfo()
+            val html = TotpWebExporter.buildStandaloneHtml(
+                secret = store.getTotpSecret(),
+                parentPin = pin,
+                appVersionName = verName
+            )
+            val options = arrayOf(
+                "一键保存到下载目录（Download/PadTimeGuard/，推荐）",
+                "自定义位置保存 .html 文件"
+            )
+            AlertDialog.Builder(this)
+                .setTitle("导出加密离线口令网页（v$verName）")
+                .setItems(options) { _, which ->
+                    if (which == 0) {
+                        val savedPath = TotpWebExporter.saveHtmlToDownloads(this, html, verName)
+                        if (savedPath != null) {
+                            AuditLogStore.get(this).logEvent(
+                                AuditEventType.POLICY_CHANGE,
+                                "导出离线口令生成器网页",
+                                "已保存至 $savedPath（v$verName）"
+                            )
+                            Toast.makeText(this, "已保存至 $savedPath，传到手机打开即可离线生成口令", Toast.LENGTH_LONG).show()
+                        } else {
+                            pendingTotpWebHtml = html
+                            exportTotpHtmlLauncher.launch("padguard-keygen-v$verName.html")
+                        }
+                    } else {
+                        pendingTotpWebHtml = html
+                        exportTotpHtmlLauncher.launch("padguard-keygen-v$verName.html")
+                    }
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
     }
 
     private fun showSimulateNearTimeoutDialog() {
