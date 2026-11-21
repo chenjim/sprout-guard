@@ -151,7 +151,7 @@ test-build-publish:
 
       export VER_NAME VER_CODE APK_NAME APK_URL
       python3 - <<'PYEOF'
-      import hashlib, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+      import base64, datetime, hashlib, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
       token = os.environ["APKDIST_TOKEN"].strip()
       ver_name = os.environ["VER_NAME"].strip()
@@ -163,6 +163,7 @@ test-build-publish:
       API = "https://gitlab.com/api/v4"
       BASE = "https://gitlab.com"
       MANIFEST_PATH = "pad-time-guard/version.json"
+      HISTORY_PATH = "pad-time-guard/history.json"
 
       payload = open(apk_file, "rb").read()
       size = len(payload)
@@ -170,20 +171,49 @@ test-build-publish:
 
       commit_sha = os.environ.get("CI_COMMIT_SHORT_SHA", "")[:8]
       commit_title = os.environ.get("CI_COMMIT_TITLE", "").strip()
-      notes = f"v{ver_name} ({commit_sha})" + (f" - {commit_title}" if commit_title else "")
+      now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-      manifest = {
-          "versionCode": ver_code,
-          "versionName": ver_name,
-          "apk": apk_file,
-          "apk_url": apk_url,
-          "sha256": sha256,
-          "size": size,
-          "notes": notes,
-      }
-      manifest_content = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
-      with open("version.json", "w", encoding="utf-8") as f:
-          f.write(manifest_content)
+      def parse_changelog_md(target_ver):
+          if not os.path.isfile("CHANGELOG.md"):
+              return []
+          text = open("CHANGELOG.md", "r", encoding="utf-8").read()
+          pattern = re.compile(
+              r"^##\s+\[?v?" + re.escape(target_ver) + r"\]?(?:\s|$).*$",
+              re.MULTILINE,
+          )
+          m = pattern.search(text)
+          if not m:
+              return []
+          rest = text[m.end():]
+          nxt = re.search(r"^##\s+", rest, re.MULTILINE)
+          section = rest[:nxt.start()] if nxt else rest
+          items = []
+          for line in section.splitlines():
+              s = line.strip()
+              if s.startswith(("- ", "* ")):
+                  item = s[2:].strip()
+                  if item:
+                      items.append(item)
+          return items
+
+      def infer_commit_changelog():
+          try:
+              out = subprocess.check_output(
+                  ["git", "log", "--no-merges", "-n", "5", "--pretty=format:%s"],
+                  stderr=subprocess.DEVNULL,
+                  text=True,
+              ).strip()
+              lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+              for ln in lines:
+                  if not ln.startswith("docs(") and not ln.startswith("chore("):
+                      return [ln]
+              if lines:
+                  return [lines[0]]
+          except Exception:
+              pass
+          return [commit_title] if commit_title else [f"青芽 v{ver_name} 常规构建更新"]
+
+      md_changelog = parse_changelog_md(ver_name)
 
       def api(path, method="GET", data=None, tries=4):
           last_err = ""
@@ -218,25 +248,98 @@ test-build-publish:
               print("[ERROR] 创建 ota 分支失败:", c_br, r_br, file=sys.stderr)
               sys.exit(1)
 
-      enc_path = urllib.parse.quote(MANIFEST_PATH, safe="")
-      chk_code, _ = api(f"/projects/{PROJ}/repository/files/{enc_path}?ref={BRANCH}", method="GET")
-      method = "PUT" if chk_code == 200 else "POST"
+      enc_manifest = urllib.parse.quote(MANIFEST_PATH, safe="")
+      enc_history = urllib.parse.quote(HISTORY_PATH, safe="")
+      chk_manifest, _ = api(f"/projects/{PROJ}/repository/files/{enc_manifest}?ref={BRANCH}", method="GET")
+      chk_history, history_file_resp = api(f"/projects/{PROJ}/repository/files/{enc_history}?ref={BRANCH}", method="GET")
+
+      existing_versions = []
+      if chk_history == 200 and isinstance(history_file_resp, dict) and history_file_resp.get("content"):
+          try:
+              raw_hist = base64.b64decode(history_file_resp["content"]).decode("utf-8")
+              parsed_hist = json.loads(raw_hist)
+              if isinstance(parsed_hist, dict) and isinstance(parsed_hist.get("versions"), list):
+                  existing_versions = parsed_hist["versions"]
+          except Exception as ex:
+              print("[WARN] 解析既有 history.json 失败，将重建:", ex, file=sys.stderr)
+
+      prev_same = next((v for v in existing_versions if v.get("versionName") == ver_name), None)
+      if md_changelog:
+          changelog_items = md_changelog
+      elif prev_same and prev_same.get("changelog"):
+          changelog_items = prev_same["changelog"]
+      else:
+          changelog_items = infer_commit_changelog()
+
+      summary = (
+          prev_same.get("summary")
+          if (not md_changelog and prev_same and prev_same.get("summary"))
+          else changelog_items[0]
+      )
+      notes = f"v{ver_name} ({commit_sha}) - {summary}" if summary else f"v{ver_name} ({commit_sha})"
+
+      manifest = {
+          "versionCode": ver_code,
+          "versionName": ver_name,
+          "apk": apk_file,
+          "apk_url": apk_url,
+          "sha256": sha256,
+          "size": size,
+          "notes": notes,
+      }
+      manifest_content = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+      with open("version.json", "w", encoding="utf-8") as f:
+          f.write(manifest_content)
+
+      new_entry = {
+          "versionCode": ver_code,
+          "versionName": ver_name,
+          "apk": apk_file,
+          "apk_url": apk_url,
+          "sha256": sha256,
+          "size": size,
+          "released_at": now_iso,
+          "commit": commit_sha,
+          "summary": summary,
+          "changelog": changelog_items,
+      }
+      deduped_versions = [new_entry] + [v for v in existing_versions if v.get("versionName") != ver_name]
+      history_payload = {
+          "updated_at": now_iso,
+          "versions": deduped_versions[:50],
+      }
+      history_content = json.dumps(history_payload, ensure_ascii=False, indent=2) + "\n"
+
+      actions = [
+          {
+              "action": "update" if chk_manifest == 200 else "create",
+              "file_path": MANIFEST_PATH,
+              "content": manifest_content,
+          },
+          {
+              "action": "update" if chk_history == 200 else "create",
+              "file_path": HISTORY_PATH,
+              "content": history_content,
+          },
+      ]
       code, resp = api(
-          f"/projects/{PROJ}/repository/files/{enc_path}",
-          method=method,
+          f"/projects/{PROJ}/repository/commits",
+          method="POST",
           data={
               "branch": BRANCH,
-              "content": manifest_content,
               "commit_message": f"chore(pad-time-guard): publish OTA v{ver_name} (code {ver_code})",
+              "actions": actions,
           },
       )
       if code not in (200, 201):
-          print("[ERROR] 更新 version.json 失败:", code, resp, file=sys.stderr)
+          print("[ERROR] 更新 version.json / history.json 失败:", code, resp, file=sys.stderr)
           sys.exit(1)
 
       public_manifest_url = f"{BASE}/altjz/apk-dist/-/raw/{BRANCH}/{MANIFEST_PATH}"
+      public_history_url = f"{BASE}/altjz/apk-dist/-/raw/{BRANCH}/{HISTORY_PATH}"
       print(f"✅ OTA 发布成功: v{ver_name} (versionCode={ver_code})")
       print(f"   Manifest: {public_manifest_url}")
+      print(f"   History : {public_history_url}")
       print(f"   APK URL : {apk_url}")
       print(f"   SHA-256 : {sha256}")
       PYEOF

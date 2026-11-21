@@ -1,69 +1,91 @@
 # AI Agent 一键安装与授权指南（适用于 WorkBuddy / Cursor / Claude Code / Antigravity）
 
-> 不会用命令行也没关系！只要你电脑上装了 **WorkBuddy**（或 Cursor / Claude Code / Antigravity 等支持执行终端命令的 AI Agent），用数据线连上 Android 手机或平板，把下方 **Prompt** 完整复制发给它，它就会一步一步带你自动完成安装和激活。
+> 不会用命令行也没关系！只要你电脑上装了 **WorkBuddy**（或 Cursor / Claude Code / Antigravity 等支持执行终端命令的 AI Agent），用数据线连上 Android 手机或平板，把下方 **Prompt** 完整复制发给它，它就会自动下载最新签名 APK、校验 SHA-256 并一步步带你完成 Device Owner 激活。
+>
+> **在线门户一键复制（已自动注入最新版直链）**：<https://altjz.gitlab.io/apk-dist/#install>  
+> **纯文本 Prompt 公开直链**：<https://altjz.gitlab.io/apk-dist/agent-setup-prompt.md>
 
 ---
 
 ## 直接复制以下 Prompt 发送给你的 AI Agent
 
 ```markdown
-请你作为我的 Android 设备安装助手，帮我把开源家长控时桌面软件「专注守护 (PadTimeGuard)」安装到我用 USB 线连上电脑的 Android 手机/平板上，并完成 Device Owner（设备所有者）最高权限激活。
+请你作为我的 Android 设备安装助手，帮我把开源家长控时成长桌面软件「青芽 (SproutTime / PadTimeGuard)」安装到我用 USB 线连上电脑的 Android 手机或平板上，并完成 Device Owner（设备所有者）最高权限激活。
+
+【软件与官方分发信息】
+- 官方下载门户：https://altjz.gitlab.io/apk-dist/
+- 最新版 OTA 清单（JSON，含实时 apk_url 与 sha256）：
+  - 直连地址：https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json
+  - API 镜像：https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fversion.json/raw?ref=ota
+- 应用包名：`com.tjz.padguard`
+- Device Owner 接收器：`com.tjz.padguard/.admin.GuardDeviceAdminReceiver`
+- 最低系统要求：Android 9.0+（API 28+，arm64-v8a）
 
 【核心原则】
-- 我可能不熟悉命令行，请你用通俗易懂的中文分步引导我操作手机/平板屏幕，需要跑命令的步骤全部由你直接在终端执行。
-- 严禁擅自清除我的个人数据或恢复出厂设置；每遇到需要我在设备上点击的步骤，先清晰告诉我具体路径，等我确认后再继续下一步。
+- 我可能不熟悉命令行，请你用通俗易懂的中文分步引导我操作手机/平板屏幕，所有需要执行终端命令的步骤全部由你直接代劳。
+- 严禁擅自清除我的个人数据或恢复出厂设置；每遇到需要我在设备上点击的步骤，先清晰告诉我具体菜单路径，等我确认后再继续下一步。
+- 提示：从 v3.14.0 起软件同时支持「轻量辅助模式」（免 ADB 但防退出较弱）和「Device Owner 硬件级守护模式」（本流程目标，硬件级防退出、防卸载、防改时间）。
 
 【请你按以下 6 步依次执行】
 
 ### 第 1 步：检查并准备 ADB 工具
 1. 检查当前系统（macOS / Windows / Linux）是否已安装 `adb`。
-2. 如果未安装，请自动帮我安装 Android Platform Tools（例如 macOS 用 `brew install android-platform-tools`，Windows 用 `winget install Google.PlatformTools`，Linux 用 `sudo apt install -y android-tools-adb`）并验证 `adb version` 可用。
+2. 如果未安装，请自动帮我安装 Android Platform Tools：
+   - macOS：`brew install android-platform-tools`
+   - Windows：`winget install Google.PlatformTools`
+   - Linux：`sudo apt update && sudo apt install -y android-tools-adb`
+3. 运行 `adb version` 验证工具可用。
 
-### 第 2 步：连接设备并识别品牌型号
+### 第 2 步：连接设备并识别品牌、型号与系统版本
 1. 运行 `adb devices` 检查设备状态：
-   - 如果没有设备或显示 `unauthorized`，请指导我：在设备「设置 → 关于手机/平板」连续点击版本号 7 次开启「开发者选项」，打开「USB 调试」，重新插拔数据线并在设备弹窗勾选「一律允许」。
-2. 连接成功后，读取设备品牌、型号与系统版本：
+   - 若无设备或显示 `unauthorized`，请指导我在设备「设置 → 关于手机/平板」连续点击版本号（小米为「MIUI 版本 / OS 版本」）7 次开启「开发者选项」，打开「USB 调试」，重新插拔数据线并在弹窗勾选「一律允许」。
+2. 连接成功后读取设备信息：
    - `adb shell getprop ro.product.manufacturer`
    - `adb shell getprop ro.product.model`
    - `adb shell getprop ro.build.version.release`
-3. 根据识别出的品牌，主动提醒我打开对应厂商的额外调试开关：
-   - **小米 / 红米 / POCO（HyperOS / MIUI）**：务必在开发者选项中打开「USB 调试（安全设置）」。
+   - `adb shell getprop ro.build.version.sdk`
+   - `adb shell getprop ro.product.cpu.abi`
+3. 校验兼容性：确认 SDK >= 28（Android 9+）且为 64 位 `arm64-v8a`（例如小米 MIX 2S 需确保已升级到 MIUI 10-12.5 的 Android 9/10，不能停留在出厂 Android 8.0）。
+4. 根据识别出的品牌，主动提醒我打开对应厂商的额外调试开关：
+   - **小米 / 红米 / POCO（HyperOS / MIUI）**：务必在开发者选项中打开「USB 调试（安全设置）」（开启时若提示登录小米账号，可先登录打开后再在下一步退出账号）。
    - **OPPO / 一加 / 真我（ColorOS）**：务必在开发者选项中打开「禁止权限监控」。
    - **vivo / iQOO（OriginOS）**：务必在开发者选项中打开「USB 安全调试」。
 
-### 第 3 步：激活前环境体检（最关键，防止报错）
-激活 Android Device Owner 要求设备上临时没有其他系统用户和已登录账号（激活成功后可立刻重新登录回来）。请你自动执行以下检查：
+### 第 3 步：激活前环境体检（最关键，避免报错）
+激活 Android Device Owner 要求设备上临时没有多余用户和已登录账号（激活成功后 1 分钟即可立刻重新登录回来，不会丢数据）。请你自动执行以下检查：
 1. 检查多用户与双开：`adb shell pm list users`
-   - 如果结果里除了 `UserInfo{0:...}` 之外还有其他用户（例如应用双开 `999`、访客、分身），请清晰列出这些用户 ID，并指导我在系统设置关闭「应用双开/手机分身」，或者征得我同意后运行 `adb shell pm remove-user <ID>` 清理。
-2. 检查残留账号：`adb shell dumpsys account | grep "Account {"`
-   - 如果检测到有已登录账号（如小米账号、Google 账号、华为/OPPO/vivo 账号、微信同步账号等），请逐一列出账号名称，引导我去「设置 → 账号与同步」临时退出（明确告诉我：激活完成后马上就能重新登录回来，不会丢数据）。
+   - 如果结果里除了 `UserInfo{0:...}` 之外还有其他用户（例如应用双开 `999`、访客、手机分身），请清晰列出这些用户 ID，引导我在系统设置关闭「应用双开 / 手机分身」，或征得我同意后执行 `adb shell pm remove-user <ID>` 清理。
+2. 检查残留账号：`adb shell dumpsys account | grep "Account {"`（Windows PowerShell 可用 `adb shell dumpsys account | Select-String "Account {"`）
+   - 如果检测到任何已登录账号（小米账号、Google 账号、华为/OPPO/vivo 账号、微信同步账号等），请逐一列出，引导我去「设置 → 账号与同步」临时退出。
    - 等我退出完毕后，再次运行上述命令确认账号与多余用户均为 0。
 
-### 第 4 步：准备并安装 APK
-1. 检查我本地是否已经提供了 `pad-time-guard` 的 `.apk` 文件；
-   - 如果我提供了本地 APK 路径，直接执行 `adb install -r <APK路径>`。
-   - 如果当前在项目源码目录里，帮我执行编译生成 APK 后安装。
-   - 如果都没有，请提示我提供 APK 文件路径或下载链接。
+### 第 4 步：自动获取最新版 APK、校验 SHA-256 并安装
+1. 优先检查我是否已经提供了本地 `.apk` 文件路径；若没有，请直接自动拉取官方最新版：
+   - 请求 `https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json`（若受限则请求 API 镜像 `https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fversion.json/raw?ref=ota`），解析出 `versionName`、`apk_url` 与 `sha256`；
+   - 使用 `curl -fL -o pad-time-guard-latest.apk "<apk_url>"` 下载 APK；
+   - 计算本地文件 SHA-256（macOS 用 `shasum -a 256`，Linux 用 `sha256sum`，Windows 用 `certutil -hashfile ... SHA256`）并与清单中的 `sha256` 比对，确保安装包完整无误。
+2. 执行 `adb install -r pad-time-guard-latest.apk` 安装到设备，并告知我安装成功的版本号。
 
 ### 第 5 步：授予 Device Owner 与基础权限
-依次执行以下命令（包名 `com.tjz.padguard`，接收器 `com.tjz.padguard/.admin.GuardDeviceAdminReceiver`）：
+依次执行以下命令：
 1. `adb shell dpm set-device-owner com.tjz.padguard/.admin.GuardDeviceAdminReceiver`
 2. `adb shell appops set com.tjz.padguard GET_USAGE_STATS allow`
 3. `adb shell pm grant com.tjz.padguard android.permission.WRITE_SECURE_SETTINGS`
 4. `adb shell pm grant com.tjz.padguard android.permission.CAMERA`
 
-如果第 1 条命令报错，请直接根据报错信息排查：
+如果第 1 条命令报错，请直接根据报错排查：
 - 报错 `already some accounts` → 重新检查 `adb shell dumpsys account`，找出漏掉的隐藏账号并引导退出。
 - 报错 `already several users` → 重新检查 `adb shell pm list users`，清理残留的访客/双开用户。
-- 报错 `SecurityException`（小米/OPPO/vivo 常见）→ 确认已开启「USB 调试（安全设置）」或「禁止权限监控」。
+- 报错 `SecurityException`（小米 / OPPO / vivo 常见）→ 确认已开启「USB 调试（安全设置）」或「禁止权限监控」。
 
 ### 第 6 步：验证与移交清单
-1. 运行 `adb shell dpm list-owners` 确认已显示 `com.tjz.padguard/.admin.GuardDeviceAdminReceiver`。
-2. 激活成功后，用简洁清单提醒我接下来在设备屏幕上完成最后 4 件小事：
-   - 重新登录品牌账号（如有需要）并下载学习/生活软件；
-   - 打开「专注守护」设置 4–8 位家长密码，可选在「系统与安全」录入爸爸/妈妈离线人脸；
-   - 如为小米/红米平板且希望保留全面屏手势，在「系统与安全」开启「内置边缘手势引擎（无障碍）」；
+1. 运行 `adb shell dpm list-owners` 确认输出包含 `com.tjz.padguard/.admin.GuardDeviceAdminReceiver`。
+2. 激活成功后，用简洁清单提醒我在设备上完成最后几步收尾：
+   - 按需重新登录品牌账号并安装孩子的学习/生活 App；
+   - 打开「青芽」设置 4–8 位家长密码，可选在「系统与安全」录入爸爸/妈妈离线人脸；
+   - 小米 / MIUI / HyperOS 设备建议将「青芽」设为**允许自启动**且省电策略设为**无限制**；如需在锁定态保留全面屏侧滑手势，可在「系统与安全」开启「内置边缘手势引擎（无障碍）」；
    - 回到系统「开发者选项」关闭「USB 调试」，即可拔线交给孩子使用。
+   - 记住物理逃生口：任意界面**同时长按「音量上 + 音量下」5 秒**即可呼出独立急救页；以后不想用时可在 App「家长 → 系统与安全 → 解除 Device Owner 管控以允许卸载」一键释放并卸载。
 ```
 
 ---
