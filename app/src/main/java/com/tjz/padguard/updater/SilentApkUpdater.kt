@@ -3,11 +3,14 @@ package com.tjz.padguard.updater
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Build
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.policy.PolicyStore
-import org.json.JSONObject
+import com.tjz.padguard.util.MiniJson
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -18,12 +21,12 @@ import java.net.URL
 import java.security.MessageDigest
 
 /**
- * Device Owner 专属静默无感自更新引擎：
- * 1. 读取公网 version.json 清单（字段格式完全兼容 tce-app-shell：versionCode / versionName / apk_url / sha256 / size / notes）
- * 2. 下载 APK 并执行大小与 SHA-256 完整性校验
- * 3. 通过 PackageInstaller.Session.commit() 静默覆盖安装自身：
- *    - 已激活 Device Owner 时系统自动跳过所有确认弹窗，更新后通过 MY_PACKAGE_REPLACED 自动拉回受控桌面（体验等同热更）
- *    - 未激活 Device Owner 时自动回退为拉起系统安装确认页
+ * Device Owner 专属静默无感自更新引擎（VULN-13 深度加固版）：
+ * 1. 全跳强制 HTTPS（严禁 http:// 或重定向降级至 http://）；
+ * 2. 更新清单读取硬上限 64 KB，强制要求合法 64 位十六进制 SHA-256 与合法包体积边界（64KB ~ 150MB）；
+ * 3. 严格要求 remoteCode > localCode（移除 versionName 字符串回退，杜绝同版本或降级重装）；
+ * 4. 下载完成后、提交安装会话前，预校验 APK 包名、版本号与签名证书 SHA-256 严格一致；
+ * 5. 升级前自动配置备份迁入应用私有目录 filesDir/auto_backups（不再写入公共 Download）。
  */
 class SilentApkUpdater(private val ctx: Context) {
 
@@ -60,36 +63,19 @@ class SilentApkUpdater(private val ctx: Context) {
 
     fun checkUpdate(manifestUrl: String): CheckResult {
         val cleanUrl = manifestUrl.trim()
-        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-            return CheckResult.Error("请先填写有效的 version.json 更新清单网址")
+        if (!isValidHttpsUrl(cleanUrl)) {
+            return CheckResult.Error("更新清单地址必须使用 https:// 安全协议")
         }
         val (localCode, localName) = localVersionInfo()
         return try {
             val (ins, _) = openGet(cleanUrl, 8_000, 15_000)
-            val raw = ins.use { String(it.readBytes(), Charsets.UTF_8) }
-            val obj = JSONObject(raw)
-            val remoteName = obj.optString("versionName", "").trim().removePrefix("v")
-            val remoteCode = obj.optInt("versionCode", -1)
-            val apkUrl = obj.optString("apk_url", "").trim().ifBlank {
-                val apkFile = obj.optString("apk", "").trim().trimStart('/')
-                if (apkFile.isNotBlank()) URL(URL(cleanUrl), apkFile).toString() else ""
-            }
-            if (apkUrl.isBlank()) {
-                return CheckResult.Error("清单缺少 apk_url 下载地址")
-            }
-            val info = UpdateInfo(
-                versionCode = remoteCode,
-                versionName = remoteName.ifBlank { "code-$remoteCode" },
-                downloadUrl = apkUrl,
-                sha256 = obj.optString("sha256", "").trim(),
-                sizeBytes = obj.optLong("size", -1L),
-                notes = obj.optString("notes", "")
+            val raw = ins.use { readBoundedUtf8(it, MAX_MANIFEST_BYTES) }
+            validateAndParseManifest(
+                manifestUrl = cleanUrl,
+                rawManifestJson = raw,
+                localCode = localCode,
+                localName = localName
             )
-            if (isRemoteNewer(remoteCode, remoteName, localCode, localName)) {
-                CheckResult.HasUpdate(info)
-            } else {
-                CheckResult.UpToDate(localName, localCode)
-            }
         } catch (e: Exception) {
             CheckResult.Error("检查更新失败：${e.message}")
         }
@@ -100,15 +86,29 @@ class SilentApkUpdater(private val ctx: Context) {
         onStatus: (String) -> Unit,
         onProgress: (downloadedBytes: Long, totalBytes: Long, percent: Int) -> Unit = { _, _, _ -> }
     ): Result<Unit> {
+        val (localCode, localVer) = localVersionInfo()
+        if (!isValidHttpsUrl(info.downloadUrl)) {
+            return Result.failure(SecurityException("安装包下载地址必须使用 https:// 安全协议"))
+        }
+        if (!isValidSha256Hex(info.sha256)) {
+            return Result.failure(SecurityException("缺少合法的 64 位 SHA-256 完整性摘要"))
+        }
+        if (info.sizeBytes <= MIN_APK_BYTES || info.sizeBytes > MAX_APK_BYTES) {
+            return Result.failure(SecurityException("清单声明的安装包体积超出安全边界"))
+        }
+        if (!isStrictUpgradeCode(info.versionCode, localCode)) {
+            return Result.failure(SecurityException("目标版本 (${info.versionCode}) 未高于当前版本 ($localCode)"))
+        }
+
         val dir = File(ctx.filesDir, "padguard_update").apply { mkdirs() }
         val tmpFile = File(dir, "downloading.apk")
         val apkFile = File(dir, "update.apk")
 
         return try {
             onStatus("正在下载新版本 v${info.versionName}...")
-            onProgress(0L, info.sizeBytes.coerceAtLeast(0L), 0)
-            val (ins, headerLen) = openGet(info.downloadUrl, 12_000, 90_000)
-            val total = if (info.sizeBytes > 0) info.sizeBytes else headerLen
+            onProgress(0L, info.sizeBytes, 0)
+            val (ins, _) = openGet(info.downloadUrl, 12_000, 90_000)
+            val expectedTotal = info.sizeBytes
             ins.use { input ->
                 FileOutputStream(tmpFile).use { fos ->
                     val buf = ByteArray(1 shl 16)
@@ -118,42 +118,46 @@ class SilentApkUpdater(private val ctx: Context) {
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        fos.write(buf, 0, n)
                         read += n
+                        if (read > MAX_APK_BYTES || read > expectedTotal) {
+                            throw IOException("安装包下载字节数超出预期上限 ($read > $expectedTotal)")
+                        }
+                        fos.write(buf, 0, n)
                         val now = System.currentTimeMillis()
-                        val pct = if (total > 0L) ((read * 100L) / total).toInt().coerceIn(0, 100) else -1
-                        if (now - lastEmitMs >= 120L || (pct >= 0 && pct != lastPct)) {
+                        val pct = ((read * 100L) / expectedTotal).toInt().coerceIn(0, 100)
+                        if (now - lastEmitMs >= 120L || pct != lastPct) {
                             lastEmitMs = now
                             lastPct = pct
-                            onProgress(read, total.coerceAtLeast(0L), pct)
+                            onProgress(read, expectedTotal, pct)
                         }
                     }
-                    onProgress(read, total.coerceAtLeast(read), 100)
-                    if (total > 0 && read != total) {
-                        throw IOException("文件大小不完整 ($read / $total)")
+                    if (read != expectedTotal) {
+                        throw IOException("文件大小不完整 ($read / $expectedTotal)")
                     }
+                    onProgress(read, expectedTotal, 100)
                 }
             }
 
-            if (tmpFile.length() < 64 * 1024L) {
-                throw IOException("下载的安装包异常过小")
+            if (tmpFile.length() != expectedTotal || tmpFile.length() <= MIN_APK_BYTES) {
+                throw IOException("下载的安装包大小校验异常")
             }
-            if (info.sha256.isNotBlank()) {
-                onStatus("正在校验 SHA-256 完整性...")
-                val actualSha = sha256Of(tmpFile)
-                if (!actualSha.equals(info.sha256, ignoreCase = true)) {
-                    throw IOException("SHA-256 校验未通过")
-                }
+
+            onStatus("正在校验 SHA-256 完整性...")
+            val actualSha = sha256Of(tmpFile)
+            if (!actualSha.equals(info.sha256, ignoreCase = true)) {
+                throw SecurityException("SHA-256 校验未通过")
             }
+
+            onStatus("正在校验安装包签名与版本...")
+            verifyDownloadedApkArchive(tmpFile, localCode)
 
             if (apkFile.exists()) apkFile.delete()
             if (!tmpFile.renameTo(apkFile)) {
                 throw IOException("暂存更新包失败")
             }
 
-            onStatus("正在自动备份当前配置到下载目录...")
-            val (_, localVer) = localVersionInfo()
-            runCatching { PolicyStore.get(ctx).autoBackupToDownloads(ctx, versionTag = localVer) }
+            onStatus("正在自动备份当前配置到私有安全目录...")
+            runCatching { PolicyStore.get(ctx).autoBackupToPrivateDir(ctx, versionTag = localVer) }
 
             onStatus("正在静默安装更新（无需手动确认）...")
             if (PolicyStore.get(ctx).isKioskLockedMode) {
@@ -165,6 +169,71 @@ class SilentApkUpdater(private val ctx: Context) {
             tmpFile.delete()
             Result.failure(e)
         }
+    }
+
+    private fun verifyDownloadedApkArchive(apkFile: File, localCode: Int) {
+        val pm = ctx.packageManager
+        val archiveInfo: PackageInfo = getPackageArchiveInfoWithCerts(pm, apkFile.absolutePath)
+            ?: throw SecurityException("无法解析下载的 APK 安装包结构")
+
+        if (archiveInfo.packageName != ctx.packageName) {
+            throw SecurityException("APK 包名不匹配：${archiveInfo.packageName}")
+        }
+        val archiveVersionCode = archiveInfo.longVersionCode
+        if (archiveVersionCode <= localCode.toLong()) {
+            throw SecurityException("APK 实际版本号 ($archiveVersionCode) 未高于当前已安装版本 ($localCode)")
+        }
+
+        val installedInfo: PackageInfo = getInstalledPackageInfoWithCerts(pm, ctx.packageName)
+            ?: throw SecurityException("无法读取当前应用签名信息")
+
+        val installedCertDigests = extractSigningCertSha256Set(installedInfo)
+        val archiveCertDigests = extractSigningCertSha256Set(archiveInfo)
+        if (installedCertDigests.isEmpty() || archiveCertDigests.isEmpty() ||
+            installedCertDigests != archiveCertDigests
+        ) {
+            throw SecurityException("APK 签名证书校验未通过，拒绝覆盖安装")
+        }
+    }
+
+    private fun getPackageArchiveInfoWithCerts(pm: PackageManager, archivePath: String): PackageInfo? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(
+                archivePath,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(archivePath, PackageManager.GET_SIGNING_CERTIFICATES)
+        }
+    }
+
+    private fun getInstalledPackageInfoWithCerts(pm: PackageManager, pkg: String): PackageInfo? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(
+                pkg,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+        }
+    }
+
+    private fun extractSigningCertSha256Set(pkgInfo: PackageInfo): Set<String> {
+        val signingInfo = pkgInfo.signingInfo ?: return emptySet()
+        val sigs = if (signingInfo.hasMultipleSigners()) {
+            signingInfo.apkContentsSigners
+        } else {
+            signingInfo.signingCertificateHistory
+        } ?: return emptySet()
+        val result = LinkedHashSet<String>()
+        for (sig in sigs) {
+            val bytes = sig?.toByteArray() ?: continue
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            result.add(digest.joinToString("") { "%02x".format(it) })
+        }
+        return result
     }
 
     private fun commitPackageInstallerSession(apkFile: File) {
@@ -208,20 +277,25 @@ class SilentApkUpdater(private val ctx: Context) {
     }
 
     private fun openGet(urlStr: String, connectTimeoutMs: Int, readTimeoutMs: Int): Pair<InputStream, Long> {
-        var curUrl = urlStr
+        var curUrl = urlStr.trim()
+        if (!isValidHttpsUrl(curUrl)) {
+            throw IOException("仅允许 HTTPS 安全下载连接")
+        }
         for (hop in 0..5) {
             val conn = (URL(curUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
-                instanceFollowRedirects = true
+                instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "PadTimeGuard-SilentUpdater")
             }
             val code = conn.responseCode
             if (code in 301..308) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
-                if (loc.isNullOrBlank()) throw IOException("重定向缺少目标地址")
-                curUrl = URL(URL(curUrl), loc).toString()
+                val nextUrlRes = resolveSafeRedirectHttpsUrl(curUrl, loc)
+                curUrl = nextUrlRes.getOrElse { err ->
+                    throw IOException(err.message ?: "禁止重定向降级至非 HTTPS 地址")
+                }
                 continue
             }
             if (code != 200) {
@@ -231,21 +305,6 @@ class SilentApkUpdater(private val ctx: Context) {
             return conn.inputStream to conn.contentLengthLong
         }
         throw IOException("重定向次数过多")
-    }
-
-    private fun isRemoteNewer(remoteCode: Int, remoteName: String, localCode: Int, localName: String): Boolean {
-        if (remoteCode > 0 && localCode > 0 && remoteCode != localCode) {
-            return remoteCode > localCode
-        }
-        val pa = remoteName.trim().removePrefix("v").split('.', '-').mapNotNull { it.toIntOrNull() }
-        val pb = localName.trim().removePrefix("v").split('.', '-').mapNotNull { it.toIntOrNull() }
-        val maxLen = maxOf(pa.size, pb.size)
-        for (i in 0 until maxLen) {
-            val va = pa.getOrElse(i) { 0 }
-            val vb = pb.getOrElse(i) { 0 }
-            if (va != vb) return va > vb
-        }
-        return false
     }
 
     private fun sha256Of(f: File): String {
@@ -259,5 +318,114 @@ class SilentApkUpdater(private val ctx: Context) {
             }
         }
         return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        const val MAX_MANIFEST_BYTES: Int = 64 * 1024
+        const val MIN_APK_BYTES: Long = 64 * 1024L
+        const val MAX_APK_BYTES: Long = 150L * 1024L * 1024L
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+        fun isValidHttpsUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+            val parsed = runCatching { URL(trimmed) }.getOrNull() ?: return false
+            return parsed.protocol.equals("https", ignoreCase = true) && parsed.host.isNotBlank()
+        }
+
+        fun resolveSafeRedirectHttpsUrl(currentUrl: String, locationHeader: String?): Result<String> {
+            if (!isValidHttpsUrl(currentUrl)) {
+                return Result.failure(SecurityException("初始请求地址非 HTTPS"))
+            }
+            val cleanLoc = locationHeader?.trim().orEmpty()
+            if (cleanLoc.isEmpty()) {
+                return Result.failure(IOException("重定向响应缺少 Location 地址"))
+            }
+            val resolved = runCatching { URL(URL(currentUrl.trim()), cleanLoc).toString() }
+                .getOrElse { return Result.failure(IOException("重定向目标地址格式非法")) }
+            if (!isValidHttpsUrl(resolved)) {
+                return Result.failure(SecurityException("拒绝不安全的重定向降级地址：$resolved"))
+            }
+            return Result.success(resolved)
+        }
+
+        fun isValidSha256Hex(raw: String): Boolean = SHA256_HEX_REGEX.matches(raw.trim())
+
+        fun isStrictUpgradeCode(remoteCode: Int, localCode: Int): Boolean =
+            remoteCode > 0 && localCode > 0 && remoteCode > localCode
+
+        fun readBoundedUtf8(input: InputStream, maxBytes: Int = MAX_MANIFEST_BYTES): String {
+            val baos = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IOException("更新清单体积超过 ${maxBytes / 1024}KB 安全上限")
+                }
+                baos.write(buf, 0, n)
+            }
+            return String(baos.toByteArray(), Charsets.UTF_8)
+        }
+
+        fun validateAndParseManifest(
+            manifestUrl: String,
+            rawManifestJson: String,
+            localCode: Int,
+            localName: String
+        ): CheckResult {
+            val cleanManifestUrl = manifestUrl.trim()
+            if (!isValidHttpsUrl(cleanManifestUrl)) {
+                return CheckResult.Error("更新清单地址必须使用 https:// 安全协议")
+            }
+            val rawBytesLen = rawManifestJson.toByteArray(Charsets.UTF_8).size
+            if (rawBytesLen > MAX_MANIFEST_BYTES) {
+                return CheckResult.Error("更新清单体积超出 64KB 安全上限")
+            }
+            val obj = MiniJson.parseObject(rawManifestJson)
+                ?: return CheckResult.Error("更新清单 JSON 格式非法")
+            val remoteCode = MiniJson.optInt(obj, "versionCode", -1)
+            if (remoteCode <= 0) {
+                return CheckResult.Error("更新清单缺少有效的 versionCode")
+            }
+            val remoteName = MiniJson.optString(obj, "versionName", "").trim().removePrefix("v")
+            val rawApkUrl = MiniJson.optString(obj, "apk_url", "").trim()
+            val apkUrl = if (rawApkUrl.isNotEmpty()) {
+                rawApkUrl
+            } else {
+                val apkFile = MiniJson.optString(obj, "apk", "").trim().trimStart('/')
+                if (apkFile.isNotEmpty()) {
+                    runCatching { URL(URL(cleanManifestUrl), apkFile).toString() }.getOrDefault("")
+                } else {
+                    ""
+                }
+            }
+            if (apkUrl.isBlank() || !isValidHttpsUrl(apkUrl)) {
+                return CheckResult.Error("更新清单缺少合法的 https:// 安装包下载地址")
+            }
+            val sha256 = MiniJson.optString(obj, "sha256", "").trim().lowercase()
+            if (!isValidSha256Hex(sha256)) {
+                return CheckResult.Error("更新清单缺少合法的 64 位 SHA-256 校验值")
+            }
+            val sizeBytes = MiniJson.optLong(obj, "size", -1L)
+            if (sizeBytes <= MIN_APK_BYTES || sizeBytes > MAX_APK_BYTES) {
+                return CheckResult.Error("更新清单安装包大小异常（须大于 64KB 且不超过 150MB）")
+            }
+
+            if (!isStrictUpgradeCode(remoteCode, localCode)) {
+                return CheckResult.UpToDate(localName, localCode)
+            }
+            val info = UpdateInfo(
+                versionCode = remoteCode,
+                versionName = remoteName.ifBlank { "code-$remoteCode" },
+                downloadUrl = apkUrl,
+                sha256 = sha256,
+                sizeBytes = sizeBytes,
+                notes = MiniJson.optString(obj, "notes", "")
+            )
+            return CheckResult.HasUpdate(info)
+        }
     }
 }

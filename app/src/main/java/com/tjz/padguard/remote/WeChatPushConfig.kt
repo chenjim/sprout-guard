@@ -12,6 +12,9 @@ data class WeChatOfficialParent(
     val name: String,
     val boundAtEpochSec: Long = 0L
 ) {
+    override fun toString(): String =
+        "WeChatOfficialParent(openId=***, name=$name, boundAtEpochSec=$boundAtEpochSec)"
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("openId", openId)
         put("name", name)
@@ -43,6 +46,10 @@ data class WeChatIlinkBotConfig(
     val lastContextEpochSec: Long = 0L,
     val syncCursor: String = ""
 ) {
+    override fun toString(): String =
+        "WeChatIlinkBotConfig(enabled=$enabled, botToken=***, baseUrl=$baseUrl, botId=$botId, " +
+            "boundUserId=***, parentName=$parentName, lastContextToken=***, syncCursor=***)"
+
     fun isBound(): Boolean = botToken.isNotBlank() && boundUserId.isNotBlank()
 
     fun isActive(): Boolean = enabled && isBound()
@@ -106,6 +113,10 @@ data class WeChatPushConfig(
     val lastDailyReportDate: String = "",
     val ilinkBot: WeChatIlinkBotConfig = WeChatIlinkBotConfig()
 ) {
+    override fun toString(): String =
+        "WeChatPushConfig(enabled=$enabled, appId=${maskSecret(appId)}, appSecret=***, " +
+            "templateId=$templateId, parentsCount=${parents.size}, ilinkBot=$ilinkBot)"
+
     fun effectiveAppId(builtIn: String = builtInAppId()): String =
         appId.trim().ifBlank { builtIn.trim() }
 

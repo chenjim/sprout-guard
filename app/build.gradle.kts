@@ -6,18 +6,35 @@ plugins {
 }
 
 // 注意：多 Agent 协作修改本文件时，务必保留以下外部签名读取逻辑，且严禁将 keystore/凭证提交到 Git
-val resolvedKeystoreFile: File? = listOfNotNull(
-    System.getenv("PADGUARD_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let(::File),
-    File("/srv/sites/padguard-signing/pc-debug.keystore"),
-    File(System.getProperty("user.home"), ".padguard-key/pc-debug.keystore")
-).firstOrNull { it.isFile && it.canRead() }
-
 val requireFixedSigning = System.getenv("PADGUARD_REQUIRE_SIGNING")?.equals("true", ignoreCase = true) == true
-if (requireFixedSigning && resolvedKeystoreFile == null) {
-    throw GradleException(
-        "Missing PadTimeGuard signing keystore. Provide PADGUARD_KEYSTORE_FILE (or PADGUARD_KEYSTORE_B64 in CI) " +
-            "or install /srv/sites/padguard-signing/pc-debug.keystore."
-    )
+val enableLocalSigning = System.getenv("PADGUARD_ENABLE_LOCAL_SIGNING")?.equals("true", ignoreCase = true) == true
+val enableFixedSigning = requireFixedSigning || enableLocalSigning
+
+val resolvedKeystoreFile: File? = if (enableFixedSigning) {
+    listOfNotNull(
+        System.getenv("PADGUARD_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let(::File),
+        File("/srv/sites/padguard-signing/pc-debug.keystore"),
+        File(System.getProperty("user.home"), ".padguard-key/pc-debug.keystore")
+    ).firstOrNull { it.isFile && it.canRead() }
+} else {
+    null
+}
+
+val resolvedStorePassword: String? = System.getenv("PADGUARD_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val resolvedKeyPassword: String? = System.getenv("PADGUARD_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+
+if (enableFixedSigning) {
+    if (resolvedKeystoreFile == null) {
+        throw GradleException(
+            "Missing PadTimeGuard signing keystore. Provide PADGUARD_KEYSTORE_FILE (or PADGUARD_KEYSTORE_B64 in CI) " +
+                "or install /srv/sites/padguard-signing/pc-debug.keystore."
+        )
+    }
+    if (resolvedStorePassword == null || resolvedKeyPassword == null) {
+        throw GradleException(
+            "Missing PADGUARD_STORE_PASSWORD or PADGUARD_KEY_PASSWORD environment variables when fixed signing is enabled."
+        )
+    }
 }
 
 fun obfuscateSecretToBuildConfig(rawSecret: String, domainTag: String): Pair<String, String> {
@@ -59,8 +76,8 @@ android {
         applicationId = "com.tjz.padguard"
         minSdk = 28
         targetSdk = 34
-        versionCode = 247
-        versionName = "3.26.0"
+        versionCode = 248
+        versionName = "3.26.1"
 
         // 可选：通过 GitLab CI 受保护变量 WECHAT_SANDBOX_APP_ID / WECHAT_SANDBOX_APP_SECRET 安全注入
         // 微信官方测试号凭据（编译期 XOR + 位置盐混淆，绝不提交明文到 Git）；未注入时可在 App 内手动填或使用 iLink Bot
@@ -83,12 +100,12 @@ android {
     }
 
     signingConfigs {
-        if (resolvedKeystoreFile != null) {
+        if (enableFixedSigning && resolvedKeystoreFile != null) {
             create("padguardFixed") {
                 storeFile = resolvedKeystoreFile
-                storePassword = System.getenv("PADGUARD_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
+                storePassword = resolvedStorePassword
                 keyAlias = System.getenv("PADGUARD_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "androiddebugkey"
-                keyPassword = System.getenv("PADGUARD_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
+                keyPassword = resolvedKeyPassword
             }
         }
     }
@@ -97,7 +114,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            if (resolvedKeystoreFile != null) {
+            if (enableFixedSigning && resolvedKeystoreFile != null) {
                 signingConfig = signingConfigs.getByName("padguardFixed")
             }
             proguardFiles(
@@ -107,7 +124,7 @@ android {
         }
         debug {
             isDebuggable = true
-            if (resolvedKeystoreFile != null) {
+            if (enableFixedSigning && resolvedKeystoreFile != null) {
                 signingConfig = signingConfigs.getByName("padguardFixed")
             }
         }

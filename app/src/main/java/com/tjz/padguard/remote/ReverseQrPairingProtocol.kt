@@ -1,34 +1,39 @@
 package com.tjz.padguard.remote
 
 import java.io.BufferedInputStream
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
-import javax.net.ssl.SSLSocketFactory
 
 /**
- * 反向扫码授权登录协议（电脑打开网页 → 平板扫电脑二维码 → 电脑自动获取加密配置，零复制粘贴）：
- * - 电脑网页生成一次性随机 pairId 与 256-bit pairKeyHex，并展示二维码：
- *   sproutpair://v1?pid=<pairId>&pk=<64hex>&host=<brokerHost>&port=<8883>&tls=1
- * - 平板扫码并经家长确认后，用 pairKeyHex 端到端加密本机远程配对参数（不含明文口令），
- *   通过一次性主题 st/pair/v1/<pairId> 推给电脑浏览器。
+ * 反向扫码授权登录协议（电脑打开网页 → 平板扫电脑二维码 → 电脑获取独立可撤销短期 PairedRemoteGrant）：
+ * - 强制要求 TLS 加密（拒绝 tls=0 明文降级）；
+ * - 严格限制 Broker 主机名仅能为内置可信节点（broker.emqx.io / broker.hivemq.com）或本机已显式配置的 Broker，防止 SSRF / 诱导外连未知端口；
+ * - TLS 握手统一走 VerifiedTlsSocketFactory（强制 HTTPS 主机名校验 + SNI）；
+ * - 报文采用 LanRemoteCrypto Protocol v2 绑定 pairTopic 与 pairId。
  */
 object ReverseQrPairingProtocol {
 
     const val SCHEME_PREFIX = "sproutpair://v1?"
+    private val SAFE_PAIR_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,64}$")
 
     data class WebPairingRequest(
         val pairId: String,
         val pairKeyHex: String,
         val host: String,
         val tcpPort: Int,
-        val useTls: Boolean
+        val useTls: Boolean = true
     ) {
+        override fun toString(): String {
+            return "WebPairingRequest(pairId=$pairId, pairKeyHex=***, host=$host, tcpPort=$tcpPort, useTls=$useTls)"
+        }
+
         fun pairTopic(): String = "st/pair/v1/$pairId"
     }
 
-    fun parsePairingQr(raw: String): WebPairingRequest? {
+    fun parsePairingQr(
+        raw: String,
+        configuredHost: String? = null
+    ): WebPairingRequest? {
         val text = raw.trim()
         if (!text.startsWith(SCHEME_PREFIX, ignoreCase = true)) return null
         val query = text.substring(SCHEME_PREFIX.length)
@@ -43,19 +48,33 @@ object ReverseQrPairingProtocol {
                 params[k] = v
             }
         }
+        // 严禁 tls=0 明文降级配对
+        val tlsRaw = params["tls"]?.trim()?.lowercase()
+        if (tlsRaw == "0" || tlsRaw == "false") return null
+
         val pid = params["pid"].orEmpty().trim()
         val pk = params["pk"].orEmpty().trim().lowercase()
-        val host = params["host"].orEmpty().trim().ifBlank { MqttRemoteConfig.PRESET_EMQX_HOST }
-        val port = (params["port"]?.toIntOrNull() ?: 8883).coerceIn(1, 65535)
-        val tls = params["tls"] != "0"
+        val host = params["host"].orEmpty().trim().lowercase().ifBlank { MqttRemoteConfig.PRESET_EMQX_HOST }
+        val port = params["port"]?.toIntOrNull() ?: 8883
+        if (port !in 1..65535) return null
 
-        if (pid.length < 8 || pk.length != 64 || LanRemoteCrypto.hexToBytes(pk) == null) return null
+        val allowedHosts = LinkedHashSet<String>()
+        MqttRemoteConfig.BUILTIN_TRUSTED_HOSTS.forEach { allowedHosts.add(it.lowercase()) }
+        val cleanConfigured = configuredHost?.trim()?.lowercase().orEmpty()
+        if (cleanConfigured.isNotEmpty()) {
+            allowedHosts.add(cleanConfigured)
+        }
+        if (host !in allowedHosts) return null
+
+        if (!SAFE_PAIR_ID_REGEX.matches(pid) || pk.length != 64 || LanRemoteCrypto.hexToBytes(pk) == null) {
+            return null
+        }
         return WebPairingRequest(
             pairId = pid,
             pairKeyHex = pk,
             host = host,
             tcpPort = port,
-            useTls = tls
+            useTls = true
         )
     }
 
@@ -64,25 +83,43 @@ object ReverseQrPairingProtocol {
         deviceConfigJson: String,
         seq: Long = System.currentTimeMillis()
     ): String? {
+        if (!req.useTls) return null
         val keyBytes = LanRemoteCrypto.hexToBytes(req.pairKeyHex) ?: return null
-        val env = LanRemoteCrypto.encrypt(keyBytes, deviceConfigJson, seq)
-        return "{\"iv\":\"${env.ivHex}\",\"seq\":${env.seq},\"ct\":\"${env.ctHex}\",\"mac\":\"${env.macHex}\"}"
+        val env = LanRemoteCrypto.encryptV2(
+            rootKey = keyBytes,
+            direction = LanRemoteCrypto.DIR_S2C,
+            contextId = req.pairTopic(),
+            reqId = req.pairId,
+            seq = seq,
+            plaintextUtf8 = deviceConfigJson
+        )
+        return env.toJsonString()
     }
 
-    /** 将一次性加密配对报文发布到临时主题（需在后台线程调用） */
+    fun decryptPairingEnvelope(
+        req: WebPairingRequest,
+        envelopeJson: String
+    ): String? {
+        val keyBytes = LanRemoteCrypto.hexToBytes(req.pairKeyHex) ?: return null
+        val env = LanRemoteCrypto.EnvelopeV2.fromJsonString(envelopeJson) ?: return null
+        return LanRemoteCrypto.decryptV2(
+            rootKey = keyBytes,
+            expectedDirection = LanRemoteCrypto.DIR_S2C,
+            expectedContextId = req.pairTopic(),
+            envelope = env,
+            expectedReqId = req.pairId
+        )
+    }
+
+    /** 将一次性加密配对报文通过强校验 TLS 发布到临时主题（需在后台线程调用） */
     fun publishPairingEnvelope(req: WebPairingRequest, envelopeJson: String): Result<Unit> = runCatching {
-        val sock: Socket = if (req.useTls) {
-            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            factory.createSocket().apply {
-                connect(InetSocketAddress(req.host, req.tcpPort), 10_000)
-                soTimeout = 10_000
-            }
-        } else {
-            Socket().apply {
-                connect(InetSocketAddress(req.host, req.tcpPort), 10_000)
-                soTimeout = 10_000
-            }
-        }
+        require(req.useTls) { "禁止非 TLS 明文配对连接" }
+        val sock = VerifiedTlsSocketFactory.connectTls(
+            host = req.host,
+            port = req.tcpPort,
+            connectTimeoutMs = 10_000,
+            readTimeoutMs = 10_000
+        )
         sock.use { s ->
             val out = s.getOutputStream()
             val input = BufferedInputStream(s.getInputStream())

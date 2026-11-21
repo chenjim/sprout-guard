@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -19,13 +21,14 @@ import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.remote.WeChatOfficialPushClient
 import com.tjz.padguard.security.SecurityQuestionManager
 
 /**
- * 家长「安全问题」设置与忘记密码找回弹窗：
- * - 内置 6 道孩子难以猜到的家长私密问题，任选 2 道设置答案；
- * - 答案经去空格、忽略大小写后加盐哈希保存；
- * - 忘记密码时答对全部 2 题即可重置家长密码（连错 5 次锁定 60 秒）。
+ * 家长「安全问题」设置与忘记密码找回弹窗（VULN-12 加固版）：
+ * - 支持 6 道预设成人问题 + 家长完全自定义问题题干；
+ * - 答案最小长度提升至 4 个非空字符；
+ * - 连错采用阶梯退避锁定（5 分钟 → 30 分钟），并在锁定及重置成功时主动发送微信安全告警。
  */
 object SecurityQuestionDialog {
 
@@ -41,7 +44,8 @@ object SecurityQuestionDialog {
         val errRed = ContextCompat.getColor(context, R.color.apple_red)
 
         val questions = SecurityQuestionManager.PRESET_QUESTIONS
-        val labels = questions.map { it.question }
+        val customOptionIdx = questions.size
+        val labels = questions.map { it.question } + "自定义安全问题（自行填写题干）"
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -71,7 +75,7 @@ object SecurityQuestionDialog {
         }
 
         root.addView(TextView(context).apply {
-            text = "请从以下 6 道仅大人知晓的私密问题中任选 2 道并填写答案（验证时自动忽略空格和英文字母大小写，答案仅做加密哈希保存）。"
+            text = "请设置 2 道仅大人知晓的私密问题（支持自定义题干；每题答案至少 ${SecurityQuestionManager.MIN_ANSWER_LENGTH} 个字符，仅做加盐哈希存储）。"
             textSize = 12.5f
             setTextColor(inkSecondary)
             layoutParams = LinearLayout.LayoutParams(
@@ -81,48 +85,63 @@ object SecurityQuestionDialog {
         })
 
         val existing = store.getSecurityQuestions()
-        val idx1 = existing.getOrNull(0)?.let { e -> questions.indexOfFirst { it.id == e.questionId } }
-            ?.takeIf { it >= 0 } ?: 0
-        val idx2 = existing.getOrNull(1)?.let { e -> questions.indexOfFirst { it.id == e.questionId } }
-            ?.takeIf { it >= 0 && it != idx1 } ?: if (idx1 == 0) 1 else 0
+        fun initialIndexFor(slot: Int, fallback: Int): Int {
+            val item = existing.getOrNull(slot) ?: return fallback
+            if (item.questionId.startsWith(SecurityQuestionManager.CUSTOM_QUESTION_PREFIX)) return customOptionIdx
+            val found = questions.indexOfFirst { it.id == item.questionId }
+            return if (found >= 0) found else fallback
+        }
+        val idx1 = initialIndexFor(0, 0)
+        val idx2Raw = initialIndexFor(1, 1)
+        val idx2 = if (idx2Raw != customOptionIdx && idx2Raw == idx1) (if (idx1 == 0) 1 else 0) else idx2Raw
 
         val adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, labels)
 
-        root.addView(TextView(context).apply {
-            text = "安全问题 1"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        val sp1 = Spinner(context).apply {
-            this.adapter = adapter
-            setSelection(idx1)
+        fun addQuestionBlock(slotNum: Int, initIdx: Int, initCustomText: String): Triple<Spinner, EditText, EditText> {
+            root.addView(TextView(context).apply {
+                text = "安全问题 $slotNum"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            val sp = Spinner(context).apply {
+                this.adapter = adapter
+                setSelection(initIdx)
+            }
+            val etCustomQ = EditText(context).apply {
+                hint = "输入自定义问题题干（至少 ${SecurityQuestionManager.MIN_CUSTOM_QUESTION_LENGTH} 个字）"
+                textSize = 14f
+                setText(initCustomText)
+                visibility = if (initIdx == customOptionIdx) View.VISIBLE else View.GONE
+            }
+            sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    etCustomQ.visibility = if (position == customOptionIdx) View.VISIBLE else View.GONE
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+            val etAns = EditText(context).apply {
+                hint = "输入问题 $slotNum 的答案（至少 ${SecurityQuestionManager.MIN_ANSWER_LENGTH} 个字符）"
+                textSize = 14.5f
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = if (slotNum == 1) dp(14) else dp(4) }
+            }
+            root.addView(sp)
+            root.addView(etCustomQ)
+            root.addView(etAns)
+            return Triple(sp, etCustomQ, etAns)
         }
-        val et1 = EditText(context).apply {
-            hint = "输入问题 1 的答案（至少 2 个字）"
-            textSize = 14.5f
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
-        }
-        root.addView(sp1)
-        root.addView(et1)
 
-        root.addView(TextView(context).apply {
-            text = "安全问题 2"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        val sp2 = Spinner(context).apply {
-            this.adapter = adapter
-            setSelection(idx2)
-        }
-        val et2 = EditText(context).apply {
-            hint = "输入问题 2 的答案（至少 2 个字）"
-            textSize = 14.5f
-        }
-        root.addView(sp2)
-        root.addView(et2)
+        val initCustom1 = existing.getOrNull(0)
+            ?.takeIf { it.questionId.startsWith(SecurityQuestionManager.CUSTOM_QUESTION_PREFIX) }
+            ?.questionText.orEmpty()
+        val initCustom2 = existing.getOrNull(1)
+            ?.takeIf { it.questionId.startsWith(SecurityQuestionManager.CUSTOM_QUESTION_PREFIX) }
+            ?.questionText.orEmpty()
+
+        val (sp1, etCustom1, et1) = addQuestionBlock(1, idx1, initCustom1)
+        val (sp2, etCustom2, et2) = addQuestionBlock(2, idx2, initCustom2)
 
         val tvError = TextView(context).apply {
             text = ""
@@ -146,29 +165,51 @@ object SecurityQuestionDialog {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val p1 = sp1.selectedItemPosition
                 val p2 = sp2.selectedItemPosition
-                if (p1 == p2) {
-                    tvError.text = "请选择 2 道不同的安全问题"
+                val (qid1, qtext1) = if (p1 == customOptionIdx) {
+                    val customErr = SecurityQuestionManager.validateCustomQuestionText(etCustom1.text?.toString().orEmpty())
+                    if (customErr != null) {
+                        tvError.text = "问题 1：$customErr"
+                        return@setOnClickListener
+                    }
+                    "${SecurityQuestionManager.CUSTOM_QUESTION_PREFIX}1" to etCustom1.text.toString().trim()
+                } else {
+                    questions[p1].id to questions[p1].question
+                }
+                val (qid2, qtext2) = if (p2 == customOptionIdx) {
+                    val customErr = SecurityQuestionManager.validateCustomQuestionText(etCustom2.text?.toString().orEmpty())
+                    if (customErr != null) {
+                        tvError.text = "问题 2：$customErr"
+                        return@setOnClickListener
+                    }
+                    "${SecurityQuestionManager.CUSTOM_QUESTION_PREFIX}2" to etCustom2.text.toString().trim()
+                } else {
+                    questions[p2].id to questions[p2].question
+                }
+
+                if (qtext1.equals(qtext2, ignoreCase = true)) {
+                    tvError.text = "请设置 2 道不同的安全问题"
                     return@setOnClickListener
                 }
-                val a1 = SecurityQuestionManager.normalizeAnswer(et1.text?.toString().orEmpty())
-                val a2 = SecurityQuestionManager.normalizeAnswer(et2.text?.toString().orEmpty())
-                if (a1.length < SecurityQuestionManager.MIN_ANSWER_LENGTH ||
-                    a2.length < SecurityQuestionManager.MIN_ANSWER_LENGTH
-                ) {
-                    tvError.text = "每道安全问题的答案至少需要 ${SecurityQuestionManager.MIN_ANSWER_LENGTH} 个字符"
+                val err1 = SecurityQuestionManager.validateAnswerCandidate(et1.text?.toString().orEmpty())
+                if (err1 != null) {
+                    tvError.text = err1
                     return@setOnClickListener
                 }
-                val q1 = questions[p1]
-                val q2 = questions[p2]
+                val err2 = SecurityQuestionManager.validateAnswerCandidate(et2.text?.toString().orEmpty())
+                if (err2 != null) {
+                    tvError.text = err2
+                    return@setOnClickListener
+                }
+
                 val entries = listOf(
-                    SecurityQuestionManager.createEntry(q1.id, q1.question, et1.text.toString()),
-                    SecurityQuestionManager.createEntry(q2.id, q2.question, et2.text.toString())
+                    SecurityQuestionManager.createEntry(qid1, qtext1, et1.text.toString()),
+                    SecurityQuestionManager.createEntry(qid2, qtext2, et2.text.toString())
                 )
                 store.saveSecurityQuestions(entries)
                 AuditLogStore.get(context).logEvent(
                     AuditEventType.POLICY_CHANGE,
                     "配置家长安全问题（2 题）",
-                    "已保存加密安全问题，可用于忘记密码找回"
+                    "已保存高熵加密安全问题，可用于忘记密码找回"
                 )
                 dialog.dismiss()
                 Toast.makeText(context, "安全问题已保存（仅加密存储哈希）", Toast.LENGTH_SHORT).show()
@@ -187,7 +228,7 @@ object SecurityQuestionDialog {
         if (entries.size < SecurityQuestionManager.REQUIRED_QUESTION_COUNT) {
             AlertDialog.Builder(context)
                 .setTitle("尚未设置安全问题")
-                .setMessage("本设备尚未配置忘记密码安全问题。\n\n如果您已录入家长人脸，可优先使用刷脸进入管理台后再修改密码或补充安全问题。")
+                .setMessage("本设备尚未配置忘记密码安全问题。\n\n如果您已录入家长人脸，可优先使用刷脸进入管理台后再操作。")
                 .setPositiveButton("知道了", null)
                 .show()
             return
@@ -252,6 +293,12 @@ object SecurityQuestionDialog {
                             "安全问题验证通过",
                             "家长通过安全问题触发重置密码"
                         )
+                        WeChatOfficialPushClient.sendSecurityAlertAsync(
+                            context,
+                            alertKey = "sec_question_reset_pin",
+                            title = "设备正通过安全问题重置家长密码",
+                            detail = "安全问题已验证通过，正在重新设置本机家长密码"
+                        )
                         dialog.dismiss()
                         ParentPinSetupDialog.show(
                             context = context,
@@ -262,6 +309,18 @@ object SecurityQuestionDialog {
                         )
                     }
                     is PinVerifyOutcome.LockedOut -> {
+                        val remainMin = (outcome.remainingSec + 59) / 60
+                        AuditLogStore.get(context).logEvent(
+                            AuditEventType.PIN_FAIL,
+                            "安全问题连续答错已锁定",
+                            "阶梯退避锁定剩余 ${outcome.remainingSec} 秒"
+                        )
+                        WeChatOfficialPushClient.sendSecurityAlertAsync(
+                            context,
+                            alertKey = "sec_question_lockout",
+                            title = "安全问题连续答错触发阶梯锁定",
+                            detail = "有人尝试通过安全问题找回密码但连续答错，已锁定约 ${remainMin} 分钟"
+                        )
                         tvError.text = "连续答错过多，请 ${outcome.remainingSec} 秒后再试"
                     }
                     is PinVerifyOutcome.Invalid -> {

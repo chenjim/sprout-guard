@@ -17,9 +17,10 @@ import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.ui.KidsLauncherActivity
 
 /**
- * 家长会话安全自动退出守卫（防家长忘记退出设置页导致孩子直接接管后台）：
- * 1. 连续 5 分钟无任何交互操作，自动退出家长后台并返回青芽守护桌面（重锁受控模式）；
- * 2. 一旦锁屏 / 息屏（ACTION_SCREEN_OFF），立即结束所有家长页面并返回青芽守护桌面，唤醒后不再停留在设置页。
+ * 家长管理页面生命周期守卫（VULN-02 修复：底层状态全部委托给纯 JVM ParentAuthSessionManager）：
+ * - 严禁在 onCreate() 中自动创建或续期已过期会话；未授权或重建时已超时则立即 finish() 返回受控桌面；
+ * - onPause() 立即通知会话进入非前台状态（除非显式标记了内部子页面切换或 3 分钟系统设置维护宽限期，否则切后台不再免管控）；
+ * - 息屏或连续 5 分钟无操作（或累计满 20 分钟硬上限）立即撤销会话并重锁。
  */
 class ParentSessionGuard(
     private val activity: Activity,
@@ -32,9 +33,9 @@ class ParentSessionGuard(
     private val idleTimeoutRunnable = Runnable {
         if (!activity.isFinishing && !activity.isDestroyed) {
             val now = SystemClock.elapsedRealtime()
-            val remaining = remainingIdleMs(sharedLastInteractionElapsedMs, now, idleTimeoutMs)
+            val remaining = ParentAuthSessionManager.global.remainingIdleMs(now)
             if (remaining <= 0L) {
-                forceExitParentSession("连续 5 分钟无操作自动退出家长设置", showToast = true)
+                forceExitParentSession("家长会话空闲超时或达到最长时限，自动退出", showToast = true)
             } else {
                 scheduleIdleTimer(remaining)
             }
@@ -49,13 +50,18 @@ class ParentSessionGuard(
         }
     }
 
+    /**
+     * 严禁在此处将过期时间重置为 now！若当前没有由密码/刷脸显式授予的有效会话，立即退出。
+     */
     fun onCreate() {
         if (attached) return
         attached = true
         triggered = false
+        PolicyStore.get(activity) // 确保 credentialEpoch 已同步
         val now = SystemClock.elapsedRealtime()
-        if (sharedLastInteractionElapsedMs == 0L || isIdleTimedOut(sharedLastInteractionElapsedMs, now, idleTimeoutMs)) {
-            sharedLastInteractionElapsedMs = now
+        if (!ParentAuthSessionManager.global.onPageCreated(now)) {
+            forceExitParentSession("家长授权会话已过期，请重新验证身份", showToast = false)
+            return
         }
         val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
         runCatching {
@@ -71,23 +77,30 @@ class ParentSessionGuard(
     fun onResume(): Boolean {
         if (triggered) return true
         val now = SystemClock.elapsedRealtime()
-        if (sharedLastInteractionElapsedMs > 0L && isIdleTimedOut(sharedLastInteractionElapsedMs, now, idleTimeoutMs)) {
-            forceExitParentSession("离开超过 5 分钟自动退出家长设置", showToast = true)
+        if (!ParentAuthSessionManager.global.onPageResumed(now)) {
+            forceExitParentSession("家长会话已超时或失效，自动退出家长设置", showToast = true)
             return true
         }
-        sharedLastInteractionElapsedMs = now
-        scheduleIdleTimer(idleTimeoutMs)
+        val rem = ParentAuthSessionManager.global.remainingIdleMs(now)
+        scheduleIdleTimer(if (rem > 0L) minOf(rem, idleTimeoutMs) else idleTimeoutMs)
         return false
     }
 
     fun onUserInteraction() {
         if (triggered) return
-        sharedLastInteractionElapsedMs = SystemClock.elapsedRealtime()
-        scheduleIdleTimer(idleTimeoutMs)
+        val now = SystemClock.elapsedRealtime()
+        ParentAuthSessionManager.global.onUserInteraction(now)
+        val rem = ParentAuthSessionManager.global.remainingIdleMs(now)
+        if (rem <= 0L) {
+            forceExitParentSession("家长会话已达最长有效时限，请重新验证", showToast = true)
+        } else {
+            scheduleIdleTimer(minOf(rem, idleTimeoutMs))
+        }
     }
 
     fun onPause() {
         handler.removeCallbacks(idleTimeoutRunnable)
+        ParentAuthSessionManager.global.onPagePaused(SystemClock.elapsedRealtime())
     }
 
     fun onDestroy() {
@@ -107,8 +120,7 @@ class ParentSessionGuard(
         if (triggered || activity.isFinishing || activity.isDestroyed) return
         triggered = true
         handler.removeCallbacks(idleTimeoutRunnable)
-        KioskController.isParentSessionActive = false
-        sharedLastInteractionElapsedMs = 0L
+        KioskController.revokeParentSession()
 
         val now = SystemClock.elapsedRealtime()
         val shouldAuditAndRelock = (now - lastAutoExitAuditElapsedMs) > 2000L
@@ -139,10 +151,7 @@ class ParentSessionGuard(
     }
 
     companion object {
-        const val DEFAULT_IDLE_TIMEOUT_MS: Long = 5 * 60 * 1000L
-
-        @Volatile
-        private var sharedLastInteractionElapsedMs: Long = 0L
+        const val DEFAULT_IDLE_TIMEOUT_MS: Long = ParentAuthSessionManager.DEFAULT_IDLE_TIMEOUT_MS
 
         @Volatile
         private var lastAutoExitAuditElapsedMs: Long = 0L

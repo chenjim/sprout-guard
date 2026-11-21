@@ -92,6 +92,13 @@ def format_date_py(iso_str):
     return str(iso_str).replace("T", " ").replace("Z", " UTC")
 
 
+def sanitize_https_apk_url(raw_url, fallback="#"):
+    s = str(raw_url or "").strip()
+    if s.startswith("https://") and not any(ch in s for ch in ('"', "'", "<", ">", " ", "\r", "\n")):
+        return s
+    return fallback
+
+
 def inject_latest_into_prompt_py(base_prompt, release):
     if not release or not release.get("apk_url"):
         return base_prompt
@@ -237,7 +244,7 @@ def render_markdown(md_text):
             lang_badge = f'<span class="code-lang">{html.escape(lang)}</span>' if lang else ""
             out.append(
                 f'<div class="code-wrap">{lang_badge}'
-                f'<button type="button" class="code-copy" onclick="copyCodeBlock(this)">复制</button>'
+                f'<button type="button" class="code-copy">复制</button>'
                 f"<pre><code>{code_escaped}</code></pre></div>"
             )
             continue
@@ -848,6 +855,32 @@ function copyCodeBlock(btn) {
   if (code) copyText(code.textContent, '已复制代码块');
 }
 
+function sanitizeHttpsApkUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return '#';
+  const s = rawUrl.trim();
+  if (!s.startsWith('https://')) return '#';
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' ? u.href : '#';
+  } catch (_) {
+    return '#';
+  }
+}
+
+document.addEventListener('click', e => {
+  const copyBtn = e.target.closest('.js-copy-btn');
+  if (copyBtn) {
+    e.preventDefault();
+    copyText(copyBtn.dataset.copyText || '', copyBtn.dataset.copyMsg || '已复制');
+    return;
+  }
+  const codeBtn = e.target.closest('.code-copy');
+  if (codeBtn && codeBtn.id !== 'wb-btn-toggle') {
+    e.preventDefault();
+    copyCodeBlock(codeBtn);
+  }
+});
+
 function formatBytes(b) {
   if (!b || isNaN(b)) return '--';
   return (b / (1024 * 1024)).toFixed(2) + ' MB';
@@ -1140,15 +1173,16 @@ async function initHomeDownload() {
     if (noteEl) noteEl.textContent = data.notes || '已通过 GitLab CI 自动化测试与签名校验';
     if (sizeEl) sizeEl.textContent = formatBytes(data.size);
     if (shaEl) { shaEl.textContent = data.sha256 ? data.sha256.slice(0,16) + '...' + data.sha256.slice(-10) : '--'; shaEl.title = data.sha256 || ''; }
-    if (data.apk_url) {
-      activeApkUrl = data.apk_url;
+    const safeApkUrl = sanitizeHttpsApkUrl(data.apk_url);
+    if (safeApkUrl !== '#') {
+      activeApkUrl = safeApkUrl;
       if (btnMain) {
-        btnMain.href = data.apk_url;
+        btnMain.href = safeApkUrl;
         btnMain.setAttribute('download', data.apk || ('sprout-guard-v' + data.versionName + '.apk'));
         btnMain.textContent = '⬇ 下载 v' + data.versionName + ' (.apk)';
       }
-      renderQr(document.getElementById('home-qr'), data.apk_url);
-      if (basePrompt) homePromptText = injectLatestIntoPrompt(basePrompt, data);
+      renderQr(document.getElementById('home-qr'), safeApkUrl);
+      if (basePrompt) homePromptText = injectLatestIntoPrompt(basePrompt, Object.assign({}, data, { apk_url: safeApkUrl }));
       if (btnCopyPrompt) btnCopyPrompt.textContent = '📋 一键复制装机 Prompt（含 v' + data.versionName + ' 直链）';
     }
   }
@@ -1237,10 +1271,14 @@ async function initHistoryDownloads() {
     if (!list.length) return;
     box.innerHTML = '<h2>历史安装包直链下载</h2><div class="rel-list">' + list.slice(0, 10).map((it, idx) => {
       const v = escapeHtml(it.versionName || '');
-      const dl = escapeHtml(it.apk_url || '#');
+      const safeApkUrl = sanitizeHttpsApkUrl(it.apk_url);
+      const dl = escapeHtml(safeApkUrl);
       const sha = escapeHtml(it.sha256 || '');
       const items = (Array.isArray(it.changelog) ? it.changelog : [it.summary || '常规更新'])
         .map(c => `<li>${escapeHtml(c)}</li>`).join('');
+      const copyDlBtn = safeApkUrl !== '#'
+        ? `<button type="button" class="mini-pill-btn subtle js-copy-btn" data-copy-text="${dl}" data-copy-msg="已复制 v${v} 下载直链">复制直链</button>`
+        : '';
       return `<div class="rel-card">
         <div class="rel-head">
           <div>
@@ -1249,8 +1287,8 @@ async function initHistoryDownloads() {
           </div>
           <div class="rel-actions">
             <a class="mini-pill-btn" href="${dl}" download="${escapeHtml(it.apk || '')}">下载 APK ↓</a>
-            <button type="button" class="mini-pill-btn subtle" onclick="copyText('${dl}','已复制 v${v} 下载直链')">复制直链</button>
-            ${sha ? `<button type="button" class="mini-pill-btn subtle" onclick="copyText('${sha}','已复制 v${v} SHA-256')">SHA-256</button>` : ''}
+            ${copyDlBtn}
+            ${sha ? `<button type="button" class="mini-pill-btn subtle js-copy-btn" data-copy-text="${sha}" data-copy-msg="已复制 v${v} SHA-256">SHA-256</button>` : ''}
           </div>
         </div>
         <ul style="margin:6px 0 0 18px;font-size:13.5px;">${items}</ul>
@@ -1411,7 +1449,8 @@ def render_static_history_html(history_versions):
     for idx, it in enumerate(history_versions[:10]):
         v = html.escape(str(it.get("versionName", "")))
         vc = html.escape(str(it.get("versionCode", "")))
-        dl = html.escape(str(it.get("apk_url", "#")), quote=True)
+        safe_apk_url = sanitize_https_apk_url(it.get("apk_url"), "#")
+        dl = html.escape(safe_apk_url, quote=True)
         apk_name = html.escape(str(it.get("apk", "")), quote=True)
         sha = html.escape(str(it.get("sha256", "")), quote=True)
         sz = html.escape(format_bytes_py(it.get("size")))
@@ -1420,8 +1459,13 @@ def render_static_history_html(history_versions):
         bullets = ch if isinstance(ch, list) and ch else [it.get("summary") or "常规更新"]
         items_html = "".join(f"<li>{html.escape(str(c))}</li>" for c in bullets)
         latest_badge = ' <span class="badge badge-green">最新</span>' if idx == 0 else ""
+        dl_copy_btn = (
+            f"""<button type="button" class="mini-pill-btn subtle js-copy-btn" data-copy-text="{dl}" data-copy-msg="已复制 v{v} 下载直链">复制直链</button>"""
+            if safe_apk_url != "#"
+            else ""
+        )
         sha_btn = (
-            f"""<button type="button" class="mini-pill-btn subtle" onclick="copyText('{sha}','已复制 v{v} SHA-256')">SHA-256</button>"""
+            f"""<button type="button" class="mini-pill-btn subtle js-copy-btn" data-copy-text="{sha}" data-copy-msg="已复制 v{v} SHA-256">SHA-256</button>"""
             if sha
             else ""
         )
@@ -1434,7 +1478,7 @@ def render_static_history_html(history_versions):
     </div>
     <div class="rel-actions">
       <a class="mini-pill-btn" href="{dl}" download="{apk_name}">下载 APK ↓</a>
-      <button type="button" class="mini-pill-btn subtle" onclick="copyText('{dl}','已复制 v{v} 下载直链')">复制直链</button>
+      {dl_copy_btn}
       {sha_btn}
     </div>
   </div>
@@ -1460,7 +1504,11 @@ def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text, rel
     eff_size = format_bytes_py(release_data.get("size")) if release_data else "--"
     eff_sha_full = str(release_data.get("sha256", "")) if release_data else ""
     eff_sha_short = f"{eff_sha_full[:16]}...{eff_sha_full[-10:]}" if len(eff_sha_full) > 28 else (eff_sha_full or "--")
-    eff_apk_url = str(release_data.get("apk_url")) if release_data and release_data.get("apk_url") else PACKAGES_URL
+    eff_apk_url = (
+        sanitize_https_apk_url(release_data.get("apk_url"), PACKAGES_URL)
+        if release_data and release_data.get("apk_url")
+        else PACKAGES_URL
+    )
     eff_apk_name = str(release_data.get("apk")) if release_data and release_data.get("apk") else f"pad-time-guard-v{eff_ver}.apk"
     dl_badge = "● 最新正式版已同步" if (release_data and release_data.get("apk_url")) else "● 正在同步最新构建..."
     ai_badge = f"● 已自动注入 v{eff_ver} 直链" if (release_data and release_data.get("apk_url")) else f"● 已就绪 · v{eff_ver}"

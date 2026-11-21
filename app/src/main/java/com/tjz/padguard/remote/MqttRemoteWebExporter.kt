@@ -5,10 +5,12 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 /**
- * 公网 MQTT 远程控制台：
- * 1) 固定在线访问链接（统一官网远程入口: https://altjz.gitlab.io/sprout-guard/remote/），
- *    配对参数通过浏览器端 URL Fragment (#cfg=...) 传递，绝不发送到网页服务器，也不含明文口令或派生密钥；
- * 2) 保留单文件离线 .html 导出作为离线备份方案（同样统一采用 PBKDF2-HMAC-SHA256 15 万轮强加密）。
+ * 公网 MQTT 远程控制台导出与配对链接构建器（VULN-07 / VULN-08 / VULN-10 深度加固版）：
+ * 1) Split-Secret 隔离：buildOnlineConsoleUrl 生成的 #cfg= 配对链接仅包含公开连接元数据，
+ *    严禁写入 sessionKey / e2eeKeyHex / remotePassphrase；
+ * 2) 仅当电脑反向扫码（ScanWebLoginQrActivity）通过一次性加密 TLS 通道推送时，才附带可单点撤销的短期 PairedRemoteGrant；
+ * 3) 单文件离线控制台全面采用 Protocol v2（c2s/s2c 方向隔离 + 完整上下文 AAD + 挂起表 reqId/seq 核对）、
+ *    CSP、crypto.getRandomValues（零 Math.random）与纯 DOM 构建（零 innerHTML / 零内联 onclick）。
  */
 object MqttRemoteWebExporter {
 
@@ -22,7 +24,7 @@ object MqttRemoteWebExporter {
         appVersion: String = "",
         versionCode: Int = 0,
         lanUrl: String = "",
-        sessionKeyHex: String = ""
+        grant: PairedRemoteGrant? = null
     ): String {
         val safeDevice = deviceLabel.ifBlank { "青芽守护设备" }
         return buildString {
@@ -41,8 +43,10 @@ object MqttRemoteWebExporter {
             append("\"device\":\""); append(escapeJson(safeDevice)); append("\",")
             append("\"preset\":\""); append(escapeJson(cfg.presetName)); append("\",")
             append("\"lanUrl\":\""); append(escapeJson(lanUrl)); append("\",")
-            if (sessionKeyHex.length == 64) {
-                append("\"sessionKey\":\""); append(escapeJson(sessionKeyHex)); append("\",")
+            if (grant != null) {
+                append("\"grantId\":\""); append(escapeJson(grant.grantId)); append("\",")
+                append("\"grantKey\":\""); append(escapeJson(grant.grantKeyHex)); append("\",")
+                append("\"grantExp\":"); append(grant.expiresAtEpochSec); append(',')
             }
             append("\"appVer\":\""); append(escapeJson(appVersion)); append("\",")
             append("\"verCode\":"); append(versionCode)
@@ -59,7 +63,6 @@ object MqttRemoteWebExporter {
         versionCode: Int = 0,
         lanUrl: String = ""
     ): String {
-        val keyHex = if (cfg.hasHardenedPassphrase()) cfg.e2eeKeyHex else ""
         val json = buildOnlineConfigJson(
             cfg = cfg,
             pinSalt = pinSalt,
@@ -68,7 +71,7 @@ object MqttRemoteWebExporter {
             appVersion = appVersion,
             versionCode = versionCode,
             lanUrl = lanUrl,
-            sessionKeyHex = keyHex
+            grant = null
         )
         val encoded = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(json.toByteArray(StandardCharsets.UTF_8))
@@ -78,6 +81,7 @@ object MqttRemoteWebExporter {
     private fun escapeJson(s: String): String =
         s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "").replace("\r", "")
 
+    @Suppress("UNUSED_PARAMETER")
     fun buildStandaloneHtml(
         cfg: MqttRemoteConfig,
         pinSalt: String,
@@ -91,8 +95,8 @@ object MqttRemoteWebExporter {
         val safeRespTopic = escapeJs(cfg.respTopic())
         val safeKdfSalt = escapeJs(cfg.passphraseSalt)
         val kdfIter = cfg.kdfIterations
-        val safeDevice = escapeJs(deviceLabel.ifBlank { "青芽守护设备" })
-        val safePreset = escapeJs(cfg.presetName)
+        val safeDevice = escapeHtmlText(deviceLabel.ifBlank { "青芽守护设备" })
+        val safePreset = escapeHtmlText(cfg.presetName)
 
         return """
 <!DOCTYPE html>
@@ -101,6 +105,7 @@ object MqttRemoteWebExporter {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss: ws: https: http:; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'">
 <title>青芽守护 · 公网远程控制台（离线单文件版）</title>
 <style>
 :root{--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--sub:#6E6E73;--blue:#007AFF;--green:#34C759;--orange:#FF9500;--red:#FF3B30;--line:#E5E5EA}
@@ -139,16 +144,16 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
   <div class="top">
     <div>
       <div class="title">青芽守护 · 公网远程控制</div>
-      <div class="sub" id="devSub">$safeDevice · $safePreset · 离线单文件 E2EE</div>
+      <div class="sub" id="devSub">$safeDevice · $safePreset · 离线单文件 E2EE v2</div>
     </div>
-    <button class="mini-btn hide" id="btnRefresh" onclick="refreshStatus()">刷新</button>
+    <button type="button" class="mini-btn hide" id="btnRefresh">刷新</button>
   </div>
 
   <div id="loginBox" class="card">
     <div style="font-size:16px;font-weight:700;margin-bottom:4px">输入专属远程口令连接设备</div>
-    <div class="sub" style="margin-bottom:14px">强加密模式（PBKDF2 15万轮 + 256-bit 通道密钥），口令仅在本地派生密钥，绝不上传网络</div>
+    <div class="sub" style="margin-bottom:14px">强加密模式（PBKDF2 15万轮 + 256-bit 通道密钥 + Protocol v2），口令仅在本地派生密钥，绝不上传网络</div>
     <input id="inPin" type="password" autocomplete="current-password" placeholder="输入 12 位专属远程口令">
-    <button class="btn btn-primary" id="btnConnect" onclick="connectMqtt()">安全加密连接</button>
+    <button type="button" class="btn btn-primary" id="btnConnect">安全加密连接</button>
     <div id="loginErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
   </div>
 
@@ -167,20 +172,20 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
       </div>
       <div class="row" style="margin-bottom:10px">
         <select id="selScenario" style="margin:0;flex:1"></select>
-        <button class="btn btn-soft" style="width:auto;white-space:nowrap" onclick="switchScenario()">切换情景</button>
+        <button type="button" class="btn btn-soft" id="btnSwitchScenario" style="width:auto;white-space:nowrap">切换情景</button>
       </div>
       <div class="row" style="margin-bottom:10px">
-        <button class="btn btn-primary" id="btnFreeze" onclick="toggleFreeze()" style="background:#1C1C1E">一键整机停用锁（含学习全锁 · 仅留紧急呼叫）</button>
+        <button type="button" class="btn btn-primary" id="btnFreeze" style="background:#1C1C1E">一键整机停用锁（含学习全锁 · 仅留紧急呼叫）</button>
       </div>
       <div class="row" style="margin-bottom:10px">
-        <button class="btn btn-primary" id="btnHomework" onclick="toggleHomework()" style="background:var(--green)">一键写作业模式（仅留学习）</button>
+        <button type="button" class="btn btn-primary" id="btnHomework" style="background:var(--green)">一键写作业模式（仅留学习）</button>
       </div>
       <div class="row">
-        <button class="btn btn-primary" onclick="sendRpc({action:'lock_now'})">立即锁回桌面</button>
-        <button class="btn btn-gray" onclick="sendRpc({action:'set_guard_mode',mode:'TEMP_DESKTOP_UNLOCKED'})">临时解锁一次</button>
+        <button type="button" class="btn btn-primary" id="btnLockNow">立即锁回桌面</button>
+        <button type="button" class="btn btn-gray" id="btnTempUnlock">临时解锁一次</button>
       </div>
       <div id="focusRow" class="hide" style="margin-top:10px">
-        <button class="btn btn-red" id="btnClearFocus" onclick="sendRpc({action:'clear_single_focus'})">结束单应用专注</button>
+        <button type="button" class="btn btn-red" id="btnClearFocus">结束单应用专注</button>
       </div>
     </div>
 
@@ -204,9 +209,10 @@ function digest(bytes){const l=bytes.length,bl=l*8,pl=((l+9+63)&~63),b=new Uint8
 return{digest}})();
 const enc=new TextEncoder(),dec=new TextDecoder();
 const toHex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
-const fromHex=h=>{const a=new Uint8Array(h.length/2);for(let i=0;i<a.length;i++)a[i]=parseInt(h.substr(i*2,2),16);return a};
+const fromHex=h=>{if(typeof h!=='string'||h.length%2!==0)return null;const a=new Uint8Array(h.length/2);for(let i=0;i<a.length;i++){const v=parseInt(h.substr(i*2,2),16);if(Number.isNaN(v))return null;a[i]=v}return a};
 function cat(...arrs){let n=0;arrs.forEach(a=>n+=a.length);const r=new Uint8Array(n);let o=0;arrs.forEach(a=>{r.set(a,o);o+=a.length});return r}
 function hmac(kB,msg){const k=kB.length>64?SHA256.digest(kB):kB;const ip=new Uint8Array(64),op=new Uint8Array(64);for(let i=0;i<64;i++){const kb=i<k.length?k[i]:0;ip[i]=kb^0x36;op[i]=kb^0x5c}return SHA256.digest(cat(op,SHA256.digest(cat(ip,typeof msg==='string'?enc.encode(msg):msg))))}
+function constEq(a,b){if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0}
 async function pbkdf2Sha256(passStr,saltStr,iter){
   if(window.crypto&&window.crypto.subtle){
     const keyMat=await crypto.subtle.importKey('raw',enc.encode(passStr),'PBKDF2',false,['deriveBits']);
@@ -219,7 +225,34 @@ async function pbkdf2Sha256(passStr,saltStr,iter){
   return t;
 }
 function xorStream(kB,iv,data){const out=new Uint8Array(data.length),ivB=enc.encode(iv);let off=0,ctr=0;while(off<data.length){const blk=SHA256.digest(cat(kB,ivB,enc.encode(':'+ctr)));const take=Math.min(blk.length,data.length-off);for(let i=0;i<take;i++)out[off+i]=data[off+i]^blk[i];off+=take;ctr++}return out}
-function randHex(n){const a=new Uint8Array(n);if(window.crypto&&window.crypto.getRandomValues)window.crypto.getRandomValues(a);else for(let i=0;i<n;i++)a[i]=Math.floor(Math.random()*256);return toHex(a)}
+function randHex(n){if(!window.crypto||!window.crypto.getRandomValues)throw new Error('当前浏览器不支持安全随机数 crypto.getRandomValues');const a=new Uint8Array(n);window.crypto.getRandomValues(a);return toHex(a)}
+function deriveDirEncKey(rk,dir){return hmac(rk,'Sprout-v2-'+dir+'-enc')}
+function deriveDirMacKey(rk,dir){return hmac(rk,'Sprout-v2-'+dir+'-mac')}
+function encryptV2(rk,dir,ctxId,reqId,seq,plainObj){
+  const iv=randHex(12);
+  const encK=deriveDirEncKey(rk,dir),macK=deriveDirMacKey(rk,dir);
+  const pktK=hmac(encK,'pkt:'+iv+':'+seq+':'+reqId);
+  const ct=toHex(xorStream(pktK,iv,enc.encode(JSON.stringify(plainObj))));
+  const aad='v2|'+dir+'|'+ctxId+'|'+reqId+'|'+seq+'|'+iv+'|'+ct;
+  const mac=toHex(hmac(macK,aad));
+  return{v:2,reqId:reqId,iv:iv,seq:seq,ct:ct,mac:mac};
+}
+function decryptV2(rk,expDir,expCtxId,env,expReqId,expSeq){
+  if(!env||env.v!==2||!env.reqId||!env.iv||env.iv.length!==24||!env.mac||env.mac.length!==64)return null;
+  if(expReqId&&env.reqId!==expReqId)return null;
+  if(expSeq!==undefined&&expSeq!==null&&env.seq!==expSeq)return null;
+  const ivL=String(env.iv).toLowerCase(),ctL=String(env.ct||'').toLowerCase(),macL=String(env.mac).toLowerCase();
+  const macK=deriveDirMacKey(rk,expDir);
+  const aad='v2|'+expDir+'|'+expCtxId+'|'+env.reqId+'|'+env.seq+'|'+ivL+'|'+ctL;
+  if(!constEq(toHex(hmac(macK,aad)),macL))return null;
+  const ctB=fromHex(ctL);if(!ctB)return null;
+  const encK=deriveDirEncKey(rk,expDir);
+  const pktK=hmac(encK,'pkt:'+ivL+':'+env.seq+':'+env.reqId);
+  return JSON.parse(dec.decode(xorStream(pktK,ivL,ctB)));
+}
+
+function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined&&txt!==null)n.textContent=String(txt);return n}
+function clearEl(node){while(node&&node.firstChild)node.removeChild(node.firstChild)}
 
 function utf8Field(s){const b=enc.encode(s);return cat(new Uint8Array([(b.length>>8)&255,b.length&255]),b)}
 function encRemLen(n){const a=[];do{let d=n%128;n=Math.floor(n/128);if(n>0)d|=128;a.push(d)}while(n>0);return new Uint8Array(a)}
@@ -282,71 +315,121 @@ async function connectMqtt(){
 function handleMqttReply(txt){
   try{
     const env=JSON.parse(txt);
-    const exp=toHex(hmac(e2eeKey,env.iv+':'+env.seq+':'+env.ct));
-    if(exp!==env.mac)return;
-    const data=JSON.parse(dec.decode(xorStream(e2eeKey,env.iv,fromHex(env.ct))));
-    const cb=pending.get(env.reqId);
-    if(cb){pending.delete(env.reqId);cb(data)}
+    if(!env||!env.reqId)return;
+    const entry=pending.get(env.reqId);
+    if(!entry)return;
+    const data=decryptV2(e2eeKey,'s2c',CFG.cmdTopic,env,env.reqId,entry.expectedSeq);
+    if(!data)return;
+    pending.delete(env.reqId);
+    entry.resolve(data);
   }catch(_){}
 }
 
 function sendRpc(payload,silent){
   return new Promise(resolve=>{
     if(!ws||ws.readyState!==1){showToast('尚未连接，请刷新重连');resolve(null);return}
-    const reqId=randHex(6),seq=Date.now(),iv=randHex(12);
-    const ct=toHex(xorStream(e2eeKey,iv,enc.encode(JSON.stringify(payload))));
-    const mac=toHex(hmac(e2eeKey,iv+':'+seq+':'+ct));
+    const reqId=randHex(6),seq=Date.now();
+    const env=encryptV2(e2eeKey,'c2s',CFG.cmdTopic,reqId,seq,payload);
     const timer=setTimeout(()=>{if(pending.has(reqId)){pending.delete(reqId);if(!silent)showToast('设备未响应（请确认设备在线且口令正确）');resolve(null)}},9000);
-    pending.set(reqId,data=>{
-      clearTimeout(timer);
-      if(!data.ok){showToast(data.error||'操作失败');resolve(null);return}
-      if(data.message&&!silent)showToast(data.message);
-      if(payload.action!=='get_status')refreshStatus();
-      resolve(data);
+    pending.set(reqId,{
+      expectedSeq:seq,
+      resolve:data=>{
+        clearTimeout(timer);
+        if(!data.ok){showToast(data.error||'操作失败');resolve(null);return}
+        if(data.message&&!silent)showToast(data.message);
+        if(payload.action!=='get_status')refreshStatus();
+        resolve(data);
+      }
     });
-    ws.send(mqttPubPkt(CFG.cmdTopic,JSON.stringify({reqId,iv,seq,ct,mac})));
+    ws.send(mqttPubPkt(CFG.cmdTopic,JSON.stringify(env)));
   });
 }
 
 async function refreshStatus(){
   const d=await sendRpc({action:'get_status'},true);
   if(!d){showToast('获取状态超时，请核对远程口令或设备网络');return}
-  document.getElementById('devSub').textContent=d.deviceModel+' · '+d.appVersion+' · 公网 E2EE 已连接';
-  document.getElementById('kUsage').textContent=d.todayUsageText;
-  document.getElementById('kCount').textContent=d.todayLaunches+' / '+d.todayBlocks;
+  document.getElementById('devSub').textContent=(d.deviceModel||'')+' · '+(d.appVersion||'')+' · 公网 E2EE 已连接';
+  document.getElementById('kUsage').textContent=d.todayUsageText||'-';
+  document.getElementById('kCount').textContent=(d.todayLaunches||0)+' / '+(d.todayBlocks||0);
   const kt=document.getElementById('kTier');
   kt.textContent=d.protectionTier==='ENTERPRISE_STRONG'?'强力锁定':(d.protectionTier==='LIGHTWEIGHT_ACCESSIBILITY'?'轻量辅助':'未就绪');
   kt.style.color=d.protectionTier==='ENTERPRISE_STRONG'?'var(--green)':(d.protectionTier==='LIGHTWEIGHT_ACCESSIBILITY'?'var(--orange)':'var(--red)');
-  document.getElementById('curScenario').textContent=d.activeScenarioDesc;
+  document.getElementById('curScenario').textContent=d.activeScenarioDesc||'-';
   const mp=document.getElementById('curModePill');
   mp.textContent=d.guardMode==='LOCKED'?'锁定中':(d.guardMode==='PERMANENT_UNLOCKED'?'永久解开':'临时解锁');
-  const sel=document.getElementById('selScenario');sel.innerHTML='';
-  (d.scenarios||[]).forEach(s=>{const o=document.createElement('option');o.value=s.id;o.textContent=s.name;sel.appendChild(o)});
+
+  const sel=document.getElementById('selScenario');
+  clearEl(sel);
+  (d.scenarios||[]).forEach(s=>{const o=el('option','',s.name);o.value=s.id;sel.appendChild(o)});
+
   homeworkOn=!!d.homeworkStudyOnly;
   const bh=document.getElementById('btnHomework');
   bh.textContent=homeworkOn?'结束写作业模式（当前仅留学习）':'一键写作业模式（仅留学习）';
   bh.style.background=homeworkOn?'var(--orange)':'var(--green)';
+
   deviceFrozen=!!d.deviceFrozen;
   const bf=document.getElementById('btnFreeze');
   bf.textContent=deviceFrozen?'解除整机停用锁（当前含学习全锁）':'一键整机停用锁（含学习全锁 · 仅留紧急呼叫）';
   bf.style.background=deviceFrozen?'var(--red)':'#1C1C1E';
+
   const fr=document.getElementById('focusRow');
-  if(d.singleFocusActive){fr.classList.remove('hide');document.getElementById('btnClearFocus').textContent='结束专注（'+d.singleFocusLabel+'）'}else{fr.classList.add('hide')}
-  const al=document.getElementById('appList');al.innerHTML='';
+  if(d.singleFocusActive){fr.classList.remove('hide');document.getElementById('btnClearFocus').textContent='结束专注（'+(d.singleFocusLabel||'')+'）'}else{fr.classList.add('hide')}
+
+  const al=document.getElementById('appList');
+  clearEl(al);
   (d.apps||[]).forEach(a=>{
-    const div=document.createElement('div');div.className='app-row';
+    const row=el('div','app-row');
     const rem=a.remainMin>=0?('剩 '+a.remainMin+'分'):'不限时';
-    div.innerHTML='<div><div class="app-name">'+a.label+'</div><div class="app-meta">'+a.categoryName+' · 今日 '+a.todayUsedMin+'分 · '+(a.allowedNow?rem:'已受限')+'</div></div><div class="row" style="gap:6px"><button class="mini-btn" onclick="bonusApp(\''+a.packageName+'\','+a.defaultBonusMin+')">+'+a.defaultBonusMin+'分</button><button class="mini-btn" style="background:#EFEFF4;color:var(--ink)" onclick="focusApp(\''+a.packageName+'\')">专注</button></div>';
-    al.appendChild(div);
+    const left=el('div');
+    left.appendChild(el('div','app-name',a.label||a.packageName||''));
+    left.appendChild(el('div','app-meta',(a.categoryName||'未分组')+' · 今日 '+(a.todayUsedMin||0)+'分 · '+(a.allowedNow?rem:'已受限')));
+    const right=el('div','row');
+    right.style.gap='6px';
+    const bonusMin=Number(a.defaultBonusMin)||15;
+    const btnBonus=el('button','mini-btn','+'+bonusMin+'分');
+    btnBonus.type='button';
+    btnBonus.addEventListener('click',()=>bonusApp(String(a.packageName||''),bonusMin));
+    const btnFocus=el('button','mini-btn','专注');
+    btnFocus.type='button';
+    btnFocus.style.background='#EFEFF4';
+    btnFocus.style.color='var(--ink)';
+    btnFocus.addEventListener('click',()=>focusApp(String(a.packageName||'')));
+    right.appendChild(btnBonus);
+    right.appendChild(btnFocus);
+    row.appendChild(left);
+    row.appendChild(right);
+    al.appendChild(row);
   });
+
   const ll=document.getElementById('logList');
-  ll.innerHTML=(d.recentLogs||[]).map(l=>'<div><b>'+l.time+'</b> '+l.title+(l.detail?' · '+l.detail:'')+'</div>').join('')||'暂无日志';
+  clearEl(ll);
+  const logs=d.recentLogs||[];
+  if(!logs.length){
+    ll.textContent='暂无日志';
+  }else{
+    logs.forEach(l=>{
+      const line=el('div');
+      line.appendChild(el('b','',l.time||''));
+      line.appendChild(document.createTextNode(' '+(l.title||'')+(l.detail?(' · '+l.detail):'')));
+      ll.appendChild(line);
+    });
+  }
 }
 function toggleFreeze(){sendRpc({action:'set_device_freeze',enabled:!deviceFrozen,tempUnlockMinutes:0})}
 function toggleHomework(){sendRpc({action:'set_homework_mode',enabled:!homeworkOn})}
 function bonusApp(pkg,min){sendRpc({action:'grant_bonus',packageName:pkg,minutes:min,excludeShared:document.getElementById('chkExcludeShared').checked})}
 function focusApp(pkg){sendRpc({action:'set_single_focus',packageName:pkg,unlimited:true})}
 function switchScenario(){sendRpc({action:'switch_scenario',scenarioId:document.getElementById('selScenario').value})}
+
+document.getElementById('btnRefresh').addEventListener('click',refreshStatus);
+document.getElementById('btnConnect').addEventListener('click',connectMqtt);
+document.getElementById('inPin').addEventListener('keydown',ev=>{if(ev.key==='Enter')connectMqtt()});
+document.getElementById('btnSwitchScenario').addEventListener('click',switchScenario);
+document.getElementById('btnFreeze').addEventListener('click',toggleFreeze);
+document.getElementById('btnHomework').addEventListener('click',toggleHomework);
+document.getElementById('btnLockNow').addEventListener('click',()=>sendRpc({action:'lock_now'}));
+document.getElementById('btnTempUnlock').addEventListener('click',()=>sendRpc({action:'set_guard_mode',mode:'TEMP_DESKTOP_UNLOCKED'}));
+document.getElementById('btnClearFocus').addEventListener('click',()=>sendRpc({action:'clear_single_focus'}));
 </script>
 </body>
 </html>
@@ -354,5 +437,8 @@ function switchScenario(){sendRpc({action:'switch_scenario',scenarioId:document.
     }
 
     private fun escapeJs(s: String): String =
-        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "").replace("\r", "")
+        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("<", "\\u003c").replace(">", "\\u003e").replace("\n", "").replace("\r", "")
+
+    private fun escapeHtmlText(s: String): String =
+        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
 }

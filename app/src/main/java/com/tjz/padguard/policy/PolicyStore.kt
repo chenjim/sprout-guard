@@ -1,16 +1,18 @@
 package com.tjz.padguard.policy
 
-import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
+import android.content.pm.ApplicationInfo
 import com.tjz.padguard.engine.AppEvaluation
 import com.tjz.padguard.engine.SessionStateMachine
+import com.tjz.padguard.kiosk.EssentialPackagePolicy
 import com.tjz.padguard.kiosk.OemCompatibility
+import com.tjz.padguard.remote.LanRemoteCrypto
+import com.tjz.padguard.remote.LanRemoteServer
 import com.tjz.padguard.remote.MqttRemoteConfig
+import com.tjz.padguard.remote.PairedRemoteGrant
 import com.tjz.padguard.remote.WeChatPushConfig
+import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.security.PinInputMode
 import com.tjz.padguard.security.SecurityQuestionManager
 import com.tjz.padguard.security.StoredSecurityQuestion
@@ -24,6 +26,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 
 enum class GuardMode {
     /** 正常受控锁定：KidsLauncher 为默认桌面 + LockTaskMode + 全部控时规则生效 */
@@ -80,6 +83,9 @@ class PolicyStore private constructor(appContext: Context) {
         storageContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
     private val lock = Any()
+    private var mqttReplayWindowCache: LanRemoteCrypto.MqttReplayWindow? = null
+    private var lastObservedElapsedMs: Long = -1L
+    private var bootEpochOffsetBaselineMs: Long? = null
 
     init {
         synchronized(lock) {
@@ -97,7 +103,22 @@ class PolicyStore private constructor(appContext: Context) {
             if (prefs.getString(KEY_SPECIAL_SCENARIOS_JSON, null).isNullOrBlank()) {
                 persistSpecialScenariosLocked(SpecialScenario.defaults())
             }
+            val epoch = prefs.getLong(KEY_CREDENTIAL_EPOCH, 1L).coerceAtLeast(1L)
+            ParentAuthSessionManager.global.syncCredentialEpoch(epoch)
         }
+    }
+
+    fun getCredentialEpoch(): Long = synchronized(lock) {
+        prefs.getLong(KEY_CREDENTIAL_EPOCH, 1L).coerceAtLeast(1L)
+    }
+
+    private fun bumpCredentialEpochLocked(): Long {
+        val next = ParentAuthSessionManager.global.bumpCredentialEpoch()
+        val persisted = maxOf(next, prefs.getLong(KEY_CREDENTIAL_EPOCH, 1L) + 1L)
+        prefs.edit().putLong(KEY_CREDENTIAL_EPOCH, persisted).apply()
+        ParentAuthSessionManager.global.syncCredentialEpoch(persisted)
+        LanRemoteServer.clearAllActiveSessions()
+        return persisted
     }
 
     fun isPinConfigured(): Boolean = synchronized(lock) {
@@ -118,7 +139,10 @@ class PolicyStore private constructor(appContext: Context) {
             .putInt(KEY_PIN_LENGTH, clean.length)
             .putInt(KEY_PIN_FAIL_COUNT, 0)
             .putLong(KEY_PIN_LOCKOUT_UNTIL, 0L)
+            .putInt(KEY_LAN_LOGIN_FAIL_COUNT, 0)
+            .putLong(KEY_LAN_LOGIN_LOCKOUT_UNTIL, 0L)
             .apply()
+        bumpCredentialEpochLocked()
     }
 
     private fun inferPinMode(pin: String): PinInputMode {
@@ -148,7 +172,9 @@ class PolicyStore private constructor(appContext: Context) {
             .putString(KEY_SECURITY_QUESTIONS_JSON, SecurityQuestionManager.toJsonArrayString(entries))
             .putInt(KEY_SEC_Q_FAIL_COUNT, 0)
             .putLong(KEY_SEC_Q_LOCKOUT_UNTIL, 0L)
+            .putInt(KEY_SEC_Q_ESCALATION_TIER, 0)
             .apply()
+        bumpCredentialEpochLocked()
     }
 
     fun verifySecurityQuestionsWithLockout(
@@ -164,22 +190,26 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit()
                 .putInt(KEY_SEC_Q_FAIL_COUNT, 0)
                 .putLong(KEY_SEC_Q_LOCKOUT_UNTIL, 0L)
+                .putInt(KEY_SEC_Q_ESCALATION_TIER, 0)
                 .apply()
             return PinVerifyOutcome.Success
         }
         val fails = prefs.getInt(KEY_SEC_Q_FAIL_COUNT, 0) + 1
         if (fails >= MAX_PIN_ATTEMPTS) {
+            val nextTier = (prefs.getInt(KEY_SEC_Q_ESCALATION_TIER, 0) + 1).coerceAtMost(10)
+            val lockoutSec = SecurityQuestionManager.computeEscalatingLockoutSeconds(nextTier)
             prefs.edit()
                 .putInt(KEY_SEC_Q_FAIL_COUNT, 0)
-                .putLong(KEY_SEC_Q_LOCKOUT_UNTIL, nowEpochSec + PIN_LOCKOUT_SECONDS)
+                .putInt(KEY_SEC_Q_ESCALATION_TIER, nextTier)
+                .putLong(KEY_SEC_Q_LOCKOUT_UNTIL, nowEpochSec + lockoutSec)
                 .apply()
-            return PinVerifyOutcome.LockedOut(PIN_LOCKOUT_SECONDS.toInt())
+            return PinVerifyOutcome.LockedOut(lockoutSec.toInt())
         }
         prefs.edit().putInt(KEY_SEC_Q_FAIL_COUNT, fails).apply()
         return PinVerifyOutcome.Invalid(MAX_PIN_ATTEMPTS - fails)
     }
 
-    fun verifyPin(inputPin: String): Boolean = synchronized(lock) {
+    private fun verifyPin(inputPin: String): Boolean = synchronized(lock) {
         val salt = prefs.getString(KEY_PIN_SALT, null) ?: return false
         val expectedHash = prefs.getString(KEY_PIN_HASH, null) ?: return false
         TotpExtensionVerifier.constantTimeEquals(TotpExtensionVerifier.hashPin(inputPin, salt), expectedHash)
@@ -192,10 +222,46 @@ class PolicyStore private constructor(appContext: Context) {
         salt to hash
     }
 
+    /** 局域网 /api/login Challenge-Response 统一防爆破锁定（连错 5 次锁定 60 秒） */
+    fun verifyLanLoginProofWithLockout(
+        nonce: String,
+        proofHex: String,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): PinVerifyOutcome = synchronized(lock) {
+        val lockoutUntil = prefs.getLong(KEY_LAN_LOGIN_LOCKOUT_UNTIL, 0L)
+        if (lockoutUntil > nowEpochSec) {
+            return PinVerifyOutcome.LockedOut((lockoutUntil - nowEpochSec).toInt())
+        }
+        val (_, expectedPinHash) = getPinSaltAndHash() ?: return PinVerifyOutcome.Invalid(0)
+        val lanSecret = getLanRemoteSecret()
+        val expectedProof = LanRemoteCrypto.computeLoginProof(expectedPinHash, nonce, lanSecret)
+        if (LanRemoteCrypto.constantTimeEquals(expectedProof, proofHex)) {
+            prefs.edit()
+                .putInt(KEY_LAN_LOGIN_FAIL_COUNT, 0)
+                .putLong(KEY_LAN_LOGIN_LOCKOUT_UNTIL, 0L)
+                .apply()
+            return PinVerifyOutcome.Success
+        }
+        val fails = prefs.getInt(KEY_LAN_LOGIN_FAIL_COUNT, 0) + 1
+        if (fails >= MAX_PIN_ATTEMPTS) {
+            prefs.edit()
+                .putInt(KEY_LAN_LOGIN_FAIL_COUNT, 0)
+                .putLong(KEY_LAN_LOGIN_LOCKOUT_UNTIL, nowEpochSec + PIN_LOCKOUT_SECONDS)
+                .apply()
+            return PinVerifyOutcome.LockedOut(PIN_LOCKOUT_SECONDS.toInt())
+        }
+        prefs.edit().putInt(KEY_LAN_LOGIN_FAIL_COUNT, fails).apply()
+        return PinVerifyOutcome.Invalid(MAX_PIN_ATTEMPTS - fails)
+    }
+
+    /** VULN-08：局域网远程控制默认关闭，仅当家长主动打开开关时才监听 8765 端口与 mDNS */
     var lanRemoteEnabled: Boolean
-        get() = synchronized(lock) { prefs.getBoolean(KEY_LAN_REMOTE_ENABLED, true) }
+        get() = synchronized(lock) { prefs.getBoolean(KEY_LAN_REMOTE_ENABLED, false) }
         set(value) = synchronized(lock) {
             prefs.edit().putBoolean(KEY_LAN_REMOTE_ENABLED, value).apply()
+            if (!value) {
+                LanRemoteServer.clearAllActiveSessions()
+            }
         }
 
     var lanRemotePort: Int
@@ -215,7 +281,105 @@ class PolicyStore private constructor(appContext: Context) {
     fun regenerateLanRemoteSecret(): String = synchronized(lock) {
         val fresh = TotpExtensionVerifier.generateRandomSecret(16)
         prefs.edit().putString(KEY_LAN_REMOTE_SECRET, fresh).apply()
+        bumpCredentialEpochLocked()
         fresh
+    }
+
+    // ---- 反向扫码短期可撤销授权记录（最多 5 台，7 天自动过期） ----
+
+    fun listPairedRemoteGrants(
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): List<PairedRemoteGrant> = synchronized(lock) {
+        val raw = prefs.getString(KEY_PAIRED_REMOTE_GRANTS_JSON, null)
+        if (raw.isNullOrBlank()) return emptyList()
+        val parsed = runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { PairedRemoteGrant.fromJson(it)?.let(::add) }
+                }
+            }
+        }.getOrDefault(emptyList())
+        val valid = parsed.filter { !it.isExpired(nowEpochSec) }
+        if (valid.size != parsed.size) {
+            persistPairedRemoteGrantsLocked(valid)
+        }
+        valid
+    }
+
+    fun findValidPairedRemoteGrant(
+        grantId: String,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): PairedRemoteGrant? = synchronized(lock) {
+        val clean = grantId.trim().lowercase()
+        if (clean.isEmpty()) return null
+        listPairedRemoteGrants(nowEpochSec).firstOrNull { it.grantId == clean }
+    }
+
+    fun issuePairedRemoteGrant(
+        deviceLabel: String = "电脑网页端",
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+        ttlSec: Long = PairedRemoteGrant.DEFAULT_TTL_SEC
+    ): PairedRemoteGrant = synchronized(lock) {
+        val existing = listPairedRemoteGrants(nowEpochSec).toMutableList()
+        val grant = PairedRemoteGrant(
+            grantId = LanRemoteCrypto.randomHex(8),
+            grantKeyHex = LanRemoteCrypto.randomHex(32),
+            deviceLabel = deviceLabel.trim().ifBlank { "电脑网页端" }.take(32),
+            createdAtEpochSec = nowEpochSec,
+            expiresAtEpochSec = nowEpochSec + ttlSec.coerceIn(60L, PairedRemoteGrant.DEFAULT_TTL_SEC)
+        )
+        existing.add(0, grant)
+        val trimmed = existing.take(PairedRemoteGrant.MAX_ACTIVE_GRANTS)
+        persistPairedRemoteGrantsLocked(trimmed)
+        grant
+    }
+
+    fun revokePairedRemoteGrant(
+        grantId: String,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): Boolean = synchronized(lock) {
+        val clean = grantId.trim().lowercase()
+        val current = listPairedRemoteGrants(nowEpochSec).toMutableList()
+        val removed = current.removeAll { it.grantId == clean }
+        if (removed) {
+            persistPairedRemoteGrantsLocked(current)
+        }
+        removed
+    }
+
+    fun clearAllPairedRemoteGrants() = synchronized(lock) {
+        prefs.edit().remove(KEY_PAIRED_REMOTE_GRANTS_JSON).apply()
+    }
+
+    private fun persistPairedRemoteGrantsLocked(grants: List<PairedRemoteGrant>) {
+        val arr = JSONArray()
+        grants.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_PAIRED_REMOTE_GRANTS_JSON, arr.toString()).apply()
+    }
+
+    // ---- 持久化的 MQTT 跨重启防重放与幂等窗口 ----
+
+    private fun ensureMqttReplayWindowLocked(): LanRemoteCrypto.MqttReplayWindow {
+        mqttReplayWindowCache?.let { return it }
+        val loaded = LanRemoteCrypto.MqttReplayWindow.fromJsonString(
+            prefs.getString(KEY_MQTT_REPLAY_WINDOW_JSON, null)
+        )
+        mqttReplayWindowCache = loaded
+        return loaded
+    }
+
+    fun canAcceptMqttRequest(reqId: String, seqTsMs: Long, nowMs: Long): Boolean = synchronized(lock) {
+        ensureMqttReplayWindowLocked().canAccept(reqId, seqTsMs, nowMs)
+    }
+
+    fun recordAcceptedMqttRequest(reqId: String, seqTsMs: Long, nowMs: Long): Boolean = synchronized(lock) {
+        val win = ensureMqttReplayWindowLocked()
+        val ok = win.checkAndRecord(reqId, seqTsMs, nowMs)
+        if (ok) {
+            prefs.edit().putString(KEY_MQTT_REPLAY_WINDOW_JSON, win.toJsonString()).apply()
+        }
+        ok
     }
 
     fun getMqttRemoteConfig(): MqttRemoteConfig = synchronized(lock) {
@@ -230,7 +394,17 @@ class PolicyStore private constructor(appContext: Context) {
     }
 
     fun saveMqttRemoteConfig(config: MqttRemoteConfig) = synchronized(lock) {
+        val prev = runCatching {
+            prefs.getString(KEY_MQTT_REMOTE_JSON, null)?.let { MqttRemoteConfig.fromJson(JSONObject(it)) }
+        }.getOrNull()
         prefs.edit().putString(KEY_MQTT_REMOTE_JSON, config.toJson().toString()).apply()
+        if (prev != null &&
+            (prev.channelKey != config.channelKey ||
+                (prev.e2eeKeyHex.isNotBlank() && prev.e2eeKeyHex != config.e2eeKeyHex))
+        ) {
+            clearAllPairedRemoteGrants()
+            bumpCredentialEpochLocked()
+        }
     }
 
     fun getWeChatPushConfig(): WeChatPushConfig = synchronized(lock) {
@@ -281,13 +455,15 @@ class PolicyStore private constructor(appContext: Context) {
         prefs.edit()
             .putString(KEY_TOTP_SECRET, fresh)
             .remove(KEY_CONSUMED_TOTP)
+            .remove(KEY_CONSUMED_TOTP_V2_JSON)
             .putInt(KEY_TOTP_FAIL_COUNT, 0)
             .putLong(KEY_TOTP_LOCKOUT_UNTIL, 0L)
             .apply()
+        bumpCredentialEpochLocked()
         fresh
     }
 
-    /** 统一校验 6 位离线指令口令（含防重放 + 连错 5 次锁定 60 秒防爆破） */
+    /** 统一校验 6 位离线指令口令（按时间步精确清理过期项 + 有效窗令牌绝不误淘汰 + 连错 5 次锁定 60 秒） */
     fun verifyAndConsumeTotpAction(inputCode: String, nowEpochSec: Long): TotpVerifyOutcome = synchronized(lock) {
         val lockoutUntil = prefs.getLong(KEY_TOTP_LOCKOUT_UNTIL, 0L)
         if (lockoutUntil > nowEpochSec) {
@@ -295,11 +471,16 @@ class PolicyStore private constructor(appContext: Context) {
         }
 
         val secret = getTotpSecret()
-        val consumed = prefs.getStringSet(KEY_CONSUMED_TOTP, emptySet())?.toMutableSet() ?: mutableSetOf()
-        val matched = TotpExtensionVerifier.verifyActionCode(secret, inputCode, nowEpochSec, consumed)
-        if (matched == null) {
+        val ledger = TotpExtensionVerifier.ReplayLedger.fromJsonOrLegacySet(
+            rawJson = prefs.getString(KEY_CONSUMED_TOTP_V2_JSON, null),
+            legacySet = prefs.getStringSet(KEY_CONSUMED_TOTP, null)
+        )
+        val matchedAction = ledger.verifyAndConsume(secret, inputCode, nowEpochSec)
+        if (matchedAction == null) {
             val fails = prefs.getInt(KEY_TOTP_FAIL_COUNT, 0) + 1
             val editor = prefs.edit()
+                .putString(KEY_CONSUMED_TOTP_V2_JSON, ledger.toJsonArrayString())
+                .remove(KEY_CONSUMED_TOTP)
             if (fails >= 5) {
                 editor.putInt(KEY_TOTP_FAIL_COUNT, 0)
                     .putLong(KEY_TOTP_LOCKOUT_UNTIL, nowEpochSec + 60L)
@@ -310,17 +491,13 @@ class PolicyStore private constructor(appContext: Context) {
             return if (fails >= 5) TotpVerifyOutcome.LockedOut(60) else TotpVerifyOutcome.Invalid
         }
 
-        val (action, token) = matched
-        if (consumed.size >= 64) {
-            consumed.remove(consumed.first())
-        }
-        consumed.add(token)
         prefs.edit()
-            .putStringSet(KEY_CONSUMED_TOTP, consumed)
+            .putString(KEY_CONSUMED_TOTP_V2_JSON, ledger.toJsonArrayString())
+            .remove(KEY_CONSUMED_TOTP)
             .putInt(KEY_TOTP_FAIL_COUNT, 0)
             .putLong(KEY_TOTP_LOCKOUT_UNTIL, 0L)
             .apply()
-        TotpVerifyOutcome.Success(action)
+        TotpVerifyOutcome.Success(matchedAction)
     }
 
     /** 执行全局类 6 位离线指令（切换今日情景、改今日娱乐总时长、临时跳过本次睡眠）并返回展示文案 */
@@ -365,6 +542,49 @@ class PolicyStore private constructor(appContext: Context) {
             }
             is TotpAction.AppBonus -> "单次加时 ${action.minutes} 分钟"
         }
+    }
+
+    // ---- 轻量模式系统时钟跳变（调表）检测 ----
+
+    /**
+     * 检测系统挂钟相对单调开机时钟是否发生 > 5 分钟的人为跳变：
+     * - 返回非空秒数（正数代表向后快进，负数代表向前回拨）表示刚刚检测到调表行为并已更新基准；
+     * - 返回 null 表示正常无异常。
+     */
+    fun checkSystemClockTamper(
+        wallNowMs: Long,
+        elapsedNowMs: Long,
+        thresholdMs: Long = CLOCK_TAMPER_THRESHOLD_MS
+    ): Long? = synchronized(lock) {
+        val currentOffset = wallNowMs - elapsedNowMs
+        val maxWallSeen = prefs.getLong(KEY_MAX_OBSERVED_WALL_MS, 0L)
+
+        // 新一轮开机或进程首次采样
+        if (bootEpochOffsetBaselineMs == null || elapsedNowMs < lastObservedElapsedMs) {
+            lastObservedElapsedMs = elapsedNowMs
+            bootEpochOffsetBaselineMs = currentOffset
+            if (maxWallSeen > 0L && wallNowMs < maxWallSeen - thresholdMs) {
+                prefs.edit().putLong(KEY_MAX_OBSERVED_WALL_MS, wallNowMs).apply()
+                return (wallNowMs - maxWallSeen) / 1000L
+            }
+            if (wallNowMs > maxWallSeen) {
+                prefs.edit().putLong(KEY_MAX_OBSERVED_WALL_MS, wallNowMs).apply()
+            }
+            return null
+        }
+
+        lastObservedElapsedMs = elapsedNowMs
+        val baseline = bootEpochOffsetBaselineMs ?: currentOffset
+        val driftMs = currentOffset - baseline
+        if (abs(driftMs) > thresholdMs) {
+            bootEpochOffsetBaselineMs = currentOffset
+            prefs.edit().putLong(KEY_MAX_OBSERVED_WALL_MS, wallNowMs).apply()
+            return driftMs / 1000L
+        }
+        if (wallNowMs - maxWallSeen >= 60_000L) {
+            prefs.edit().putLong(KEY_MAX_OBSERVED_WALL_MS, wallNowMs).apply()
+        }
+        null
     }
 
     var guardMode: GuardMode
@@ -416,7 +636,10 @@ class PolicyStore private constructor(appContext: Context) {
                 ?: DEFAULT_UPDATE_MANIFEST_URL
         }
         set(value) = synchronized(lock) {
-            prefs.edit().putString(KEY_UPDATE_MANIFEST_URL, value.trim()).apply()
+            val clean = value.trim()
+            if (clean.isEmpty() || clean.startsWith("https://", ignoreCase = true)) {
+                prefs.edit().putString(KEY_UPDATE_MANIFEST_URL, clean).apply()
+            }
         }
 
     var autoSilentUpdateEnabled: Boolean
@@ -431,7 +654,7 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, value).apply()
         }
 
-    // ---- 全局情景管理（日常自动 + 多档位特殊情景，已移除“无限制”） ----
+    // ---- 全局情景管理 ----
 
     var activeScenarioId: String
         get() = synchronized(lock) {
@@ -604,7 +827,7 @@ class PolicyStore private constructor(appContext: Context) {
         prefs.edit().putString(KEY_EMERGENCY_CONTACTS_JSON, arr.toString()).apply()
     }
 
-    // ---- 单应用专注锁定（只允许使用这 1 个软件，其它全部禁止） ----
+    // ---- 单应用专注锁定 ----
 
     fun getSingleAppFocus(): SingleAppFocusConfig = synchronized(lock) {
         val raw = prefs.getString(KEY_SINGLE_APP_FOCUS_JSON, null) ?: return SingleAppFocusConfig()
@@ -760,7 +983,6 @@ class PolicyStore private constructor(appContext: Context) {
         persistCategoriesLocked(current)
     }
 
-    /** 调整分类排序（direction = -1 上移，+1 下移），自动规范化 sortOrder */
     fun moveCategoryOrder(categoryId: String, direction: Int): Boolean = synchronized(lock) {
         val current = getCategories().toMutableList()
         val idx = current.indexOfFirst { it.id == categoryId }
@@ -833,41 +1055,25 @@ class PolicyStore private constructor(appContext: Context) {
     }
 
     /**
-     * 升级前自动备份全部配置到系统下载目录（Download/PadTimeGuard/），
-     * Android 10+ 通过 MediaStore.Downloads 免权限写入，不阻塞升级流程。
+     * VULN-13：升级前自动备份写入应用私有目录 filesDir/auto_backups/（最多保留最近 5 份），
+     * 严禁将包含规则与列表的备份静默写入孩子可访问的公共 Download 目录。
      */
-    fun autoBackupToDownloads(context: Context, versionTag: String = ""): String? {
+    fun autoBackupToPrivateDir(context: Context, versionTag: String = ""): String? {
         val json = exportConfigBackupJson()
-        val ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
+        val ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
         val verPart = versionTag.trim().removePrefix("v").takeIf { it.isNotBlank() }?.let { "v$it-" } ?: ""
         val fileName = "padguard-auto-backup-${verPart}${ts}.json"
         return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "application/json")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PadTimeGuard")
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val resolver = context.contentResolver
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-                resolver.openOutputStream(uri)?.use { out ->
-                    out.write(json.toByteArray(Charsets.UTF_8))
-                    out.flush()
-                }
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                "Download/PadTimeGuard/$fileName"
-            } else {
-                val dir = File(
-                    context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
-                    "PadTimeGuard"
-                ).apply { mkdirs() }
-                val target = File(dir, fileName)
-                target.writeText(json, Charsets.UTF_8)
-                target.absolutePath
+            val dir = File(context.filesDir, "auto_backups").apply { mkdirs() }
+            val target = File(dir, fileName)
+            target.writeText(json, Charsets.UTF_8)
+            val existing = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+            if (existing.size > MAX_AUTO_BACKUPS) {
+                existing.drop(MAX_AUTO_BACKUPS).forEach { runCatching { it.delete() } }
             }
+            target.absolutePath
         }.getOrNull()
     }
 
@@ -884,12 +1090,10 @@ class PolicyStore private constructor(appContext: Context) {
         return map
     }
 
-    /** 生成覆盖工作日、周末及全部特殊情景的「不限时」规则映射 */
     fun buildUnlimitedScenarioRules(): Map<String, ScheduleRule> {
         return buildUnifiedScenarioRules(ScheduleRule.unlimited())
     }
 
-    /** 判断某分类在工作日、周末及所有特殊情景下是否均为「不限时」 */
     fun isCategoryAllScenariosUnlimited(cat: CategoryConfig): Boolean {
         val keys = mutableListOf(SpecialScenario.KEY_WEEKDAY, SpecialScenario.KEY_WEEKEND)
         getSpecialScenarios().forEach { keys.add(it.id) }
@@ -906,10 +1110,6 @@ class PolicyStore private constructor(appContext: Context) {
         val scenarioCount: Int
     )
 
-    /**
-     * 导出全部策略配置为可迁移 JSON（含分类/排序/隐藏/多情景规则、应用白名单、档位预设、情景、睡眠、手势与更新设置；
-     * 不含家长密码、人脸特征与临时计时，安全可放心备份或跨平板迁移）。
-     */
     fun exportConfigBackupJson(): String = synchronized(lock) {
         val root = JSONObject().apply {
             put("format", BACKUP_FORMAT_TAG)
@@ -941,7 +1141,6 @@ class PolicyStore private constructor(appContext: Context) {
             put("warningLeadSec", warningLeadSec)
             put("preserveFullScreenGesture", preserveFullScreenGesture)
             put("edgeGestureInLockedMode", edgeGestureInLockedMode)
-            put("updateManifestUrl", updateManifestUrl)
             put("autoSilentUpdateEnabled", autoSilentUpdateEnabled)
             put("clockAppEnabled", clockAppEnabled)
             put("clockAppPackageName", clockAppPackageName)
@@ -950,9 +1149,12 @@ class PolicyStore private constructor(appContext: Context) {
         root.toString(2)
     }
 
-    /** 校验并预览备份 JSON 的概要信息（不写入本地存储） */
+    /** 校验并预览备份 JSON 的概要信息（含体积与条目上限边界检查） */
     fun previewConfigBackup(rawJson: String): Result<ConfigBackupSummary> {
         return runCatching {
+            if (rawJson.length > MAX_BACKUP_JSON_CHARS) {
+                throw IllegalArgumentException("备份文件体积超过 512KB 安全上限")
+            }
             val trimmed = rawJson.trim()
             if (trimmed.isEmpty()) throw IllegalArgumentException("备份内容为空")
             val root = JSONObject(trimmed)
@@ -962,7 +1164,13 @@ class PolicyStore private constructor(appContext: Context) {
             }
             val catsArr = root.optJSONArray("categories")
                 ?: throw IllegalArgumentException("配置文件缺少分类数据（categories）")
+            if (catsArr.length() > MAX_BACKUP_CATEGORIES) {
+                throw IllegalArgumentException("分类数量超过上限（最多 $MAX_BACKUP_CATEGORIES 个）")
+            }
             val rulesArr = root.optJSONArray("appRules") ?: JSONArray()
+            if (rulesArr.length() > MAX_BACKUP_RULES) {
+                throw IllegalArgumentException("应用规则数量超过上限（最多 $MAX_BACKUP_RULES 条）")
+            }
             val presetsArr = root.optJSONArray("timePresets") ?: JSONArray()
             val scenariosArr = root.optJSONArray("specialScenarios") ?: JSONArray()
 
@@ -983,7 +1191,13 @@ class PolicyStore private constructor(appContext: Context) {
         }
     }
 
-    /** 导入并覆盖恢复全部策略配置（保留本机家长密码、人脸特征与设备授权状态） */
+    /**
+     * 导入并覆盖恢复策略配置（VULN-12 安全加固）：
+     * - 限制大小 <= 512KB，分类 <= 32，规则 <= 500；
+     * - 默认忽略备份中的 updateManifestUrl（防第三方备份篡改 OTA 源）；
+     * - 严格校验 clockAppPackageName 必须为已知系统时钟或本机系统应用，否则自动清空回退为系统默认时钟；
+     * - 修复 autoSilentUpdateEnabled 默认回退值为 false。
+     */
     fun importConfigBackupJson(rawJson: String): Result<ConfigBackupSummary> = synchronized(lock) {
         val preview = previewConfigBackup(rawJson)
         if (preview.isFailure) return preview
@@ -1018,7 +1232,7 @@ class PolicyStore private constructor(appContext: Context) {
 
             root.optJSONArray("timePresets")?.let { arr ->
                 val list = buildList {
-                    for (i in 0 until arr.length()) {
+                    for (i in 0 until minOf(arr.length(), 32)) {
                         arr.optJSONObject(i)?.let { add(TimePreset.fromJson(it)) }
                     }
                 }
@@ -1027,7 +1241,7 @@ class PolicyStore private constructor(appContext: Context) {
 
             root.optJSONArray("specialScenarios")?.let { arr ->
                 val list = buildList {
-                    for (i in 0 until arr.length()) {
+                    for (i in 0 until minOf(arr.length(), 32)) {
                         arr.optJSONObject(i)?.let { add(SpecialScenario.fromJson(it)) }
                     }
                 }
@@ -1036,7 +1250,7 @@ class PolicyStore private constructor(appContext: Context) {
 
             root.optJSONArray("quotaPools")?.let { arr ->
                 val list = buildList {
-                    for (i in 0 until arr.length()) {
+                    for (i in 0 until minOf(arr.length(), 32)) {
                         arr.optJSONObject(i)?.let { add(QuotaPoolConfig.fromJson(it)) }
                     }
                 }
@@ -1058,18 +1272,21 @@ class PolicyStore private constructor(appContext: Context) {
             if (root.has("edgeGestureInLockedMode")) {
                 edgeGestureInLockedMode = root.optBoolean("edgeGestureInLockedMode", true)
             }
-            if (root.has("updateManifestUrl")) {
-                val url = root.optString("updateManifestUrl", "").trim()
-                if (url.isNotBlank()) updateManifestUrl = url
-            }
+            // 安全策略：忽略备份中的 updateManifestUrl，防止恶意配置劫持静默更新源
             if (root.has("autoSilentUpdateEnabled")) {
-                autoSilentUpdateEnabled = root.optBoolean("autoSilentUpdateEnabled", true)
+                autoSilentUpdateEnabled = root.optBoolean("autoSilentUpdateEnabled", false)
             }
             if (root.has("clockAppEnabled")) {
                 clockAppEnabled = root.optBoolean("clockAppEnabled", true)
             }
             if (root.has("clockAppPackageName")) {
-                clockAppPackageName = root.optString("clockAppPackageName", "")
+                val candidateClock = root.optString("clockAppPackageName", "").trim()
+                val isSysClock = isInstalledSystemPackage(candidateClock)
+                clockAppPackageName = if (EssentialPackagePolicy.isSafeImportedClockPackage(candidateClock, isSysClock)) {
+                    candidateClock
+                } else {
+                    ""
+                }
             }
             if (root.has("strictAntiBypassEnabled")) {
                 strictAntiBypassEnabled = root.optBoolean("strictAntiBypassEnabled", false)
@@ -1077,6 +1294,14 @@ class PolicyStore private constructor(appContext: Context) {
 
             preview.getOrThrow()
         }
+    }
+
+    private fun isInstalledSystemPackage(pkg: String): Boolean {
+        if (pkg.isBlank()) return false
+        return runCatching {
+            val ai = storageContext.packageManager.getApplicationInfo(pkg, 0)
+            (ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+        }.getOrDefault(false)
     }
 
     // ---- 应用规则与运行状态 ----
@@ -1101,7 +1326,6 @@ class PolicyStore private constructor(appContext: Context) {
         persistRulesLocked(current.values)
     }
 
-    /** 调整同一分类下已开放应用的展示顺序（direction = -1 上移，+1 下移） */
     fun moveAppOrderInCategory(
         categoryId: String,
         packageName: String,
@@ -1157,7 +1381,6 @@ class PolicyStore private constructor(appContext: Context) {
         prefs.edit().putString(KEY_STATES_JSON, root.toString()).apply()
     }
 
-    /** 决定某个应用运行时读写哪个状态键（共享分类计时键 vs 独立应用键） */
     fun stateKeyFor(rule: AppRule, category: CategoryConfig?): String {
         return if (category?.sharedTimingEnabled == true && rule.policyMode != AppPolicyInheritance.CUSTOM_STANDALONE) {
             AppRuntimeState.categoryStateKey(category.id)
@@ -1166,7 +1389,9 @@ class PolicyStore private constructor(appContext: Context) {
         }
     }
 
-    /** 统一只读/步进评估入口（供桌面、监控服务、KioskController 共享唯一真相源） */
+    /**
+     * 统一只读/步进评估入口（VULN-01 修复：整机停用锁 DeviceFrozen 先于单应用专注 singleFocus 一票否决）
+     */
     fun evaluateApp(
         rule: AppRule,
         category: CategoryConfig?,
@@ -1184,48 +1409,25 @@ class PolicyStore private constructor(appContext: Context) {
         val targetState = states[stateKey] ?: AppRuntimeState(stateKey, today.toString())
         val appOwnBonus = states[rule.packageName]?.bonusGraceUntilEpochSec ?: 0L
         val appOwnExcludeShared = states[rule.packageName]?.bonusExcludeSharedUntilEpochSec ?: 0L
-
-        if (singleFocus.active && singleFocus.packageName.isNotBlank()) {
-            if (rule.packageName != singleFocus.packageName) {
-                return stateKey to AppEvaluation(
-                    updatedState = targetState,
-                    isAllowedNow = false,
-                    blockReason = com.tjz.padguard.engine.BlockReason.SingleAppFocusOnly(singleFocus.appLabel)
-                )
-            }
-            val focusSchedule = if (singleFocus.unlimitedDuringFocus) {
-                ScheduleRule.unlimited()
-            } else {
-                rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
-            }
-            val eval = SessionStateMachine.evaluateSchedule(
-                allowedInLauncher = true,
-                schedule = focusSchedule,
-                rawState = targetState,
-                appBonusGraceUntilEpochSec = appOwnBonus,
-                appBonusExcludeSharedUntilEpochSec = appOwnExcludeShared,
-                sleepSchedule = getSleepSchedule(),
-                sleepBypassUntilEpochSec = sleepBypassUntilEpochSec,
-                nowEpochSec = nowEpochSec,
-                today = today,
-                minuteOfDay = minuteOfDay,
-                isForegroundTick = isForegroundTick,
-                deltaSec = deltaSec,
-                warningLeadSec = warningLeadSec
-            )
-            return stateKey to eval
-        }
-
         val effectiveSchedule = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
+        val frozenNow = isDeviceFrozenEffective(nowEpochSec)
 
-        var eval = SessionStateMachine.evaluateSchedule(
+        var eval = SessionStateMachine.evaluateWithOverrides(
+            packageName = rule.packageName,
             allowedInLauncher = rule.allowedInLauncher,
-            schedule = effectiveSchedule,
+            effectiveSchedule = effectiveSchedule,
             rawState = targetState,
             appBonusGraceUntilEpochSec = appOwnBonus,
             appBonusExcludeSharedUntilEpochSec = appOwnExcludeShared,
             sleepSchedule = getSleepSchedule(),
             sleepBypassUntilEpochSec = sleepBypassUntilEpochSec,
+            deviceFrozen = frozenNow,
+            singleFocusActive = singleFocus.active,
+            singleFocusPackage = singleFocus.packageName,
+            singleFocusLabel = singleFocus.appLabel,
+            singleFocusUnlimited = singleFocus.unlimitedDuringFocus,
+            homeworkStudyOnlyEnabled = homeworkStudyOnlyEnabled,
+            isStudyCategory = rule.categoryId == CategoryConfig.ID_STUDY,
             nowEpochSec = nowEpochSec,
             today = today,
             minuteOfDay = minuteOfDay,
@@ -1234,30 +1436,13 @@ class PolicyStore private constructor(appContext: Context) {
             warningLeadSec = warningLeadSec
         )
 
-        // 最高优先级：「整机停用锁（含学习全部锁定，仅留紧急呼叫）」
-        if (isDeviceFrozenEffective(nowEpochSec)) {
-            eval = SessionStateMachine.applyDeviceFreezeCap(
-                eval = eval,
-                deviceFrozen = true,
-                isForegroundTick = isForegroundTick
-            )
+        if (!eval.isAllowedNow || (singleFocus.active && singleFocus.packageName.isNotBlank())) {
             return stateKey to eval
         }
 
-        // 叠加「写作业模式（一键仅留学习）」约束（家长临时加时期间豁免）
-        val hasActiveBonus = maxOf(eval.updatedState.bonusGraceUntilEpochSec, appOwnBonus) > nowEpochSec
-        if (eval.isAllowedNow && homeworkStudyOnlyEnabled) {
-            eval = SessionStateMachine.applyHomeworkStudyOnlyCap(
-                eval = eval,
-                homeworkStudyOnlyEnabled = true,
-                isStudyCategory = rule.categoryId == CategoryConfig.ID_STUDY,
-                hasActiveBonusGrace = hasActiveBonus,
-                isForegroundTick = isForegroundTick
-            )
-        }
-
         // 叠加可选的「跨分类总时长上限池」约束（口令临时加时期间豁免）
-        if (eval.isAllowedNow && !hasActiveBonus) {
+        val hasActiveBonus = maxOf(eval.updatedState.bonusGraceUntilEpochSec, appOwnBonus) > nowEpochSec
+        if (!hasActiveBonus) {
             val matchingPools = getQuotaPools().filter { it.enabled && rule.categoryId in it.categoryIds && it.dailyLimitSec > 0 }
             val todayKey = today.toString()
             for (pool in matchingPools) {
@@ -1321,11 +1506,6 @@ class PolicyStore private constructor(appContext: Context) {
         saveStates(all)
     }
 
-    /**
-     * 调试测试专用：将指定应用（或其共享分类）已用时长拨至距离超时仅剩 reserveSec 秒（如 30 秒或 60 秒），
-     * 便于家长快速实测到期提醒、自动踢回桌面遮罩与强制冷却倒计时。
-     * 首次模拟时会自动备份当日真实计时状态，便于测试完成后一键还原。
-     */
     fun simulateNearTimeout(
         packageName: String,
         reserveSec: Int,
@@ -1392,7 +1572,6 @@ class PolicyStore private constructor(appContext: Context) {
         hasSimulationBackupLocked(today.toString())
     }
 
-    /** 还原到模拟测试前的真实计时与冷却快照 */
     fun restoreSimulationBackup(today: LocalDate): Boolean = synchronized(lock) {
         val todayKey = today.toString()
         if (!hasSimulationBackupLocked(todayKey)) return false
@@ -1405,7 +1584,6 @@ class PolicyStore private constructor(appContext: Context) {
         true
     }
 
-    /** 清空今日全部应用/分类的计时、冷却与临时放行状态（用于测试后彻底归零） */
     fun clearAllTodayStates() = synchronized(lock) {
         prefs.edit()
             .putString(KEY_STATES_JSON, "{}")
@@ -1416,20 +1594,25 @@ class PolicyStore private constructor(appContext: Context) {
 
     companion object {
         private const val PREF_NAME = "pad_time_guard_store"
+        private const val KEY_CREDENTIAL_EPOCH = "credential_epoch"
         private const val KEY_PIN_SALT = "pin_salt"
         private const val KEY_PIN_HASH = "pin_hash"
         private const val KEY_PIN_MODE = "pin_input_mode"
         private const val KEY_PIN_LENGTH = "pin_length"
         private const val KEY_PIN_FAIL_COUNT = "pin_fail_count"
         private const val KEY_PIN_LOCKOUT_UNTIL = "pin_lockout_until"
+        private const val KEY_LAN_LOGIN_FAIL_COUNT = "lan_login_fail_count"
+        private const val KEY_LAN_LOGIN_LOCKOUT_UNTIL = "lan_login_lockout_until"
         private const val KEY_SECURITY_QUESTIONS_JSON = "security_questions_json"
         private const val KEY_SEC_Q_FAIL_COUNT = "sec_q_fail_count"
         private const val KEY_SEC_Q_LOCKOUT_UNTIL = "sec_q_lockout_until"
+        private const val KEY_SEC_Q_ESCALATION_TIER = "sec_q_escalation_tier"
         private const val MAX_PIN_ATTEMPTS = 5
         private const val PIN_LOCKOUT_SECONDS = 60L
         private const val KEY_QUOTA_POOLS_JSON = "quota_pools_json"
         private const val KEY_TOTP_SECRET = "totp_secret"
         private const val KEY_CONSUMED_TOTP = "consumed_totp_tokens"
+        private const val KEY_CONSUMED_TOTP_V2_JSON = "consumed_totp_tokens_v2_json"
         private const val KEY_TOTP_FAIL_COUNT = "totp_fail_count"
         private const val KEY_TOTP_LOCKOUT_UNTIL = "totp_lockout_until"
         private const val KEY_GUARD_MODE = "guard_mode"
@@ -1467,11 +1650,19 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_LAN_REMOTE_ENABLED = "lan_remote_enabled"
         private const val KEY_LAN_REMOTE_PORT = "lan_remote_port"
         private const val KEY_LAN_REMOTE_SECRET = "lan_remote_secret"
+        private const val KEY_PAIRED_REMOTE_GRANTS_JSON = "paired_remote_grants_json"
+        private const val KEY_MQTT_REPLAY_WINDOW_JSON = "mqtt_replay_window_v2_json"
         private const val KEY_MQTT_REMOTE_JSON = "mqtt_remote_config_json"
         private const val KEY_WECHAT_PUSH_CONFIG_JSON = "wechat_official_push_config_json"
+        private const val KEY_MAX_OBSERVED_WALL_MS = "max_observed_wall_ms"
         const val DEFAULT_LAN_REMOTE_PORT = 8765
         private const val BACKUP_FORMAT_TAG = "pad_time_guard_backup"
         private const val BACKUP_SCHEMA_VERSION = 1
+        private const val MAX_BACKUP_JSON_CHARS = 512 * 1024
+        private const val MAX_BACKUP_CATEGORIES = 32
+        private const val MAX_BACKUP_RULES = 500
+        private const val MAX_AUTO_BACKUPS = 5
+        const val CLOCK_TAMPER_THRESHOLD_MS = 5 * 60 * 1000L
 
         @Volatile
         private var instance: PolicyStore? = null

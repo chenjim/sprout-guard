@@ -42,7 +42,6 @@ object ParentPinSetupDialog {
         val density = context.resources.displayMetrics.density
         fun dp(v: Int) = (v * density + 0.5f).toInt()
         val brandBlue = ContextCompat.getColor(context, R.color.brand_primary)
-        val inkPrimary = ContextCompat.getColor(context, R.color.ink_primary)
         val inkSecondary = ContextCompat.getColor(context, R.color.ink_secondary)
         val errRed = ContextCompat.getColor(context, R.color.apple_red)
 

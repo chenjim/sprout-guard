@@ -1,11 +1,13 @@
 package com.tjz.padguard.ui
 
+import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.SystemClock
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
@@ -19,8 +21,11 @@ import androidx.core.content.ContextCompat
 import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.EmergencyContact
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.security.ParentAuthSessionManager
 
 /**
  * 整机停用态下的「紧急呼叫」弹窗（仅允许拨打预设家长亲情号与 SOS 紧急号码）及家长配置弹窗。
@@ -112,11 +117,34 @@ object EmergencyCallDialog {
     }
 
     private fun launchDialer(context: Context, phone: String) {
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")).apply {
+        val cleanPhone = phone.filter { it.isDigit() || it == '+' || it == '#' || it == '*' }
+        if (cleanPhone.isEmpty()) return
+        ParentAuthSessionManager.global.markEmergencyDialInitiated(SystemClock.elapsedRealtime())
+        KioskController.syncEnforcementPolicies(context)
+
+        val sysDialers = OemCompatibility.resolveSystemDialerAndTelecomPackages(context)
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleanPhone")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val preferredDialer = sysDialers.firstOrNull { pkg ->
+                runCatching {
+                    context.packageManager.resolveActivity(
+                        Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleanPhone")).setPackage(pkg),
+                        0
+                    ) != null
+                }.getOrDefault(false)
+            }
+            if (!preferredDialer.isNullOrBlank()) {
+                setPackage(preferredDialer)
+            }
         }
         runCatching {
-            context.startActivity(intent)
+            val store = PolicyStore.get(context)
+            if (KioskController.isDeviceOwner(context) && store.isKioskLockedMode) {
+                val opts = ActivityOptions.makeBasic().apply { setLockTaskEnabled(true) }
+                context.startActivity(intent, opts.toBundle())
+            } else {
+                context.startActivity(intent)
+            }
         }.onFailure {
             Toast.makeText(context, "当前设备不支持语音拨号功能", Toast.LENGTH_SHORT).show()
         }
