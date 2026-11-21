@@ -79,7 +79,11 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     private lateinit var store: PolicyStore
     private lateinit var rvKidApps: RecyclerView
+    private lateinit var llEmptyState: LinearLayout
+    private lateinit var tvEmptyTitle: TextView
     private lateinit var tvEmptyHint: TextView
+    private lateinit var btnEmptySmartScan: TextView
+    private lateinit var btnEmptyOpenParent: TextView
     private lateinit var tvHeaderDate: TextView
     private lateinit var tvHeaderSubtitle: TextView
     private lateinit var ivStatusWifi: ImageView
@@ -204,11 +208,13 @@ class KidsLauncherActivity : AppCompatActivity() {
         })
 
         rvKidApps = findViewById(R.id.rvKidApps)
+        llEmptyState = findViewById(R.id.llEmptyState)
+        tvEmptyTitle = findViewById(R.id.tvEmptyTitle)
         tvEmptyHint = findViewById(R.id.tvEmptyHint)
-        tvEmptyHint.text = "桌面还没有开放应用\n轻点这里「一键智能扫描本机常用应用」\n或点右上角进入家长设置手动添加"
-        tvEmptyHint.isClickable = true
-        tvEmptyHint.isFocusable = true
-        tvEmptyHint.setOnClickListener {
+        btnEmptySmartScan = findViewById(R.id.btnEmptySmartScan)
+        btnEmptyOpenParent = findViewById(R.id.btnEmptyOpenParent)
+
+        btnEmptySmartScan.setOnClickListener {
             if (store.isPinConfigured()) {
                 verifyPinThen("智能扫描本机常用应用") {
                     SmartAppScanDialog.show(this) {
@@ -221,6 +227,16 @@ class KidsLauncherActivity : AppCompatActivity() {
                     rebuildCategoryFilterBar()
                     refreshCards()
                 }
+            }
+        }
+
+        btnEmptyOpenParent.setOnClickListener {
+            if (store.isPinConfigured()) {
+                verifyPinThen("进入家长设置") {
+                    startActivity(Intent(this, ParentDashboardActivity::class.java))
+                }
+            } else {
+                startActivity(Intent(this, ParentDashboardActivity::class.java))
             }
         }
         tvHeaderDate = findViewById(R.id.tvHeaderDate)
@@ -409,6 +425,14 @@ class KidsLauncherActivity : AppCompatActivity() {
         btnMaskDismiss.background = GradientDrawable().apply {
             cornerRadius = dp(14).toFloat()
             setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.brand_primary))
+        }
+        btnEmptySmartScan.background = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.brand_primary))
+        }
+        btnEmptyOpenParent.background = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.bg_segment_track))
         }
     }
 
@@ -1397,8 +1421,24 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         adapter.submitRows(displayRows)
-        tvEmptyHint.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-        rvKidApps.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
+        if (items.isEmpty()) {
+            llEmptyState.visibility = View.VISIBLE
+            rvKidApps.visibility = View.GONE
+            if (isFrozen && !store.isPermanentUnlocked) {
+                tvEmptyTitle.text = "整机停用锁已开启"
+                tvEmptyHint.text = "当前设备处于整机停用状态，所有应用均已暂停\n如需联系家长，请点上方「紧急联系」"
+                btnEmptySmartScan.visibility = View.GONE
+                btnEmptyOpenParent.visibility = View.GONE
+            } else {
+                tvEmptyTitle.text = if (selectedCategoryId == null) "桌面还没有开放应用" else "该分类还没有开放应用"
+                tvEmptyHint.text = "可一键智能扫描本机常用应用并按需勾选，或进入家长设置手动添加"
+                btnEmptySmartScan.visibility = View.VISIBLE
+                btnEmptyOpenParent.visibility = View.VISIBLE
+            }
+        } else {
+            llEmptyState.visibility = View.GONE
+            rvKidApps.visibility = View.VISIBLE
+        }
     }
 
     private fun onAppCardClicked(item: KidCardUiModel) {

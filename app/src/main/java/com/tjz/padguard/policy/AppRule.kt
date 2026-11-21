@@ -629,7 +629,6 @@ data class AppRule(
         put("hiddenFromLauncher", hiddenFromLauncher)
         put("allowBackgroundAudio", allowBackgroundAudio)
         put("categoryId", categoryId)
-        put("category", categoryId)
         put("sortOrder", sortOrder)
         put("policyMode", policyMode.name)
         put("singleSessionLimitSec", singleSessionLimitSec)
@@ -652,17 +651,8 @@ data class AppRule(
                     winArr.optJSONObject(i)?.let { add(TimeWindow.fromJson(it)) }
                 }
             }
-            val resolvedCatId = obj.optString("categoryId", "").ifBlank {
-                obj.optString("category", CategoryConfig.ID_REWARD)
-            }
-            // 老数据若无 policyMode 字段：默认保留老规则（仅针对已开放的旧数据），新建默认 FOLLOW_CATEGORY
-            val mode = if (obj.has("policyMode")) {
-                AppPolicyInheritance.fromName(obj.optString("policyMode"))
-            } else if (obj.optBoolean("allowedInLauncher", false)) {
-                AppPolicyInheritance.CUSTOM_STANDALONE
-            } else {
-                AppPolicyInheritance.FOLLOW_CATEGORY
-            }
+            val resolvedCatId = obj.optString("categoryId", "").ifBlank { CategoryConfig.ID_REWARD }
+            val mode = AppPolicyInheritance.fromName(obj.optString("policyMode", null))
             return AppRule(
                 packageName = obj.getString("packageName"),
                 appLabel = obj.optString("appLabel", obj.getString("packageName")),
