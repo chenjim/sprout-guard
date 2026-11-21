@@ -855,6 +855,33 @@ class ParentDashboardActivity : AppCompatActivity() {
         val idleBg = Color.WHITE
         val idleText = ContextCompat.getColor(this, R.color.ink_secondary)
 
+        // 最左侧快捷「智能扫描」入口胶囊（一键扫描并按需勾选添加常用应用）
+        val scanChip = TextView(this).apply {
+            text = "智能扫描"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(activeBg)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary_soft))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                SmartAppScanDialog.show(this@ParentDashboardActivity) {
+                    rebuildAppFilterChips()
+                    renderSelectedCategoryBanner()
+                    loadInstalledApps()
+                }
+            }
+        }
+        llAppFilterChips.addView(scanChip)
+
         fun addChip(key: String, label: String, dotHex: String? = null) {
             val selected = appFilterKey == key
             val chip = LinearLayout(this).apply {

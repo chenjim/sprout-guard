@@ -186,6 +186,24 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         rvKidApps = findViewById(R.id.rvKidApps)
         tvEmptyHint = findViewById(R.id.tvEmptyHint)
+        tvEmptyHint.text = "桌面还没有开放应用\n轻点这里「一键智能扫描本机常用应用」\n或点右上角进入家长设置手动添加"
+        tvEmptyHint.isClickable = true
+        tvEmptyHint.isFocusable = true
+        tvEmptyHint.setOnClickListener {
+            if (store.isPinConfigured()) {
+                verifyPinThen("智能扫描本机常用应用") {
+                    SmartAppScanDialog.show(this) {
+                        rebuildCategoryFilterBar()
+                        refreshCards()
+                    }
+                }
+            } else {
+                SmartAppScanDialog.show(this) {
+                    rebuildCategoryFilterBar()
+                    refreshCards()
+                }
+            }
+        }
         tvHeaderDate = findViewById(R.id.tvHeaderDate)
         tvHeaderSubtitle = findViewById(R.id.tvHeaderSubtitle)
         ivStatusWifi = findViewById(R.id.ivStatusWifi)

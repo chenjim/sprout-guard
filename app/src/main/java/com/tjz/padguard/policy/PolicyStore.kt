@@ -67,15 +67,30 @@ class PolicyStore private constructor(appContext: Context) {
             }
             if (prefs.getString(KEY_CATEGORIES_JSON, null).isNullOrBlank()) {
                 persistCategoriesLocked(CategoryConfig.defaults())
-                prefs.edit().putBoolean(KEY_MIGRATED_AUDIO_CATEGORY, true).apply()
-            } else if (!prefs.getBoolean(KEY_MIGRATED_AUDIO_CATEGORY, false)) {
+                prefs.edit()
+                    .putBoolean(KEY_MIGRATED_AUDIO_CATEGORY, true)
+                    .putBoolean(KEY_MIGRATED_TOOLS_CATEGORY, true)
+                    .apply()
+            } else {
                 val existing = getCategories().toMutableList()
-                if (existing.none { it.id == CategoryConfig.ID_AUDIO }) {
-                    val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: 0) + 1
-                    existing.add(CategoryConfig.defaultAudioCategory(sortOrder = nextOrder))
-                    persistCategoriesLocked(existing)
+                var changed = false
+                if (!prefs.getBoolean(KEY_MIGRATED_AUDIO_CATEGORY, false)) {
+                    if (existing.none { it.id == CategoryConfig.ID_AUDIO }) {
+                        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: 0) + 1
+                        existing.add(CategoryConfig.defaultAudioCategory(sortOrder = nextOrder))
+                        changed = true
+                    }
+                    prefs.edit().putBoolean(KEY_MIGRATED_AUDIO_CATEGORY, true).apply()
                 }
-                prefs.edit().putBoolean(KEY_MIGRATED_AUDIO_CATEGORY, true).apply()
+                if (!prefs.getBoolean(KEY_MIGRATED_TOOLS_CATEGORY, false)) {
+                    if (existing.none { it.id == CategoryConfig.ID_TOOLS }) {
+                        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: 0) + 1
+                        existing.add(CategoryConfig.defaultToolsCategory(sortOrder = nextOrder))
+                        changed = true
+                    }
+                    prefs.edit().putBoolean(KEY_MIGRATED_TOOLS_CATEGORY, true).apply()
+                }
+                if (changed) persistCategoriesLocked(existing)
             }
             if (prefs.getString(KEY_TIME_PRESETS_JSON, null).isNullOrBlank()) {
                 persistTimePresetsLocked(TimePreset.defaults())
@@ -1291,6 +1306,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_TIME_PRESETS_JSON = "time_presets_json"
         private const val KEY_CATEGORIES_JSON = "categories_json"
         private const val KEY_MIGRATED_AUDIO_CATEGORY = "migrated_audio_category_v1"
+        private const val KEY_MIGRATED_TOOLS_CATEGORY = "migrated_tools_category_v1"
         private const val KEY_RULES_JSON = "app_rules_json"
         private const val KEY_STATES_JSON = "app_states_json"
         private const val KEY_SIMULATION_BACKUP_JSON = "debug_simulation_backup_states_json"
