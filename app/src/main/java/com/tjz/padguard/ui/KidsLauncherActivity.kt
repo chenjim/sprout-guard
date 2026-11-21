@@ -348,7 +348,9 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         btnBannerAction.setOnClickListener {
-            if (store.isPermanentUnlocked) {
+            if (store.isDeviceFrozenEffective() && !store.isPermanentUnlocked) {
+                EmergencyCallDialog.showCallDialog(this, store)
+            } else if (store.isPermanentUnlocked) {
                 KioskController.setPermanentUnlocked(this, enabled = false)
                 KioskController.ensureActivityLockedIfGuardActive(this)
                 refreshCards()
@@ -951,7 +953,54 @@ class KidsLauncherActivity : AppCompatActivity() {
         val selectedCatName = selectedCategoryId?.let { store.getCategoryMap()[it]?.name } ?: "全部"
         val scenarioShort = store.describeActiveScenario(today)
 
+        val isFrozen = store.isDeviceFrozenEffective()
         val actions = listOf(
+            AppleMenuAction(
+                title = "整机停用锁（含学习全锁）",
+                iconRes = R.drawable.ic_parent_lock,
+                iconBgColorRes = R.color.apple_red,
+                valueText = if (isFrozen) "已停用" else "未停用",
+                valueColorRes = if (isFrozen) R.color.apple_red else R.color.ink_muted
+            ) {
+                if (isFrozen) {
+                    verifyPinThen("解除整机停用锁") {
+                        val opts = arrayOf("一直解开（直到我手动再锁）", "外出临时启用 2 小时后自动再锁", "外出临时启用 4 小时后自动再锁")
+                        AlertDialog.Builder(this)
+                            .setTitle("解除整机停用锁")
+                            .setItems(opts) { _, which ->
+                                store.deviceFrozenEnabled = false
+                                val nowSec = System.currentTimeMillis() / 1000L
+                                store.deviceFrozenAutoRelockEpochSec = when (which) {
+                                    1 -> nowSec + 2 * 3600L
+                                    2 -> nowSec + 4 * 3600L
+                                    else -> 0L
+                                }
+                                AuditLogStore.get(this).logEvent(
+                                    AuditEventType.POLICY_CHANGE,
+                                    "解除整机停用锁",
+                                    opts[which]
+                                )
+                                KioskController.syncEnforcementPolicies(this)
+                                Toast.makeText(this, "已解除整机停用（${opts[which]}）", Toast.LENGTH_LONG).show()
+                                refreshCards()
+                            }
+                            .setNegativeButton("取消", null)
+                            .show()
+                    }
+                } else {
+                    verifyPinThen("开启整机停用锁（仅留紧急呼叫）") {
+                        store.deviceFrozenEnabled = true
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "开启整机停用锁（含学习全锁）",
+                            "仅保留紧急呼叫，不随时间到期自动解除"
+                        )
+                        KioskController.syncEnforcementPolicies(this)
+                        Toast.makeText(this, "已开启整机停用锁：含学习在内全部锁定，仅留紧急呼叫", Toast.LENGTH_LONG).show()
+                        refreshCards()
+                    }
+                }
+            },
             AppleMenuAction(
                 title = "写作业模式（仅留学习）",
                 iconRes = R.drawable.ic_menu_focus,
@@ -1294,7 +1343,14 @@ class KidsLauncherActivity : AppCompatActivity() {
         val inSleep = sleepCfg.isInSleepWindow(minuteOfDay) && store.sleepBypassUntilEpochSec <= nowEpoch
         val singleFocus = store.getSingleAppFocus()
 
+        val isFrozen = store.isDeviceFrozenEffective(nowEpoch)
         when {
+            isFrozen && !store.isPermanentUnlocked -> {
+                llStatusBanner.visibility = View.VISIBLE
+                tvPermissionBanner.text = "整机停用中（含学习已全锁）· 仅支持紧急呼叫，到点不自动解开"
+                btnBannerAction.visibility = View.VISIBLE
+                btnBannerAction.text = "紧急呼叫"
+            }
             protectionTier == KioskController.ProtectionTier.NOT_READY && !store.isPermanentUnlocked -> {
                 llStatusBanner.visibility = View.VISIBLE
                 tvPermissionBanner.text = "青芽守护尚未开启守护模式，点击选择「轻量辅助」或「企业强力锁定」。"
@@ -1345,7 +1401,9 @@ class KidsLauncherActivity : AppCompatActivity() {
         val states = store.getAllStates()
         val allRules = store.getAllRules()
 
-        val sourceRules: List<AppRule> = if (singleFocus.active && singleFocus.packageName.isNotBlank() && !store.isPermanentUnlocked) {
+        val sourceRules: List<AppRule> = if (isFrozen && !store.isPermanentUnlocked) {
+            emptyList()
+        } else if (singleFocus.active && singleFocus.packageName.isNotBlank() && !store.isPermanentUnlocked) {
             val existing = allRules[singleFocus.packageName]
             listOf(
                 existing?.copy(allowedInLauncher = true) ?: AppRule(

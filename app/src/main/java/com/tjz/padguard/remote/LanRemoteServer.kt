@@ -98,6 +98,9 @@ class LanRemoteServer(private val appContext: Context) {
                 method == "GET" && path == "/api/challenge" -> {
                     Triple("200 OK", "application/json; charset=utf-8", handleChallenge())
                 }
+                method == "GET" && path == "/api/peers" -> {
+                    Triple("200 OK", "application/json; charset=utf-8", handlePeers())
+                }
                 method == "POST" && path == "/api/login" -> {
                     Triple("200 OK", "application/json; charset=utf-8", handleLogin(bodyStr))
                 }
@@ -119,6 +122,23 @@ class LanRemoteServer(private val appContext: Context) {
             out.write(respBytes)
             out.flush()
         }
+    }
+
+    private fun handlePeers(): String {
+        val arr = org.json.JSONArray()
+        LanNsdDiscoveryManager.listPeers().forEach { peer ->
+            arr.put(JSONObject().apply {
+                put("name", peer.deviceModel)
+                put("appVersion", peer.appVersion)
+                put("host", peer.host)
+                put("port", peer.port)
+                put("url", peer.baseUrl())
+            })
+        }
+        return JSONObject().apply {
+            put("ok", true)
+            put("peers", arr)
+        }.toString()
     }
 
     private fun handleChallenge(): String {

@@ -8,6 +8,7 @@ import java.time.LocalDate
 
 sealed class BlockReason {
     data object NotAllowlisted : BlockReason()
+    data object DeviceFrozen : BlockReason()
     data object HomeworkStudyOnly : BlockReason()
     data class SingleAppFocusOnly(val focusAppLabel: String) : BlockReason()
     data class SleepTime(val windowDesc: String) : BlockReason()
@@ -28,6 +29,27 @@ data class AppEvaluation(
 )
 
 object SessionStateMachine {
+
+    /**
+     * 最高优先级「整机停用锁（含学习全部锁定，仅留紧急呼叫）」约束：
+     * - 优先级高于单应用专注、写作业模式、睡眠时段与一切临时加时；
+     * - 开启后不随到点或跨日自动解除，只能由家长显式解锁。
+     */
+    fun applyDeviceFreezeCap(
+        eval: AppEvaluation,
+        deviceFrozen: Boolean,
+        isForegroundTick: Boolean
+    ): AppEvaluation {
+        if (!deviceFrozen) return eval
+        return eval.copy(
+            isAllowedNow = false,
+            blockReason = BlockReason.DeviceFrozen,
+            effectiveRemainingSec = 0,
+            shouldWarnHeadsUp = false,
+            justTriggeredFuse = isForegroundTick,
+            isUnlimitedAndFree = false
+        )
+    }
 
     /**
      * 叠加「写作业专注模式（一键仅留学习）」约束（纯函数，便于 JVM 单测验证）：

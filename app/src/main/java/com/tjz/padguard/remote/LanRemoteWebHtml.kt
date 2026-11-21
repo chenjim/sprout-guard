@@ -84,6 +84,9 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
         <button class="btn btn-soft" style="width:auto;white-space:nowrap" onclick="switchScenario()">切换情景</button>
       </div>
       <div class="row" style="margin-bottom:10px">
+        <button class="btn btn-primary" id="btnFreeze" onclick="toggleFreeze()" style="background:#1C1C1E">一键整机停用锁（含学习全锁）</button>
+      </div>
+      <div class="row" style="margin-bottom:10px">
         <button class="btn btn-primary" id="btnHomework" onclick="toggleHomework()" style="background:var(--green)">一键写作业模式（仅留学习）</button>
       </div>
       <div class="row">
@@ -100,6 +103,9 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
       <label class="chk"><input type="checkbox" id="chkExcludeShared" checked> 远程加时不计入分类/共享总时长池</label>
       <div id="appList"></div>
     </div>
+
+    <div class="sec">同 Wi-Fi 自动发现的其他青芽设备</div>
+    <div class="card" id="peerList" style="font-size:13px;color:var(--sub)">正在发现局域网设备...</div>
 
     <div class="sec">今日最近审计日志</div>
     <div class="card" id="logList" style="font-size:12.5px;line-height:1.65;color:var(--sub)"></div>
@@ -123,7 +129,7 @@ function randHex(n){const a=new Uint8Array(n);for(let i=0;i<n;i++)a[i]=Math.floo
 function encryptEnv(keyBytes,obj,seq){const iv=randHex(12),ct=toHex(xorStream(keyBytes,iv,enc.encode(JSON.stringify(obj)))),mac=toHex(hmacBytes(keyBytes,iv+':'+seq+':'+ct));return{iv,seq,ct,mac}}
 function decryptEnv(keyBytes,env){const exp=toHex(hmacBytes(keyBytes,env.iv+':'+env.seq+':'+env.ct));if(exp!==env.mac)throw new Error('密文校验失败');return JSON.parse(dec.decode(xorStream(keyBytes,env.iv,fromHex(env.ct))))}
 
-let sessionId='',sessionKey=null,seqNo=1,homeworkOn=false;
+let sessionId='',sessionKey=null,seqNo=1,homeworkOn=false,deviceFrozen=false;
 function showToast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2200)}
 (()=>{const m=location.hash.match(/k=([A-Za-z0-9]+)/);if(m)document.getElementById('inSecret').value=m[1]})();
 
@@ -181,6 +187,13 @@ async function refreshStatus(){
   const bh=document.getElementById('btnHomework');
   bh.textContent=homeworkOn?'结束写作业模式（当前仅留学习）':'一键写作业模式（仅留学习）';
   bh.style.background=homeworkOn?'var(--orange)':'var(--green)';
+  deviceFrozen=!!d.deviceFrozen;
+  const bf=document.getElementById('btnFreeze');
+  bf.textContent=deviceFrozen?'解除整机停用锁（当前含学习全锁）':'一键整机停用锁（含学习全锁）';
+  bf.style.background=deviceFrozen?'var(--red)':'#1C1C1E';
+  const pl=document.getElementById('peerList');
+  const peers=d.lanPeers||[];
+  pl.innerHTML=peers.length?peers.map(p=>'<div class="app-row"><div><div class="app-name">'+p.name+' '+(p.appVersion||'')+'</div><div class="app-meta">'+p.url+'</div></div><a class="mini-btn" style="text-decoration:none" href="'+p.url+'" target="_blank">打开</a></div>').join(''):'暂未发现同 Wi-Fi 下其他开启局域网远程的青芽设备';
   const fr=document.getElementById('focusRow');
   if(d.singleFocusActive){fr.classList.remove('hide');document.getElementById('btnClearFocus').textContent='结束专注（'+d.singleFocusLabel+'）'}else{fr.classList.add('hide')}
   const al=document.getElementById('appList');al.innerHTML='';
@@ -193,6 +206,7 @@ async function refreshStatus(){
   const ll=document.getElementById('logList');
   ll.innerHTML=(d.recentLogs||[]).map(l=>'<div><b>'+l.time+'</b> '+l.title+(l.detail?' · '+l.detail:'')+'</div>').join('')||'暂无日志';
 }
+function toggleFreeze(){rpc({action:'set_device_freeze',enabled:!deviceFrozen})}
 function toggleHomework(){rpc({action:'set_homework_mode',enabled:!homeworkOn})}
 function bonusApp(pkg,min){const ex=document.getElementById('chkExcludeShared').checked;rpc({action:'grant_bonus',packageName:pkg,minutes:min,excludeShared:ex})}
 function focusApp(pkg){rpc({action:'set_single_focus',packageName:pkg,unlimited:true})}

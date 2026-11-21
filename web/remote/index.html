@@ -40,20 +40,25 @@ input,select,textarea{width:100%;padding:12px 14px;border:1px solid var(--line);
 .banner{background:#E5F1FF;color:var(--blue);border-radius:14px;padding:10px 14px;font-size:12.5px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:8px}
 .warn-banner{background:#FFF4E5;color:#B25E00;border-radius:14px;padding:10px 14px;font-size:12.5px;margin-bottom:12px}
 .link-btn{background:none;border:none;color:var(--blue);font-size:12.5px;font-weight:600;cursor:pointer;padding:4px 0}
+.dev-tabs{display:flex;gap:8px;overflow-x:auto;padding-bottom:8px;margin-bottom:8px;-webkit-overflow-scrolling:touch}
+.dev-tab{border:none;border-radius:999px;padding:7px 13px;font-size:13px;font-weight:600;cursor:pointer;background:#E5E5EA;color:var(--ink);white-space:nowrap}
+.dev-tab.active{background:var(--blue);color:#fff}
+.dev-tab.add{background:#E5F1FF;color:var(--blue)}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="top">
     <div>
-      <div class="title">青芽守护 · 在线远程控制</div>
+      <div class="title">青芽守护 · 多设备远程控制</div>
       <div class="sub" id="devSub">GitLab Pages 固定在线版 · 端到端加密</div>
     </div>
     <div style="display:flex;gap:6px">
       <button class="mini-btn hide" id="btnRefresh" onclick="refreshStatus()">刷新</button>
-      <button class="mini-btn hide" id="btnSwitchDev" style="background:#EFEFF4;color:var(--ink)" onclick="openPairBox()">切换设备</button>
     </div>
   </div>
+
+  <div id="devTabs" class="dev-tabs hide"></div>
 
   <div id="updateBanner" class="banner hide">
     <span id="updateText">发现新版在线控制台</span>
@@ -99,6 +104,12 @@ input,select,textarea{width:100%;padding:12px 14px;border:1px solid var(--line);
         <button class="btn btn-soft" style="width:auto;white-space:nowrap" onclick="switchScenario()">切换情景</button>
       </div>
       <div class="row" style="margin-bottom:10px">
+        <button class="btn btn-primary" id="btnFreeze" onclick="toggleFreeze()" style="background:#1C1C1E">一键整机停用锁（含学习全锁 · 仅留紧急呼叫）</button>
+      </div>
+      <div id="exclusiveRow" class="row hide" style="margin-bottom:10px">
+        <button class="btn btn-soft" onclick="activateOnlyCurrentDevice()">仅启用当前设备（其余设备一键整机停用）</button>
+      </div>
+      <div class="row" style="margin-bottom:10px">
         <button class="btn btn-primary" id="btnHomework" onclick="toggleHomework()" style="background:var(--green)">一键写作业模式（仅留学习）</button>
       </div>
       <div class="row">
@@ -123,9 +134,10 @@ input,select,textarea{width:100%;padding:12px 14px;border:1px solid var(--line);
 <div class="toast" id="toast"></div>
 
 <script>
-const CONSOLE_VERSION = '3.19.0';
-const CONSOLE_VER_CODE = 235;
-const STORAGE_KEY = 'sprout_remote_cfg_v1';
+const CONSOLE_VERSION = '3.20.0';
+const CONSOLE_VER_CODE = 236;
+const STORAGE_KEY_V1 = 'sprout_remote_cfg_v1';
+const STORAGE_KEY_V2 = 'sprout_remote_devices_v2';
 
 const SHA256=(()=>{const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
 function rotr(x,n){return(x>>>n)|(x<<(32-n))}
@@ -168,13 +180,55 @@ function mqttConnectPkt(cid,u,p){let f=2;if(u)f|=128;if(p)f|=64;const vh=cat(utf
 function mqttSubPkt(pid,topic){const body=cat(new Uint8Array([(pid>>8)&255,pid&255]),utf8Field(topic),new Uint8Array([0]));return cat(new Uint8Array([0x82]),encRemLen(body.length),body)}
 function mqttPubPkt(topic,msg){const body=cat(utf8Field(topic),enc.encode(msg));return cat(new Uint8Array([0x30]),encRemLen(body.length),body)}
 
-let CFG=null,ws=null,e2eeKey=null,pending=new Map(),pingTimer=null,homeworkOn=false,connecting=false;
+let DEVICES=[],ACTIVE_IDX=0,CFG=null,ws=null,e2eeKey=null,lastPin='',pending=new Map(),pingTimer=null,homeworkOn=false,deviceFrozen=false,connecting=false;
 
-function showToast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2400)}
+function showToast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
+
+function saveDevices(){
+  try{localStorage.setItem(STORAGE_KEY_V2,JSON.stringify({activeIdx:ACTIVE_IDX,devices:DEVICES}))}catch(_){}
+}
+
+function upsertDevice(cfg){
+  const idx=DEVICES.findIndex(d=>d.cmdTopic===cfg.cmdTopic);
+  if(idx>=0){DEVICES[idx]=Object.assign({},DEVICES[idx],cfg);ACTIVE_IDX=idx}
+  else{DEVICES.push(cfg);ACTIVE_IDX=DEVICES.length-1}
+  saveDevices();
+  renderDeviceTabs();
+}
+
+function renderDeviceTabs(){
+  const bar=document.getElementById('devTabs');
+  if(!DEVICES.length){bar.classList.add('hide');return}
+  bar.classList.remove('hide');
+  bar.innerHTML='';
+  DEVICES.forEach((d,i)=>{
+    const b=document.createElement('button');
+    b.className='dev-tab'+(i===ACTIVE_IDX?' active':'');
+    b.textContent=(d.device||('设备'+(i+1)));
+    b.onclick=()=>selectDevice(i);
+    bar.appendChild(b);
+  });
+  const add=document.createElement('button');
+  add.className='dev-tab add';
+  add.textContent='+ 添加设备';
+  add.onclick=()=>openPairBox();
+  bar.appendChild(add);
+  const exRow=document.getElementById('exclusiveRow');
+  if(exRow){if(DEVICES.length>=2)exRow.classList.remove('hide');else exRow.classList.add('hide')}
+}
+
+function selectDevice(idx){
+  if(idx<0||idx>=DEVICES.length)return;
+  ACTIVE_IDX=idx;saveDevices();renderDeviceTabs();
+  if(ws)try{ws.close()}catch(_){}
+  applyConfig(DEVICES[idx],false);
+  if(lastPin){document.getElementById('inPin').value=lastPin;connectMqtt()}
+}
 
 function applyConfig(cfg,save){
   CFG=cfg;
-  if(save){try{localStorage.setItem(STORAGE_KEY,JSON.stringify(cfg))}catch(_){}}
+  if(save)upsertDevice(cfg);
+  else renderDeviceTabs();
   const devName=cfg.device||'青芽守护设备';
   const preset=cfg.preset||'MQTT';
   document.getElementById('devSub').textContent=devName+' · '+preset+' · 控制台 v'+CONSOLE_VERSION;
@@ -187,8 +241,9 @@ function applyConfig(cfg,save){
     inPin.placeholder='输入 6 位家长 PIN 密码（输满自动连接）';
   }
   document.getElementById('pairBox').classList.add('hide');
+  document.getElementById('dashBox').classList.add('hide');
+  document.getElementById('btnRefresh').classList.add('hide');
   document.getElementById('loginBox').classList.remove('hide');
-  document.getElementById('btnSwitchDev').classList.remove('hide');
 }
 
 function openPairBox(){
@@ -227,6 +282,7 @@ function connectMqtt(){
   const pin=document.getElementById('inPin').value.trim();
   const errEl=document.getElementById('loginErr');errEl.textContent='';
   if(!pin){errEl.textContent='请输入家长密码';return}
+  lastPin=pin;
   connecting=true;
   const pinHash=toHex(SHA256.digest(enc.encode(CFG.pinSalt+':'+pin)));
   e2eeKey=SHA256.digest(enc.encode('SproutTime-MQTT-E2EE-v1:'+pinHash+':'+CFG.channelKey));
@@ -330,6 +386,10 @@ async function refreshStatus(){
   homeworkOn=!!d.homeworkStudyOnly;
   bh.textContent=homeworkOn?'结束写作业模式（当前仅留学习）':'一键写作业模式（仅留学习）';
   bh.style.background=homeworkOn?'var(--orange)':'var(--green)';
+  deviceFrozen=!!d.deviceFrozen;
+  const bf=document.getElementById('btnFreeze');
+  bf.textContent=deviceFrozen?'解除整机停用锁（当前含学习全锁）':'一键整机停用锁（含学习全锁 · 仅留紧急呼叫）';
+  bf.style.background=deviceFrozen?'var(--red)':'#1C1C1E';
   const fr=document.getElementById('focusRow');
   if(d.singleFocusActive){fr.classList.remove('hide');document.getElementById('btnClearFocus').textContent='结束专注（'+d.singleFocusLabel+'）'}else{fr.classList.add('hide')}
   const al=document.getElementById('appList');al.innerHTML='';
@@ -343,32 +403,83 @@ async function refreshStatus(){
   ll.innerHTML=(d.recentLogs||[]).map(l=>'<div><b>'+l.time+'</b> '+l.title+(l.detail?' · '+l.detail:'')+'</div>').join('')||'暂无日志';
 }
 
+function toggleFreeze(){
+  if(deviceFrozen){
+    sendRpc({action:'set_device_freeze',enabled:false,tempUnlockMinutes:0});
+  }else{
+    sendRpc({action:'set_device_freeze',enabled:true});
+  }
+}
 function toggleHomework(){sendRpc({action:'set_homework_mode',enabled:!homeworkOn})}
+function sendOneShotMqtt(targetCfg,pin,payload){
+  return new Promise(resolve=>{
+    try{
+      const pHash=toHex(SHA256.digest(enc.encode(targetCfg.pinSalt+':'+pin)));
+      const k=SHA256.digest(enc.encode('SproutTime-MQTT-E2EE-v1:'+pHash+':'+targetCfg.channelKey));
+      const s=new WebSocket(targetCfg.wss,'mqtt');
+      s.binaryType='arraybuffer';
+      const done=ok=>{try{s.close()}catch(_){}resolve(ok)};
+      const to=setTimeout(()=>done(false),6000);
+      s.onopen=()=>s.send(mqttConnectPkt('st_ex_'+randHex(4),targetCfg.user||'',targetCfg.pass||''));
+      s.onmessage=ev=>{
+        const b=new Uint8Array(ev.data);
+        if((b[0]>>4)===2){
+          const reqId=randHex(6),seq=Date.now(),iv=randHex(12);
+          const ct=toHex(xorStream(k,iv,enc.encode(JSON.stringify(payload))));
+          const mac=toHex(hmac(k,iv+':'+seq+':'+ct));
+          s.send(mqttPubPkt(targetCfg.cmdTopic,JSON.stringify({reqId,iv,seq,ct,mac})));
+          setTimeout(()=>{clearTimeout(to);done(true)},450);
+        }
+      };
+      s.onerror=()=>{clearTimeout(to);done(false)};
+    }catch(_){resolve(false)}
+  });
+}
+async function activateOnlyCurrentDevice(){
+  if(DEVICES.length<2||!lastPin)return;
+  showToast('正在启用当前设备并停用其余设备...');
+  await sendRpc({action:'set_device_freeze',enabled:false,tempUnlockMinutes:0},true);
+  const others=DEVICES.filter((_,i)=>i!==ACTIVE_IDX);
+  await Promise.all(others.map(d=>sendOneShotMqtt(d,lastPin,{action:'set_device_freeze',enabled:true})));
+  showToast('已启用「'+(CFG.device||'当前设备')+'」，并向其余 '+others.length+' 台设备下发整机停用锁');
+  refreshStatus();
+}
 function bonusApp(pkg,min){sendRpc({action:'grant_bonus',packageName:pkg,minutes:min,excludeShared:document.getElementById('chkExcludeShared').checked})}
 function focusApp(pkg){sendRpc({action:'set_single_focus',packageName:pkg,unlimited:true})}
 function switchScenario(){sendRpc({action:'switch_scenario',scenarioId:document.getElementById('selScenario').value})}
 
 (function init(){
-  let loaded=null;
+  try{
+    const rawV2=localStorage.getItem(STORAGE_KEY_V2);
+    if(rawV2){
+      const parsed=JSON.parse(rawV2);
+      if(parsed&&Array.isArray(parsed.devices)){
+        DEVICES=parsed.devices.filter(d=>d&&d.wss&&d.cmdTopic);
+        ACTIVE_IDX=Math.min(Math.max(0,parsed.activeIdx||0),Math.max(0,DEVICES.length-1));
+      }
+    }else{
+      const rawV1=localStorage.getItem(STORAGE_KEY_V1);
+      if(rawV1){
+        const one=JSON.parse(rawV1);
+        if(one&&one.wss&&one.cmdTopic){DEVICES=[one];ACTIVE_IDX=0;saveDevices()}
+      }
+    }
+  }catch(_){}
+
   if(location.hash&&location.hash.includes('cfg=')){
     try{
-      loaded=parseCfgFromHashOrText(location.hash);
-      if(loaded){
-        applyConfig(loaded,true);
+      const incoming=parseCfgFromHashOrText(location.hash);
+      if(incoming){
+        upsertDevice(incoming);
         try{history.replaceState(null,'',location.pathname+location.search)}catch(_){}
+        showToast('已添加设备：'+(incoming.device||'青芽设备'));
       }
     }catch(_){}
   }
-  if(!loaded){
-    try{
-      const saved=localStorage.getItem(STORAGE_KEY);
-      if(saved){
-        const obj=JSON.parse(saved);
-        if(obj&&obj.wss&&obj.cmdTopic){loaded=obj;applyConfig(obj,false)}
-      }
-    }catch(_){}
-  }
-  if(!loaded){
+
+  if(DEVICES.length){
+    applyConfig(DEVICES[ACTIVE_IDX],false);
+  }else{
     openPairBox();
   }
   // 检查 GitLab Pages 最新部署版本，支持热提示刷新

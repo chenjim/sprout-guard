@@ -424,6 +424,10 @@ class UsageMonitorService : Service() {
         KioskController.syncEnforcementPolicies(this)
 
         val reasonText = when (reason) {
+            is BlockReason.DeviceFrozen ->
+                "设备已开启「整机停用锁」，所有应用（含学习）已暂停，仅保留紧急呼叫，需家长手动解开"
+            is BlockReason.HomeworkStudyOnly ->
+                "当前处于「写作业专注模式」，仅开放「学习」分类应用"
             is BlockReason.SingleAppFocusOnly ->
                 "当前处于「单应用专注锁定」模式，仅允许使用「${reason.focusAppLabel}」"
             is BlockReason.SleepTime ->
@@ -550,9 +554,11 @@ class UsageMonitorService : Service() {
             if (!srv.isRunning()) {
                 srv.start(store.lanRemotePort)
             }
+            com.tjz.padguard.remote.LanNsdDiscoveryManager.start(applicationContext, store.lanRemotePort)
         } else {
             lanRemoteServer?.stop()
             lanRemoteServer = null
+            com.tjz.padguard.remote.LanNsdDiscoveryManager.stop()
         }
 
         val mqttCfg = store.getMqttRemoteConfig()
