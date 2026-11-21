@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.AlarmClock
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 
@@ -143,6 +144,47 @@ object OemCompatibility {
             )?.activityInfo?.packageName
         }.getOrNull()
         return settingsPkg != null && pkg == settingsPkg
+    }
+
+    private val KNOWN_CLOCK_PACKAGES = listOf(
+        "com.android.deskclock",
+        "com.google.android.deskclock",
+        "com.sec.android.app.clockpackage",
+        "com.coloros.alarmclock",
+        "com.oneplus.deskclock",
+        "com.huawei.deskclock",
+        "com.hihonor.deskclock",
+        "com.vivo.alarmclock",
+        "com.zui.deskclock"
+    )
+
+    /** 动态解析各品牌系统的默认时钟 App（小米/谷歌/三星/OPPO/华为/vivo/联想等通用） */
+    fun resolveDefaultClockPackage(context: Context): String? {
+        val pm = context.packageManager
+        val probeActions = listOf(
+            AlarmClock.ACTION_SHOW_ALARMS,
+            AlarmClock.ACTION_SHOW_TIMERS,
+            AlarmClock.ACTION_SET_ALARM
+        )
+        for (action in probeActions) {
+            val resolved = runCatching {
+                pm.resolveActivity(Intent(action), PackageManager.MATCH_DEFAULT_ONLY)
+                    ?.activityInfo?.packageName
+            }.getOrNull()
+            if (!resolved.isNullOrBlank() &&
+                resolved != context.packageName &&
+                resolved != "android" &&
+                pm.getLaunchIntentForPackage(resolved) != null
+            ) {
+                return resolved
+            }
+        }
+        for (pkg in KNOWN_CLOCK_PACKAGES) {
+            if (pm.getLaunchIntentForPackage(pkg) != null) {
+                return pkg
+            }
+        }
+        return null
     }
 
     fun applyXiaomiNavigationBarIfApplicable(context: Context, hideButtons: Boolean) {
