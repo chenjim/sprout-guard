@@ -985,17 +985,17 @@
     <section class="section" id="install">
       <div class="section-header">
         <h2>快速安装与 Device Owner 激活</h2>
-        <p>首次部署需通过电脑 ADB 授予设备所有者权限（仅需 1 分钟，全程免翻墙，后续支持 App 内静默 OTA 自动升级）</p>
+        <p>首次部署需通过电脑 ADB 授予设备所有者权限（仅需 1 分钟，后续支持 App 内静默 OTA 自动升级）</p>
       </div>
 
       <!-- AI Agent 专属大卡片 -->
       <div class="agent-hero-card">
         <div class="agent-top-row">
           <div class="agent-title-group">
-            <span class="guide-tag" style="background:rgba(52,199,89,0.14);color:#1E8E3E;">最推荐 · 零基础 AI Agent 全自动代办 · 全程免翻墙</span>
+            <span class="guide-tag" style="background:rgba(52,199,89,0.14);color:#1E8E3E;">最推荐 · 零基础 AI Agent 全自动代办</span>
             <h3>不会命令行？交给 WorkBuddy 等桌面 AI 助手全自动搞定</h3>
             <p>
-              不需要手动装 Android Studio / Homebrew / 配环境变量，也<strong>不需要翻墙</strong>。Prompt 会让 AI 自动从国内直连 CDN 下载约 7MB 官方绿色版 ADB 并直接运行，带你 1 分钟完成安装与 Device Owner 激活。
+              不需要手动装 Android Studio / Homebrew / 配环境变量。Prompt 会让 AI 自动从官方 CDN 下载约 7MB 绿色版 ADB 并直接运行，带你 1 分钟完成安装与 Device Owner 激活。
             </p>
           </div>
         </div>
@@ -1007,7 +1007,7 @@
               第 1 步：电脑还没有桌面 AI 助手？先安装腾讯官方 WorkBuddy
             </div>
             <div style="font-size:13px;color:#6E6E73;">
-              支持 Windows / Mac，国内直连免翻墙、免配置。装好打开后，用数据线连上手机/平板，再点下方绿色按钮复制 Prompt 发给它即可。
+              支持 Windows / Mac，开箱即用、免复杂配置。装好打开后，用数据线连上手机/平板，再点下方绿色按钮复制 Prompt 发给它即可。
             </div>
           </div>
           <a href="https://www.workbuddy.cn/" target="_blank" rel="noopener" class="btn-primary" style="white-space:nowrap;">
@@ -1292,9 +1292,9 @@ ${apkBlock}
 
 【请你按以下 6 步依次执行】
 
-### 第 1 步：零门槛准备绿色免安装 ADB（免翻墙、免配环境变量）
+### 第 1 步：零门槛准备绿色免安装 ADB（即下即用、免配环境变量）
 1. 先检查当前系统是否已有 \`adb\`（执行 \`adb version\`）。若已有，直接记录 \`ADB=adb\` 并跳到第 2 步。
-2. 若未安装，**严禁要求我安装 Android Studio，也不要依赖容易失败的 Homebrew / winget**！请直接从 Google 国内直连 CDN 下载约 7MB 官方绿色版压缩包到临时目录解压即用（完全不需要翻墙，也不污染系统 PATH）：
+2. 若未安装，**严禁要求我安装 Android Studio，也不要依赖容易失败的 Homebrew / winget**！请直接从官方 CDN 下载约 7MB 绿色版压缩包到临时目录解压即用（即下即用，不污染系统 PATH）：
    - **Windows (PowerShell)**：
      - 优先下载 \`https://googledownloads.cn/android/repository/platform-tools-latest-windows.zip\`（若失败换 \`https://dl.google.com/android/repository/platform-tools-latest-windows.zip\`）到 \`$env:TEMP\\sprout-adb.zip\`；
      - 用 \`Expand-Archive -Force\` 解压到 \`$env:TEMP\\sprout-adb\`；
@@ -1352,10 +1352,10 @@ ${downloadStep}
       const metaEl = document.getElementById('prompt-meta-label');
       const copyBtn = document.getElementById('btn-copy-agent-prompt');
       if (release && release.versionName) {
-        metaEl.textContent = `已自动注入最新版 v${release.versionName}（Build ${release.versionCode || ''}）直链与 SHA-256 · 免翻墙自动下载绿色 ADB`;
+        metaEl.textContent = `已自动注入最新版 v${release.versionName}（Build ${release.versionCode || ''}）直链与 SHA-256 · 自动下载绿色 ADB`;
         copyBtn.textContent = `📋 第 2 步：一键复制完整 Prompt（含 v${release.versionName} 直链）`;
       } else {
-        metaEl.textContent = 'agent-setup-prompt.md · 免翻墙自动下载绿色 ADB 并拉取最新版 APK';
+        metaEl.textContent = 'agent-setup-prompt.md · 自动下载绿色 ADB 并拉取最新版 APK';
       }
     }
 

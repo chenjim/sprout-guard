@@ -1,6 +1,6 @@
 # AI Agent 一键安装与授权指南（适用于 WorkBuddy / Cursor / Claude Code / Antigravity）
 
-> 不会用命令行、电脑没装 ADB 也没关系！下载腾讯官方桌面 AI 助手 **[WorkBuddy（官网直达 ↗）](https://www.workbuddy.cn/)**（支持 Windows / Mac，免翻墙），用数据线连上 Android 手机或平板，把下方 **Prompt** 完整复制发给它，它会自动从国内直连 CDN 下载约 7MB 官方绿色版 ADB（免翻墙、免配环境变量）、下载最新版青芽 APK、校验 SHA-256 并一步步带你完成 Device Owner 激活。
+> 不会用命令行、电脑没装 ADB 也没关系！下载腾讯官方桌面 AI 助手 **[WorkBuddy（官网直达 ↗）](https://www.workbuddy.cn/)**（支持 Windows / Mac），用数据线连上 Android 手机或平板，把下方 **Prompt** 完整复制发给它，它会自动从官方 CDN 下载约 7MB 绿色版 ADB（即下即用、免配环境变量）、下载最新版青芽 APK、校验 SHA-256 并一步步带你完成 Device Owner 激活。
 >
 > **在线门户一键复制（已自动注入最新版直链）**：<https://altjz.gitlab.io/apk-dist/#install>  
 > **纯文本 Prompt 公开直链**：<https://altjz.gitlab.io/apk-dist/agent-setup-prompt.md>
@@ -29,9 +29,9 @@
 
 【请你按以下 6 步依次执行】
 
-### 第 1 步：零门槛准备绿色免安装 ADB（免翻墙、免配环境变量）
+### 第 1 步：零门槛准备绿色免安装 ADB（即下即用、免配环境变量）
 1. 先检查当前系统是否已有 `adb`（执行 `adb version`）。若已有，直接记录 `ADB=adb` 并跳到第 2 步。
-2. 若未安装，**严禁要求我安装 Android Studio，也不要依赖容易失败的 Homebrew / winget**！请直接从 Google 国内直连 CDN 下载约 7MB 官方绿色版压缩包到临时目录解压即用（完全不需要翻墙，也不污染系统 PATH）：
+2. 若未安装，**严禁要求我安装 Android Studio，也不要依赖容易失败的 Homebrew / winget**！请直接从官方 CDN 下载约 7MB 绿色版压缩包到临时目录解压即用（即下即用，不污染系统 PATH）：
    - **Windows (PowerShell)**：
      - 优先下载 `https://googledownloads.cn/android/repository/platform-tools-latest-windows.zip`（若失败换 `https://dl.google.com/android/repository/platform-tools-latest-windows.zip`）到 `$env:TEMP\sprout-adb.zip`；
      - 用 `Expand-Archive -Force` 解压到 `$env:TEMP\sprout-adb`；
@@ -101,8 +101,8 @@
 
 ## 常见问题速查
 
-- **下载 ADB 需要翻墙吗？**
-  不需要！Prompt 已内置 Google 国内直连官方 CDN（`googledownloads.cn`）的 7MB 绿色免安装包，AI 会自动下载解压到临时目录运行，无需翻墙、无需安装 Homebrew / Android Studio，也不用配置环境变量。
+- **需要手动安装 Android Studio 或配置环境变量吗？**
+  不需要！Prompt 已内置官方 CDN（`googledownloads.cn`）的 7MB 绿色免安装包，AI 会自动下载解压到临时目录运行，无需安装 Homebrew / Android Studio，也不会修改系统环境变量。
 - **激活后不想用了怎么卸载？**
   无需连电脑！直接进入 App「家长 → 系统与安全 → 解除 Device Owner 管控以允许卸载」，点一次即可彻底释放所有限制并像普通软件一样卸载。
 - **为什么激活前要退账号？**

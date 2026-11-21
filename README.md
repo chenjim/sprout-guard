@@ -65,12 +65,12 @@
 
 ## 快速安装与授权（2 种方式）
 
-### 方式一：AI Agent 低门槛一键代办（最推荐，适合非技术家长，全程免翻墙）
+### 方式一：AI Agent 低门槛一键代办（最推荐，适合非技术家长）
 
-如果电脑还没有桌面 AI 助手，可先免费安装腾讯官方 **[WorkBuddy（官网直达 ↗）](https://www.workbuddy.cn/)**（支持 Windows / Mac，免翻墙），或使用 Cursor / Claude Code / Antigravity：
+如果电脑还没有桌面 AI 助手，可先免费安装腾讯官方 **[WorkBuddy（官网直达 ↗）](https://www.workbuddy.cn/)**（支持 Windows / Mac），或使用 Cursor / Claude Code / Antigravity：
 1. 用数据线把手机/平板连上电脑；
 2. 打开在线门户 [一键复制 Prompt](https://altjz.gitlab.io/apk-dist/#install)（或 [`docs/AGENT_SETUP_PROMPT.md`](docs/AGENT_SETUP_PROMPT.md)）发给 Agent；
-3. Agent 会自动从国内直连 CDN 下载约 7MB 官方绿色版 `adb`（无需翻墙、无需安装 Homebrew / Android Studio）、自动识别设备品牌、手把手引导你打开对应开关并完成安装与 Device Owner 授权。
+3. Agent 会自动从官方 CDN 下载约 7MB 绿色版 `adb`（无需安装 Homebrew / Android Studio）、自动识别设备品牌、手把手引导你打开对应开关并完成安装与 Device Owner 授权。
 
 ### 方式二：命令行一键脚本
 
