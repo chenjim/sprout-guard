@@ -1,0 +1,706 @@
+package com.tjz.padguard.remote
+
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import com.tjz.padguard.audit.AuditEventType
+import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.policy.PolicyStore
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+/**
+ * 方案 A（主推）：微信公众平台「官方测试号」零服务器推送客户端 + 统一微信通知调度器
+ * - 直连腾讯官方 https://api.weixin.qq.com，无需第三方服务、无需家长装额外 App；
+ * - 使用 stable_token 获取稳定凭据（多台孩子设备同时使用不会互相顶掉 token）；
+ * - 支持平板一键生成官方临时二维码 + 有限轮询关注者列表自动回填 OpenID（零复制粘贴）；
+ * - 自动读取并解析测试号模板字段（{{xxx.DATA}}），无需手填 template_id 即可自动匹配；
+ * - 严格剥离控制台 URL 中的 #cfg / #k 片段，绝不泄露 E2EE 密钥。
+ */
+object WeChatOfficialPushClient {
+
+    const val SANDBOX_LOGIN_URL = "https://mp.weixin.qq.com/debug/cgi-bin/sandbox?t=sandbox/login"
+    const val API_STABLE_TOKEN = "https://api.weixin.qq.com/cgi-bin/stable_token"
+    const val API_QRCODE_CREATE = "https://api.weixin.qq.com/cgi-bin/qrcode/create"
+    const val API_USER_GET = "https://api.weixin.qq.com/cgi-bin/user/get"
+    const val API_TEMPLATE_LIST = "https://api.weixin.qq.com/cgi-bin/template/get_all_private_template"
+    const val API_TEMPLATE_SEND = "https://api.weixin.qq.com/cgi-bin/message/template/send"
+
+    const val RECOMMENDED_TEMPLATE_TITLE = "青芽守护提醒"
+    const val RECOMMENDED_TEMPLATE_BODY =
+        "事项：{{title.DATA}}\n设备：{{device.DATA}}\n详情：{{detail.DATA}}\n时间：{{time.DATA}}"
+
+    private const val CONNECT_TIMEOUT_MS = 10_000
+    private const val READ_TIMEOUT_MS = 12_000
+    private const val MAX_URL_LENGTH = 380
+
+    private val ioExecutor by lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "SproutGuard-WxOfficial").apply { isDaemon = true }
+        }
+    }
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val tokenLock = Any()
+
+    @Volatile
+    private var cachedTokenAppId: String = ""
+    @Volatile
+    private var cachedAccessToken: String = ""
+    @Volatile
+    private var cachedTokenExpireMs: Long = 0L
+
+    @Volatile
+    private var cachedTemplateAppId: String = ""
+    @Volatile
+    private var cachedTemplateInfo: TemplateDescriptor? = null
+
+    val bonusRequestThrottle = PushThrottle(cooldownMs = 60_000L)
+    val securityAlertThrottle = PushThrottle(cooldownMs = 300_000L)
+
+    data class TemplateDescriptor(
+        val templateId: String,
+        val title: String,
+        val placeholderKeys: List<String>
+    )
+
+    data class BindQrSession(
+        val qrContentUrl: String,
+        val ticket: String,
+        val baselineOpenIds: Set<String>
+    )
+
+    class PushThrottle(private val cooldownMs: Long) {
+        private val lastSentMap = ConcurrentHashMap<String, Long>()
+
+        fun tryAcquire(key: String, nowMs: Long = System.currentTimeMillis()): Long {
+            val prev = lastSentMap[key]
+            if (prev != null && nowMs >= prev && (nowMs - prev) < cooldownMs) {
+                return cooldownMs - (nowMs - prev)
+            }
+            lastSentMap[key] = nowMs
+            return 0L
+        }
+
+        fun clear() {
+            lastSentMap.clear()
+        }
+    }
+
+    fun canChildRequestBonus(
+        context: Context,
+        builtInAppId: String = WeChatPushConfig.builtInAppId(),
+        builtInSecret: String = WeChatPushConfig.builtInAppSecret()
+    ): Boolean {
+        val cfg = PolicyStore.get(context).getWeChatPushConfig()
+        return cfg.isAnyPushChannelActive(builtInAppId, builtInSecret) && cfg.notifyBonusRequest
+    }
+
+    fun sanitizeConsoleUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val noFragment = trimmed.substringBefore('#').trim()
+        val noQuery = noFragment.substringBefore('?').trim()
+        if (!noQuery.startsWith("https://", ignoreCase = true) &&
+            !noQuery.startsWith("http://", ignoreCase = true)
+        ) {
+            return ""
+        }
+        return if (noQuery.length <= MAX_URL_LENGTH) noQuery else ""
+    }
+
+    internal fun escapeJson(s: String): String = buildString(s.length + 16) {
+        for (ch in s) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(ch)
+            }
+        }
+    }
+
+    fun parseTemplatePlaceholders(templateContent: String): List<String> {
+        val matches = Regex("\\{\\{\\s*([A-Za-z0-9_]+)\\.DATA\\s*\\}\\}").findAll(templateContent)
+        val keys = LinkedHashSet<String>()
+        for (m in matches) {
+            keys.add(m.groupValues[1])
+        }
+        return keys.toList()
+    }
+
+    /**
+     * 动态将语义字段映射到用户测试号模板中的任意占位符：
+     * - 支持推荐模板 {{title.DATA}} / {{device.DATA}} / {{detail.DATA}} / {{time.DATA}}
+     * - 也自动兼容单字段模板（如 {{content.DATA}}）或通用 {{first.DATA}} / {{keyword1.DATA}} 等写法
+     */
+    fun mapFieldsToTemplateData(
+        placeholderKeys: List<String>,
+        title: String,
+        device: String,
+        detail: String,
+        timeText: String
+    ): LinkedHashMap<String, String> {
+        val result = LinkedHashMap<String, String>()
+        if (placeholderKeys.isEmpty()) {
+            result["title"] = title
+            result["device"] = device
+            result["detail"] = detail
+            result["time"] = timeText
+            return result
+        }
+        if (placeholderKeys.size == 1) {
+            result[placeholderKeys[0]] = "$title\n设备：$device\n$detail\n时间：$timeText"
+            return result
+        }
+
+        val fallbackQueue = ArrayDeque<String>()
+        fallbackQueue.add(title)
+        fallbackQueue.add(device)
+        fallbackQueue.add(detail)
+        fallbackQueue.add(timeText)
+
+        for (key in placeholderKeys) {
+            val lower = key.lowercase()
+            val value = when {
+                lower.contains("title") || lower == "first" || lower == "thing1" || lower == "keyword1" -> title
+                lower.contains("device") || lower.contains("name") || lower == "thing2" || lower == "keyword2" -> device
+                lower.contains("time") || lower.contains("date") || lower == "time1" || lower == "keyword4" -> timeText
+                lower.contains("detail") || lower.contains("content") || lower.contains("msg") ||
+                    lower.contains("remark") || lower == "thing3" || lower == "keyword3" -> detail
+                else -> if (fallbackQueue.isNotEmpty()) fallbackQueue.removeFirst() else detail
+            }
+            result[key] = value
+        }
+        return result
+    }
+
+    fun buildTemplateSendPayloadJson(
+        toUserOpenId: String,
+        templateId: String,
+        consoleUrl: String,
+        fields: Map<String, String>
+    ): String {
+        val safeUrl = sanitizeConsoleUrl(consoleUrl)
+        return buildString {
+            append('{')
+            append("\"touser\":\"").append(escapeJson(toUserOpenId.trim())).append("\",")
+            append("\"template_id\":\"").append(escapeJson(templateId.trim())).append("\",")
+            if (safeUrl.isNotEmpty()) {
+                append("\"url\":\"").append(escapeJson(safeUrl)).append("\",")
+            }
+            append("\"data\":{")
+            var first = true
+            for ((k, v) in fields) {
+                if (!first) append(',')
+                first = false
+                append('"').append(escapeJson(k)).append("\":{\"value\":\"")
+                append(escapeJson(v)).append("\"}")
+            }
+            append("}}")
+        }
+    }
+
+    fun parseStableTokenResponse(body: String): Result<Pair<String, Long>> {
+        val errCode = extractJsonInt(body, "errcode") ?: 0
+        if (errCode != 0) {
+            val errMsg = extractJsonString(body, "errmsg").orEmpty()
+            return Result.failure(IllegalStateException("微信凭据错误($errCode)：$errMsg"))
+        }
+        val token = extractJsonString(body, "access_token").orEmpty()
+        val expiresIn = extractJsonLong(body, "expires_in") ?: 7200L
+        if (token.isBlank()) {
+            return Result.failure(IllegalStateException("微信未返回 access_token"))
+        }
+        return Result.success(token to expiresIn)
+    }
+
+    fun parseFollowerOpenIds(body: String): Result<List<String>> {
+        val errCode = extractJsonInt(body, "errcode") ?: 0
+        if (errCode != 0) {
+            val errMsg = extractJsonString(body, "errmsg").orEmpty()
+            return Result.failure(IllegalStateException("获取关注列表失败($errCode)：$errMsg"))
+        }
+        val m = Regex("\"openid\"\\s*:\\s*\\[(.*?)]", RegexOption.DOT_MATCHES_ALL).find(body)
+            ?: return Result.success(emptyList())
+        val items = Regex("\"([^\"]+)\"").findAll(m.groupValues[1])
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        return Result.success(items)
+    }
+
+    fun parseTemplateListResponse(body: String): Result<List<TemplateDescriptor>> {
+        val errCode = extractJsonInt(body, "errcode") ?: 0
+        if (errCode != 0) {
+            val errMsg = extractJsonString(body, "errmsg").orEmpty()
+            return Result.failure(IllegalStateException("读取消息模板失败($errCode)：$errMsg"))
+        }
+        val arrMatch = Regex("\"template_list\"\\s*:\\s*\\[(.*)]", RegexOption.DOT_MATCHES_ALL).find(body)
+            ?: return Result.success(emptyList())
+        val rawObjects = Regex("\\{[^{}]*\"template_id\"[^{}]*\\}").findAll(arrMatch.groupValues[1])
+        val list = mutableListOf<TemplateDescriptor>()
+        for (objMatch in rawObjects) {
+            val rawObj = objMatch.value
+            val tid = extractJsonString(rawObj, "template_id").orEmpty()
+            if (tid.isBlank()) continue
+            val title = extractJsonString(rawObj, "title").orEmpty()
+            val content = extractJsonString(rawObj, "content").orEmpty()
+            list.add(
+                TemplateDescriptor(
+                    templateId = tid,
+                    title = title,
+                    placeholderKeys = parseTemplatePlaceholders(content)
+                )
+            )
+        }
+        return Result.success(list)
+    }
+
+    fun fetchStableAccessToken(appId: String, appSecret: String, forceRefresh: Boolean = false): Result<String> {
+        val cleanId = appId.trim()
+        val cleanSecret = appSecret.trim()
+        if (cleanId.isBlank() || cleanSecret.isBlank()) {
+            return Result.failure(IllegalStateException("尚未配置微信测试号 AppID / AppSecret"))
+        }
+        val now = System.currentTimeMillis()
+        synchronized(tokenLock) {
+            if (!forceRefresh &&
+                cachedTokenAppId == cleanId &&
+                cachedAccessToken.isNotBlank() &&
+                now < cachedTokenExpireMs - 180_000L
+            ) {
+                return Result.success(cachedAccessToken)
+            }
+        }
+        return runCatching {
+            val req = "{" +
+                "\"grant_type\":\"client_credential\"," +
+                "\"appid\":\"${escapeJson(cleanId)}\"," +
+                "\"secret\":\"${escapeJson(cleanSecret)}\"," +
+                "\"force_refresh\":$forceRefresh" +
+                "}"
+            val resp = httpPostJson(API_STABLE_TOKEN, req)
+            val (token, expiresIn) = parseStableTokenResponse(resp).getOrThrow()
+            synchronized(tokenLock) {
+                cachedTokenAppId = cleanId
+                cachedAccessToken = token
+                cachedTokenExpireMs = System.currentTimeMillis() + expiresIn * 1000L
+            }
+            token
+        }
+    }
+
+    fun listFollowerOpenIdsSync(appId: String, appSecret: String): Result<List<String>> = runCatching {
+        val token = fetchStableAccessToken(appId, appSecret).getOrThrow()
+        val encoded = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
+        val resp = httpGetText("$API_USER_GET?access_token=$encoded")
+        parseFollowerOpenIds(resp).getOrThrow()
+    }
+
+    fun createBindQrSessionSync(appId: String, appSecret: String, parentName: String): Result<BindQrSession> =
+        runCatching {
+            val token = fetchStableAccessToken(appId, appSecret).getOrThrow()
+            val encoded = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
+            val baseline = runCatching {
+                val fResp = httpGetText("$API_USER_GET?access_token=$encoded")
+                parseFollowerOpenIds(fResp).getOrDefault(emptyList()).toSet()
+            }.getOrDefault(emptySet())
+
+            val scene = "sg_${LanRemoteCrypto.randomHex(6)}"
+            val body = "{" +
+                "\"expire_seconds\":300," +
+                "\"action_name\":\"QR_STR_SCENE\"," +
+                "\"action_info\":{\"scene\":{\"scene_str\":\"$scene\"}}" +
+                "}"
+            val resp = httpPostJson("$API_QRCODE_CREATE?access_token=$encoded", body)
+            val errCode = extractJsonInt(resp, "errcode") ?: 0
+            if (errCode != 0) {
+                val errMsg = extractJsonString(resp, "errmsg").orEmpty()
+                throw IllegalStateException("申请微信二维码失败($errCode)：$errMsg")
+            }
+            val ticket = extractJsonString(resp, "ticket").orEmpty()
+            val qrUrl = extractJsonString(resp, "url").orEmpty()
+            if (qrUrl.isBlank()) {
+                throw IllegalStateException("微信接口未返回二维码内容")
+            }
+            BindQrSession(qrContentUrl = qrUrl, ticket = ticket, baselineOpenIds = baseline)
+        }
+
+    private fun resolveTemplateSync(
+        appId: String,
+        token: String,
+        manualTemplateId: String
+    ): Result<TemplateDescriptor> = runCatching {
+        val preferredId = manualTemplateId.trim()
+        val cached = cachedTemplateInfo
+        if (cached != null && cachedTemplateAppId == appId) {
+            if (preferredId.isBlank() || cached.templateId == preferredId) {
+                return@runCatching cached
+            }
+        }
+        val encoded = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
+        val resp = httpGetText("$API_TEMPLATE_LIST?access_token=$encoded")
+        val templates = parseTemplateListResponse(resp).getOrThrow()
+        val chosen = if (preferredId.isNotBlank()) {
+            templates.firstOrNull { it.templateId == preferredId }
+                ?: TemplateDescriptor(preferredId, RECOMMENDED_TEMPLATE_TITLE, listOf("title", "device", "detail", "time"))
+        } else {
+            templates.firstOrNull { it.title.contains("青芽") }
+                ?: templates.firstOrNull()
+                ?: throw IllegalStateException("测试号尚未创建消息模板：请在测试号网页点「新增测试模板」后再试")
+        }
+        cachedTemplateAppId = appId
+        cachedTemplateInfo = chosen
+        chosen
+    }
+
+    fun sendOfficialTemplateSync(
+        cfg: WeChatPushConfig,
+        title: String,
+        detail: String,
+        consoleBaseUrl: String,
+        builtInAppId: String = WeChatPushConfig.builtInAppId(),
+        builtInSecret: String = WeChatPushConfig.builtInAppSecret()
+    ): Result<Int> = runCatching {
+        val appId = cfg.effectiveAppId(builtInAppId)
+        val appSecret = cfg.effectiveAppSecret(builtInSecret)
+        if (appId.isBlank() || appSecret.isBlank()) {
+            throw IllegalStateException("未配置微信测试号 AppID / AppSecret")
+        }
+        if (cfg.parents.isEmpty()) {
+            throw IllegalStateException("尚未绑定任何家长微信号")
+        }
+        val token = fetchStableAccessToken(appId, appSecret).getOrThrow()
+        val template = resolveTemplateSync(appId, token, cfg.templateId).getOrThrow()
+        val device = deviceModelLabel()
+        val timeText = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
+        val fields = mapFieldsToTemplateData(template.placeholderKeys, title, device, detail, timeText)
+        val encoded = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
+
+        var successCount = 0
+        var lastError = ""
+        for (parent in cfg.parents) {
+            val payload = buildTemplateSendPayloadJson(parent.openId, template.templateId, consoleBaseUrl, fields)
+            val resp = httpPostJson("$API_TEMPLATE_SEND?access_token=$encoded", payload)
+            val errCode = extractJsonInt(resp, "errcode") ?: 0
+            if (errCode == 0) {
+                successCount += 1
+            } else {
+                lastError = "微信错误($errCode)：${extractJsonString(resp, "errmsg").orEmpty()}"
+            }
+        }
+        if (successCount == 0) {
+            throw IllegalStateException(lastError.ifBlank { "模板消息发送失败" })
+        }
+        successCount
+    }
+
+    /**
+     * 统一分发到所有已启用的微信官方渠道（方案 A 官方测试号 + 方案 B iLink Bot 双向通道）
+     */
+    fun dispatchNotificationSync(
+        context: Context,
+        cfg: WeChatPushConfig,
+        title: String,
+        detail: String,
+        consoleBaseUrl: String
+    ): Result<String> {
+        val results = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+
+        if (cfg.hasOfficialCredentials() && cfg.parents.isNotEmpty()) {
+            val rA = sendOfficialTemplateSync(cfg, title, detail, consoleBaseUrl)
+            if (rA.isSuccess) {
+                results.add("官方测试号(${rA.getOrNull()}人)")
+            } else {
+                errors.add("官方测试号：${rA.exceptionOrNull()?.message ?: "发送失败"}")
+            }
+        }
+
+        if (cfg.ilinkBot.isActive()) {
+            val device = deviceModelLabel()
+            val cleanUrl = sanitizeConsoleUrl(consoleBaseUrl)
+            val textMsg = buildString {
+                append("【青芽守护】").append(title).append("\n")
+                append("设备：").append(device).append("\n")
+                append(detail)
+                if (cleanUrl.isNotBlank()) {
+                    append("\n远程控制台：").append(cleanUrl)
+                }
+            }
+            val rB = WeChatIlinkBotClient.sendTextToBoundParentSync(context, cfg.ilinkBot, textMsg)
+            if (rB.isSuccess) {
+                results.add("iLink Bot")
+            } else {
+                errors.add("iLink Bot：${rB.exceptionOrNull()?.message ?: "发送失败"}")
+            }
+        }
+
+        return if (results.isNotEmpty()) {
+            Result.success("已送达 ${results.joinToString(" + ")}")
+        } else {
+            Result.failure(
+                IllegalStateException(
+                    errors.joinToString("；").ifBlank { "尚未绑定任何可用的微信官方推送通道" }
+                )
+            )
+        }
+    }
+
+    fun sendTestMessageAsync(
+        context: Context,
+        cfg: WeChatPushConfig,
+        onResult: (Result<String>) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val consoleUrl = PolicyStore.get(appCtx).getMqttRemoteConfig().effectiveConsoleBaseUrl()
+        ioExecutor.execute {
+            val res = dispatchNotificationSync(
+                context = appCtx,
+                cfg = cfg,
+                title = "微信官方推送测试成功",
+                detail = "点击本消息卡片可直接打开青芽在线远程控制台，一键加时或锁屏。",
+                consoleBaseUrl = consoleUrl
+            )
+            mainHandler.post { onResult(res) }
+        }
+    }
+
+    fun sendBindWelcomeAsync(context: Context, cfg: WeChatPushConfig, parentName: String) {
+        val appCtx = context.applicationContext
+        val consoleUrl = PolicyStore.get(appCtx).getMqttRemoteConfig().effectiveConsoleBaseUrl()
+        ioExecutor.execute {
+            runCatching {
+                sendOfficialTemplateSync(
+                    cfg = cfg,
+                    title = "家长「$parentName」绑定成功",
+                    detail = "已接入孩子加时申请、安全告警与晚间日报；点本卡片即可打开远程控制台。",
+                    consoleBaseUrl = consoleUrl
+                )
+            }
+        }
+    }
+
+    fun requestBonusFromChildAsync(
+        context: Context,
+        appLabel: String,
+        packageName: String,
+        requestedMinutes: Int,
+        todayUsedMinutes: Int,
+        onResult: (Result<String>) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val store = PolicyStore.get(appCtx)
+        val cfg = store.getWeChatPushConfig()
+        if (!cfg.isAnyPushChannelActive() || !cfg.notifyBonusRequest) {
+            mainHandler.post { onResult(Result.failure(IllegalStateException("家长尚未开启微信加时申请"))) }
+            return
+        }
+        val remainMs = bonusRequestThrottle.tryAcquire("bonus:$packageName")
+        if (remainMs > 0L) {
+            val sec = ((remainMs + 999L) / 1000L).coerceAtLeast(1L)
+            mainHandler.post { onResult(Result.failure(IllegalStateException("刚刚已经通知过家长啦，请 ${sec} 秒后再试"))) }
+            return
+        }
+        val consoleUrl = store.getMqttRemoteConfig().effectiveConsoleBaseUrl()
+        ioExecutor.execute {
+            val res = dispatchNotificationSync(
+                context = appCtx,
+                cfg = cfg,
+                title = "孩子申请「$appLabel」+$requestedMinutes 分",
+                detail = "今日已用 ${todayUsedMinutes} 分钟；点本卡片打开远程控制台一键放行，或在 iLink 回复「加时 $appLabel $requestedMinutes」。",
+                consoleBaseUrl = consoleUrl
+            )
+            if (res.isSuccess) {
+                AuditLogStore.get(appCtx).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "孩子微信申请加时「$appLabel」+${requestedMinutes}分",
+                    "已通过微信官方推送通道通知家长",
+                    packageName
+                )
+            }
+            mainHandler.post { onResult(res) }
+        }
+    }
+
+    fun sendSecurityAlertAsync(
+        context: Context,
+        alertKey: String,
+        title: String,
+        detail: String
+    ) {
+        val appCtx = context.applicationContext
+        val store = PolicyStore.get(appCtx)
+        val cfg = store.getWeChatPushConfig()
+        if (!cfg.isAnyPushChannelActive() || !cfg.notifySecurityAlert) return
+        if (securityAlertThrottle.tryAcquire("alert:$alertKey") > 0L) return
+        val consoleUrl = store.getMqttRemoteConfig().effectiveConsoleBaseUrl()
+        ioExecutor.execute {
+            runCatching {
+                dispatchNotificationSync(
+                    context = appCtx,
+                    cfg = cfg,
+                    title = "安全告警：$title",
+                    detail = detail,
+                    consoleBaseUrl = consoleUrl
+                )
+            }
+        }
+    }
+
+    fun sendDailyReportAsync(
+        context: Context,
+        dateKey: String,
+        manual: Boolean = false,
+        onResult: ((Result<String>) -> Unit)? = null
+    ) {
+        val appCtx = context.applicationContext
+        val store = PolicyStore.get(appCtx)
+        val cfg = store.getWeChatPushConfig()
+        if (!manual && (!cfg.isAnyPushChannelActive() || !cfg.notifyDailyReport)) return
+        val audit = AuditLogStore.get(appCtx)
+        val report = audit.getDailyReport(dateKey)
+        val totalText = audit.formatDurationDetail(report.totalUsageSec)
+        val topSummary = report.apps.values
+            .filter { it.totalSec > 0 }
+            .sortedByDescending { it.totalSec }
+            .take(3)
+            .joinToString(" / ") { "${it.appLabel} ${audit.formatDurationDetail(it.totalSec)}" }
+            .ifBlank { "当日无使用记录" }
+        val detail = "总计 $totalText（启动 ${report.totalLaunches} 次、拦截 ${report.totalBlocks} 次）｜Top：$topSummary"
+        val consoleUrl = store.getMqttRemoteConfig().effectiveConsoleBaseUrl()
+
+        ioExecutor.execute {
+            val res = dispatchNotificationSync(
+                context = appCtx,
+                cfg = cfg,
+                title = "每日用机日报（$dateKey）",
+                detail = detail,
+                consoleBaseUrl = consoleUrl
+            )
+            if (res.isSuccess && !manual) {
+                val latest = store.getWeChatPushConfig()
+                store.saveWeChatPushConfig(latest.copy(lastDailyReportDate = dateKey))
+            }
+            if (onResult != null) {
+                mainHandler.post { onResult(res) }
+            }
+        }
+    }
+
+    private fun deviceModelLabel(): String =
+        "${Build.BRAND} ${Build.MODEL}".trim().ifBlank { "青芽守护设备" }
+
+    internal fun httpPostJson(
+        urlStr: String,
+        bodyJson: String,
+        headers: Map<String, String> = emptyMap(),
+        readTimeoutMs: Int = READ_TIMEOUT_MS
+    ): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = readTimeoutMs
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
+            for ((k, v) in headers) {
+                setRequestProperty(k, v)
+            }
+        }
+        return try {
+            conn.outputStream.use { out ->
+                out.write(bodyJson.toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val text = readStreamText(stream)
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code: ${text.take(120)}")
+            }
+            text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    internal fun httpGetText(
+        urlStr: String,
+        headers: Map<String, String> = emptyMap(),
+        readTimeoutMs: Int = READ_TIMEOUT_MS
+    ): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = readTimeoutMs
+            setRequestProperty("Accept", "application/json")
+            for ((k, v) in headers) {
+                setRequestProperty(k, v)
+            }
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val text = readStreamText(stream)
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code: ${text.take(120)}")
+            }
+            text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun readStreamText(stream: InputStream?): String {
+        if (stream == null) return ""
+        return stream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+    }
+
+    internal fun extractJsonInt(json: String, key: String): Int? {
+        val m = Regex("\"${Regex.escape(key)}\"\\s*:\\s*(-?\\d+)").find(json) ?: return null
+        return m.groupValues[1].toIntOrNull()
+    }
+
+    internal fun extractJsonLong(json: String, key: String): Long? {
+        val m = Regex("\"${Regex.escape(key)}\"\\s*:\\s*(-?\\d+)").find(json) ?: return null
+        return m.groupValues[1].toLongOrNull()
+    }
+
+    internal fun extractJsonString(json: String, key: String): String? {
+        val m = Regex("\"${Regex.escape(key)}\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(json) ?: return null
+        return unescapeJsonString(m.groupValues[1])
+    }
+
+    private fun unescapeJsonString(raw: String): String = buildString(raw.length) {
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '\\' && i + 1 < raw.length) {
+                when (val next = raw[i + 1]) {
+                    '"' -> append('"')
+                    '\\' -> append('\\')
+                    '/' -> append('/')
+                    'n' -> append('\n')
+                    'r' -> append('\r')
+                    't' -> append('\t')
+                    else -> append(next)
+                }
+                i += 2
+            } else {
+                append(c)
+                i += 1
+            }
+        }
+    }
+}

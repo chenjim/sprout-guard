@@ -20,13 +20,12 @@ if (requireFixedSigning && resolvedKeystoreFile == null) {
     )
 }
 
-val wxPusherRawToken: String = (System.getenv("WXPUSHER_APP_TOKEN") ?: "").trim()
-val wxPusherObfuscatedPair: Pair<String, String> = if (wxPusherRawToken.isEmpty()) {
-    "new int[]{}" to "new int[]{}"
-} else {
-    val rawBytes = wxPusherRawToken.toByteArray(Charsets.UTF_8)
+fun obfuscateSecretToBuildConfig(rawSecret: String, domainTag: String): Pair<String, String> {
+    val clean = rawSecret.trim()
+    if (clean.isEmpty()) return "new int[]{}" to "new int[]{}"
+    val rawBytes = clean.toByteArray(Charsets.UTF_8)
     val digest = MessageDigest.getInstance("SHA-256")
-        .digest(("SproutGuard-WxMask-v1:$wxPusherRawToken").toByteArray(Charsets.UTF_8))
+        .digest(("$domainTag:$clean").toByteArray(Charsets.UTF_8))
     val maskBytes = digest.copyOfRange(0, 16)
     val obfInts = IntArray(rawBytes.size) { i ->
         val b = rawBytes[i].toInt() and 0xFF
@@ -36,8 +35,17 @@ val wxPusherObfuscatedPair: Pair<String, String> = if (wxPusherRawToken.isEmpty(
     }
     val maskLiteral = "new int[]{${maskBytes.joinToString(",") { b -> (b.toInt() and 0xFF).toString() }}}"
     val dataLiteral = "new int[]{${obfInts.joinToString(",") { it.toString() }}}"
-    maskLiteral to dataLiteral
+    return maskLiteral to dataLiteral
 }
+
+val wechatSandboxAppIdObf = obfuscateSecretToBuildConfig(
+    System.getenv("WECHAT_SANDBOX_APP_ID") ?: "",
+    "SproutGuard-WxAppId-v1"
+)
+val wechatSandboxAppSecretObf = obfuscateSecretToBuildConfig(
+    System.getenv("WECHAT_SANDBOX_APP_SECRET") ?: "",
+    "SproutGuard-WxSecret-v1"
+)
 
 android {
     namespace = "com.tjz.padguard"
@@ -51,13 +59,15 @@ android {
         applicationId = "com.tjz.padguard"
         minSdk = 28
         targetSdk = 34
-        versionCode = 246
-        versionName = "3.25.1"
+        versionCode = 247
+        versionName = "3.26.0"
 
-        // 可选：通过 GitLab CI 受保护变量 WXPUSHER_APP_TOKEN 安全注入（绝不提交明文到 Git），
-        // 编译期自动进行 XOR + 位置盐字节混淆，避免 APK 字符串池中出现明文 AT_；未注入时支持 App 内手动填 AT_ 或免注册 SPT
-        buildConfigField("int[]", "WXPUSHER_TOKEN_MASK", wxPusherObfuscatedPair.first)
-        buildConfigField("int[]", "WXPUSHER_TOKEN_DATA", wxPusherObfuscatedPair.second)
+        // 可选：通过 GitLab CI 受保护变量 WECHAT_SANDBOX_APP_ID / WECHAT_SANDBOX_APP_SECRET 安全注入
+        // 微信官方测试号凭据（编译期 XOR + 位置盐混淆，绝不提交明文到 Git）；未注入时可在 App 内手动填或使用 iLink Bot
+        buildConfigField("int[]", "WECHAT_APPID_MASK", wechatSandboxAppIdObf.first)
+        buildConfigField("int[]", "WECHAT_APPID_DATA", wechatSandboxAppIdObf.second)
+        buildConfigField("int[]", "WECHAT_SECRET_MASK", wechatSandboxAppSecretObf.first)
+        buildConfigField("int[]", "WECHAT_SECRET_DATA", wechatSandboxAppSecretObf.second)
 
         // 目标设备（小米平板 5 / 小米平板 7 Pro）均为 64 位 ARM，仅打包 arm64-v8a 以大幅减小 ML Kit 体积
         ndk {
