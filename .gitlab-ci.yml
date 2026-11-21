@@ -379,9 +379,9 @@ pages:
       if [ -n "${EDGEONE_API_TOKEN:-}" ] && [ -n "${EDGEONE_PROJECT_NAME:-}" ]; then
         echo "🚀 检测到 EdgeOne Pages 配置，正在同步部署到项目: $EDGEONE_PROJECT_NAME ..."
         if command -v edgeone >/dev/null 2>&1; then
-          edgeone pages deploy public -n "$EDGEONE_PROJECT_NAME" -t "$EDGEONE_API_TOKEN"
+          edgeone makers deploy public -n "$EDGEONE_PROJECT_NAME" -t "$EDGEONE_API_TOKEN" -e production
         elif command -v npx >/dev/null 2>&1; then
-          npx -y edgeone pages deploy public -n "$EDGEONE_PROJECT_NAME" -t "$EDGEONE_API_TOKEN"
+          npx -y edgeone makers deploy public -n "$EDGEONE_PROJECT_NAME" -t "$EDGEONE_API_TOKEN" -e production
         else
           echo "[ERROR] 未在 Runner 宿主机找到 edgeone 或 npx，请先在宿主机安装 Node.js 18+ 与 edgeone CLI" >&2
           exit 1
