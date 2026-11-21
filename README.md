@@ -9,6 +9,15 @@
 [![Android](https://img.shields.io/badge/Android-9%20~%2016-34C759)](#全品牌兼容性)
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9.24-007AFF)](#本地构建)
 
+## 快速下载（官方下载门户）
+
+* **在线下载门户（推荐，自动同步最新 CI 产物 + 扫码直装 + 历史版本）**：
+  👉 **<https://altjz.gitlab.io/apk-dist/>**
+* **OTA 自动更新清单（固定地址，永远指向最新一版）**：
+  `https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json`
+* **GitLab 包仓库直达**：
+  <https://gitlab.com/altjz/apk-dist/-/packages>
+
 ## 为什么做这个项目？
 
 原生手机/平板的“未成年人模式”通常只有粗糙的“每日总时长”，无法做到**“看 15 分钟必须休息 25 分钟”**、**“防止切回桌面立刻清零重新刷”**、**“听歌后台不断线但前台不准狂刷评论”**。
