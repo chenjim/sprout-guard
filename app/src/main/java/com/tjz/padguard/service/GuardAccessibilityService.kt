@@ -161,6 +161,7 @@ class GuardAccessibilityService : AccessibilityService() {
         )
         if (!eval.isAllowedNow) {
             val reasonText = when (val r = eval.blockReason) {
+                is BlockReason.DeviceFrozen -> "设备已开启「整机停用锁」，仅支持紧急呼叫，需家长手动解开"
                 is BlockReason.SleepTime -> "当前处于睡眠保护时段（${r.windowDesc}），请早点休息"
                 is BlockReason.InCooldown -> "休息冷却中，还需等待 ${(r.remainingCooldownSec + 59) / 60} 分钟"
                 is BlockReason.DailyQuotaExhausted -> "今日可用时长已满 ${r.quotaSec / 60} 分钟，明天 00:00 重置"

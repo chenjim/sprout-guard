@@ -828,6 +828,61 @@ class ParentDashboardActivity : AppCompatActivity() {
         ) {
             showSwitchActiveScenarioDialog()
         }
+        val isFrozen = store.isDeviceFrozenEffective()
+        addCardActionRow(
+            quickCard,
+            title = if (isFrozen) "整机停用锁运行中（含学习已全锁）" else "一键整机停用锁（含学习全锁 · 仅留紧急呼叫）",
+            subtitle = "防止平板用完偷换手机：开启后全部软件锁定、到点不自动解开，仅保留家长亲情号与 SOS",
+            trailingText = if (isFrozen) "已停用" else "未停用",
+            addTopDivider = true
+        ) {
+            if (isFrozen) {
+                val opts = arrayOf("一直解开（直到我手动再锁）", "外出临时启用 2 小时后自动再锁", "外出临时启用 4 小时后自动再锁")
+                AlertDialog.Builder(this)
+                    .setTitle("解除整机停用锁")
+                    .setItems(opts) { _, which ->
+                        store.deviceFrozenEnabled = false
+                        val nowSec = System.currentTimeMillis() / 1000L
+                        store.deviceFrozenAutoRelockEpochSec = when (which) {
+                            1 -> nowSec + 2 * 3600L
+                            2 -> nowSec + 4 * 3600L
+                            else -> 0L
+                        }
+                        AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "管理台解除整机停用锁", opts[which])
+                        KioskController.syncEnforcementPolicies(this)
+                        Toast.makeText(this, "已解除整机停用（${opts[which]}）", Toast.LENGTH_LONG).show()
+                        renderCurrentSection()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            } else {
+                store.deviceFrozenEnabled = true
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "管理台开启整机停用锁（含学习全锁）",
+                    "仅保留紧急呼叫，不随时间到期自动解除"
+                )
+                KioskController.syncEnforcementPolicies(this)
+                Toast.makeText(this, "已开启整机停用锁：含学习在内全部软件已锁死，仅留紧急呼叫", Toast.LENGTH_LONG).show()
+                renderCurrentSection()
+            }
+        }
+        val emergencyContacts = store.getEmergencyContacts()
+        addCardActionRow(
+            quickCard,
+            title = "紧急联系人（整机停用态亲情号 + SOS）",
+            subtitle = if (emergencyContacts.isEmpty()) {
+                "尚未设置家长号码（SOS 110/120/119 始终可用，建议添加爸爸/妈妈号码）"
+            } else {
+                "已预设：${emergencyContacts.joinToString("、") { "${it.name}(${it.phone})" }} + SOS"
+            },
+            trailingText = "${emergencyContacts.size} 位家长",
+            addTopDivider = true
+        ) {
+            EmergencyCallDialog.showConfigContactsDialog(this, store) {
+                renderCurrentSection()
+            }
+        }
         addCardActionRow(
             quickCard,
             title = if (store.homeworkStudyOnlyEnabled) "写作业模式运行中（仅开放学习）" else "一键开启写作业模式（仅留学习）",
@@ -1649,15 +1704,16 @@ class ParentDashboardActivity : AppCompatActivity() {
             val primaryIp = ips.firstOrNull()?.second
             val port = store.lanRemotePort
             val secret = store.getLanRemoteSecret()
+            val discoveredPeers = com.tjz.padguard.remote.LanNsdDiscoveryManager.listPeers()
             addCardActionRow(
                 remoteCard,
-                title = "查看远程访问地址与配对密钥",
+                title = "局域网扫码直连 / 查看地址与附近发现",
                 subtitle = if (primaryIp != null) {
-                    "当前可用地址：http://$primaryIp:$port（共检测到 ${ips.size} 个内网/组网地址）"
+                    "本机：http://$primaryIp:$port · 同 Wi-Fi 已发现 ${discoveredPeers.size} 台其他青芽设备"
                 } else {
                     "暂未检测到局域网 IP，请确认设备已连接 Wi-Fi 或 Tailscale"
                 },
-                trailingText = "复制链接",
+                trailingText = "扫码/复制",
                 addTopDivider = true
             ) {
                 showLanRemoteInfoDialog(ips, port, secret)
@@ -1698,9 +1754,9 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             mqttCard,
-            title = "在线远程控制台链接（GitLab Pages 固定网址 · 推荐）",
-            subtitle = "免导出 .html！手机打开一次后永久记住本设备，后续升级自动识别版本号并同步新功能",
-            trailingText = "复制链接",
+            title = "在线远程控制台（扫码绑定 / 固定网址 · 推荐）",
+            subtitle = "手机相机扫二维码直接加入多设备控制台（支持平板+手机一键互斥切换，免导出 .html）",
+            trailingText = "扫码绑定",
             addTopDivider = true
         ) {
             val saltAndHash = store.getPinSaltAndHash()
@@ -1715,28 +1771,13 @@ class ParentDashboardActivity : AppCompatActivity() {
                     appVersion = "v$verName",
                     versionCode = verCode
                 )
-                AlertDialog.Builder(this)
-                    .setTitle("在线远程控制台（免导出）")
-                    .setMessage(
-                        "固定网址：${MqttRemoteWebExporter.GITLAB_PAGES_BASE_URL}\n\n" +
-                            "点击下方「复制专属直连链接」发到手机浏览器打开即可自动绑定（配置参数仅通过 # 锚点在手机本地读取，绝不上传服务器，也不含家长密码）。\n\n" +
-                            "绑定后把网页添加到手机主屏幕，以后升级 App 无需再导出网页。"
-                    )
-                    .setPositiveButton("复制专属直连链接") { _, _ ->
-                        val cm = getSystemService(ClipboardManager::class.java)
-                        cm?.setPrimaryClip(ClipData.newPlainText("SproutOnlineRemoteUrl", onlineUrl))
-                        Toast.makeText(this, "已复制在线控制台链接，发到手机浏览器打开即可", Toast.LENGTH_LONG).show()
-                    }
-                    .setNeutralButton("系统分享") { _, _ ->
-                        val share = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "青芽守护在线远程控制台")
-                            putExtra(Intent.EXTRA_TEXT, onlineUrl)
-                        }
-                        runCatching { startActivity(Intent.createChooser(share, "分享在线控制台链接")) }
-                    }
-                    .setNegativeButton("关闭", null)
-                    .show()
+                QrCodeDialog.show(
+                    context = this,
+                    title = "扫码绑定在线远程控制台",
+                    subtitle = "用家长手机相机或微信扫一扫，自动把本设备追加到多设备远程控制台（不含家长密码，配置仅存本地浏览器）",
+                    url = onlineUrl,
+                    extraInfo = "固定网址：${MqttRemoteWebExporter.GITLAB_PAGES_BASE_URL}\n提示：分别扫描平板和孩子手机的二维码后，即可在控制台顶部自由切换并一键互斥停用。"
+                )
             }
         }
         addCardActionRow(
@@ -3554,27 +3595,38 @@ class ParentDashboardActivity : AppCompatActivity() {
         val urls = ips.map { (tag, ip) -> "$tag：\nhttp://$ip:$port/#k=$secret" }
         val primaryUrl = ips.firstOrNull()?.let { "http://${it.second}:$port/#k=$secret" }
             ?: "http://<设备IP>:$port/#k=$secret"
+        val peers = com.tjz.padguard.remote.LanNsdDiscoveryManager.listPeers()
         val msg = buildString {
-            append("在家长手机浏览器打开下方链接，输入家长管理密码即可加密连接（链接中的 #k=... 仅本地自动填密钥，不会随 HTTP 发送）：\n\n")
+            append("在家长手机浏览器打开下方链接或直接扫码（同 Wi-Fi 下 #k=... 仅本地自动填密钥）：\n\n")
             if (urls.isEmpty()) {
                 append("未检测到有效 Wi-Fi / Tailscale 地址，请联网后重试。\n")
             } else {
                 append(urls.joinToString("\n\n"))
             }
-            append("\n\n当前访问密钥：$secret")
+            if (peers.isNotEmpty()) {
+                append("\n\n同 Wi-Fi 自动发现的其他青芽设备：\n")
+                peers.forEach { p ->
+                    append("• ${p.deviceModel} ${p.appVersion}：${p.baseUrl()}\n")
+                }
+            }
+            append("\n当前访问密钥：$secret")
         }
         AlertDialog.Builder(this)
             .setTitle("局域网 / Tailscale 远程控制台")
             .setMessage(msg)
-            .setPositiveButton("一键复制主链接") { _, _ ->
+            .setPositiveButton("展示扫码直连二维码") { _, _ ->
+                QrCodeDialog.show(
+                    context = this,
+                    title = "局域网扫码直连",
+                    subtitle = "家长手机连同一 Wi-Fi 后扫码直开本地控制台（自动填入访问密钥）",
+                    url = primaryUrl,
+                    extraInfo = "访问地址：$primaryUrl"
+                )
+            }
+            .setNeutralButton("复制主链接") { _, _ ->
                 val cm = getSystemService(ClipboardManager::class.java)
                 cm?.setPrimaryClip(ClipData.newPlainText("SproutGuardRemoteUrl", primaryUrl))
                 Toast.makeText(this, "已复制远程控制链接（含自动配对密钥）", Toast.LENGTH_LONG).show()
-            }
-            .setNeutralButton("重置密钥") { _, _ ->
-                store.regenerateLanRemoteSecret()
-                Toast.makeText(this, "已生成全新访问密钥，旧链接立即失效", Toast.LENGTH_SHORT).show()
-                renderCurrentSection()
             }
             .setNegativeButton("关闭", null)
             .show()

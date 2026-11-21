@@ -35,6 +35,7 @@ object RemoteRpcEngine {
                 "set_single_focus" -> handleSetSingleFocus(context, req)
                 "clear_single_focus" -> handleClearSingleFocus(context)
                 "set_homework_mode" -> handleSetHomeworkMode(context, req)
+                "set_device_freeze" -> handleSetDeviceFreeze(context, req)
                 "lock_now" -> handleLockNow(context)
                 "set_guard_mode" -> handleSetGuardMode(context, req)
                 else -> errorJson("未知远程指令：$action")
@@ -114,7 +115,7 @@ object RemoteRpcEngine {
             put("deviceModel", "${Build.BRAND} ${Build.MODEL}".trim())
             put("appVersion", "v$verName")
             put("appVersionCode", verCode)
-            put("capabilities", JSONArray(listOf("homework_mode", "single_focus", "exclude_shared_bonus")))
+            put("capabilities", JSONArray(listOf("homework_mode", "device_freeze", "single_focus", "exclude_shared_bonus", "lan_peers")))
             put("protectionTier", tier.name)
             put("protectionLabel", when (tier) {
                 KioskController.ProtectionTier.ENTERPRISE_STRONG -> "企业级强力锁定"
@@ -126,6 +127,20 @@ object RemoteRpcEngine {
             put("singleFocusActive", singleFocus.active)
             put("singleFocusLabel", singleFocus.appLabel)
             put("homeworkStudyOnly", store.homeworkStudyOnlyEnabled)
+            put("deviceFrozen", store.isDeviceFrozenEffective(nowEpoch))
+            put("deviceFrozenAutoRelockEpochSec", store.deviceFrozenAutoRelockEpochSec)
+            put("emergencyContactsCount", store.getEmergencyContacts().size)
+            val peersArr = JSONArray()
+            LanNsdDiscoveryManager.listPeers().forEach { peer ->
+                peersArr.put(JSONObject().apply {
+                    put("name", peer.deviceModel)
+                    put("appVersion", peer.appVersion)
+                    put("host", peer.host)
+                    put("port", peer.port)
+                    put("url", peer.baseUrl())
+                })
+            }
+            put("lanPeers", peersArr)
             put("todayUsageText", auditStore.formatDurationDetail(report.totalUsageSec))
             put("todayLaunches", report.totalLaunches)
             put("todayBlocks", report.totalBlocks)
@@ -229,6 +244,52 @@ object RemoteRpcEngine {
                 "message",
                 if (enabled) "已开启写作业模式：仅保留「学习」，其余已全部锁住" else "已结束写作业模式，恢复正常规则"
             )
+        }
+    }
+
+    private fun handleSetDeviceFreeze(context: Context, req: JSONObject): JSONObject {
+        val enabled = req.optBoolean("enabled", true)
+        val tempUnlockMinutes = req.optInt("tempUnlockMinutes", 0).coerceIn(0, 24 * 60)
+        val store = PolicyStore.get(context)
+        if (enabled) {
+            store.deviceFrozenEnabled = true
+            store.deviceFrozenAutoRelockEpochSec = 0L
+            AuditLogStore.get(context).logEvent(
+                AuditEventType.POLICY_CHANGE,
+                "远程开启整机停用锁（含学习全锁）",
+                "仅保留紧急呼叫，不随时间到期自动解除"
+            )
+            KioskController.syncEnforcementPolicies(context)
+            if (store.isKioskLockedMode) {
+                KioskController.launchKidsLauncherFromBackground(context)
+            }
+            return JSONObject().apply {
+                put("ok", true)
+                put("message", "已开启整机停用锁：含学习在内全部应用已锁死，仅留紧急呼叫")
+            }
+        } else {
+            store.deviceFrozenEnabled = false
+            val nowEpoch = System.currentTimeMillis() / 1000L
+            store.deviceFrozenAutoRelockEpochSec = if (tempUnlockMinutes > 0) {
+                nowEpoch + tempUnlockMinutes * 60L
+            } else {
+                0L
+            }
+            val desc = if (tempUnlockMinutes > 0) {
+                "临时启用 ${tempUnlockMinutes} 分钟后自动重新进入整机停用"
+            } else {
+                "已恢复正常分类管控"
+            }
+            AuditLogStore.get(context).logEvent(
+                AuditEventType.POLICY_CHANGE,
+                "远程解除整机停用锁",
+                desc
+            )
+            KioskController.syncEnforcementPolicies(context)
+            return JSONObject().apply {
+                put("ok", true)
+                put("message", "已解除整机停用锁（$desc）")
+            }
         }
     }
 

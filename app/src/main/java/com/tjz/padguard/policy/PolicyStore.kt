@@ -51,6 +51,25 @@ sealed class PinVerifyOutcome {
     data class LockedOut(val remainingSec: Int) : PinVerifyOutcome()
 }
 
+data class EmergencyContact(
+    val name: String,
+    val phone: String
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("phone", phone)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): EmergencyContact? {
+            val n = obj.optString("name", "").trim()
+            val p = obj.optString("phone", "").trim()
+            if (n.isEmpty() || p.isEmpty()) return null
+            return EmergencyContact(n, p)
+        }
+    }
+}
+
 class PolicyStore private constructor(appContext: Context) {
 
     private val storageContext: Context =
@@ -561,6 +580,58 @@ class PolicyStore private constructor(appContext: Context) {
         set(value) = synchronized(lock) {
             prefs.edit().putBoolean(KEY_HOMEWORK_STUDY_ONLY, value).apply()
         }
+
+    /** 整机停用锁：锁住全部应用（含学习），不随时间到期自动解除，仅保留紧急呼叫 */
+    var deviceFrozenEnabled: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_DEVICE_FROZEN_ENABLED, false) }
+        set(value) = synchronized(lock) {
+            val ed = prefs.edit().putBoolean(KEY_DEVICE_FROZEN_ENABLED, value)
+            if (value) {
+                ed.putLong(KEY_DEVICE_FROZEN_AUTO_RELOCK_EPOCH, 0L)
+            }
+            ed.apply()
+        }
+
+    /** 可选「临时外出启用」自动重新整机停用时间戳（0 表示不自动重锁） */
+    var deviceFrozenAutoRelockEpochSec: Long
+        get() = synchronized(lock) { prefs.getLong(KEY_DEVICE_FROZEN_AUTO_RELOCK_EPOCH, 0L) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putLong(KEY_DEVICE_FROZEN_AUTO_RELOCK_EPOCH, value.coerceAtLeast(0L)).apply()
+        }
+
+    /** 检查当前是否处于整机停用态（若临时外出启用倒计时已到点，自动重新进入整机停用） */
+    fun isDeviceFrozenEffective(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean = synchronized(lock) {
+        if (prefs.getBoolean(KEY_DEVICE_FROZEN_ENABLED, false)) return true
+        val relockAt = prefs.getLong(KEY_DEVICE_FROZEN_AUTO_RELOCK_EPOCH, 0L)
+        if (relockAt > 0L && nowEpochSec >= relockAt) {
+            prefs.edit()
+                .putBoolean(KEY_DEVICE_FROZEN_ENABLED, true)
+                .putLong(KEY_DEVICE_FROZEN_AUTO_RELOCK_EPOCH, 0L)
+                .apply()
+            return true
+        }
+        false
+    }
+
+    /** 预设家长紧急联系人（最多 3 个，整机停用态下孩子可一键呼叫） */
+    fun getEmergencyContacts(): List<EmergencyContact> = synchronized(lock) {
+        val raw = prefs.getString(KEY_EMERGENCY_CONTACTS_JSON, null)
+        if (raw.isNullOrBlank()) return emptyList()
+        runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { EmergencyContact.fromJson(it)?.let(::add) }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveEmergencyContacts(contacts: List<EmergencyContact>) = synchronized(lock) {
+        val arr = JSONArray()
+        contacts.take(3).forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_EMERGENCY_CONTACTS_JSON, arr.toString()).apply()
+    }
 
     // ---- 单应用专注锁定（只允许使用这 1 个软件，其它全部禁止） ----
 
@@ -1193,6 +1264,16 @@ class PolicyStore private constructor(appContext: Context) {
             warningLeadSec = warningLeadSec
         )
 
+        // 最高优先级：「整机停用锁（含学习全部锁定，仅留紧急呼叫）」
+        if (isDeviceFrozenEffective(nowEpochSec)) {
+            eval = SessionStateMachine.applyDeviceFreezeCap(
+                eval = eval,
+                deviceFrozen = true,
+                isForegroundTick = isForegroundTick
+            )
+            return stateKey to eval
+        }
+
         // 叠加「写作业模式（一键仅留学习）」约束（家长临时加时期间豁免）
         val hasActiveBonus = maxOf(eval.updatedState.bonusGraceUntilEpochSec, appOwnBonus) > nowEpochSec
         if (eval.isAllowedNow && homeworkStudyOnlyEnabled) {
@@ -1402,6 +1483,9 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_SLEEP_BYPASS_UNTIL = "sleep_bypass_until_epoch_sec"
         private const val KEY_SINGLE_APP_FOCUS_JSON = "single_app_focus_json"
         private const val KEY_HOMEWORK_STUDY_ONLY = "homework_study_only_enabled"
+        private const val KEY_DEVICE_FROZEN_ENABLED = "device_frozen_enabled"
+        private const val KEY_DEVICE_FROZEN_AUTO_RELOCK_EPOCH = "device_frozen_auto_relock_epoch"
+        private const val KEY_EMERGENCY_CONTACTS_JSON = "emergency_contacts_json"
         private const val KEY_TIME_PRESETS_JSON = "time_presets_json"
         private const val KEY_CATEGORIES_JSON = "categories_json"
         private const val KEY_MIGRATED_AUDIO_CATEGORY = "migrated_audio_category_v1"
