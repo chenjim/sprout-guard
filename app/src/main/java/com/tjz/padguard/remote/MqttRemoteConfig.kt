@@ -42,6 +42,10 @@ data class MqttRemoteConfig(
 
     fun respTopic(): String = "st/v1/${topicHash()}/resp"
 
+    /** 用于后台客户端判定配置是否变化并触发自动重连（含 TLS 开关与账密变更） */
+    fun connectionSignature(): String =
+        "$host:$tcpPort:$useTls:$username:${LanRemoteCrypto.sha256Hex(password)}:${cmdTopic()}:$e2eeKeyHex"
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("enabled", enabled)
         put("presetName", presetName)
@@ -68,11 +72,32 @@ data class MqttRemoteConfig(
         const val PRESET_HIVEMQ_HOST = "broker.hivemq.com"
         const val PRESET_HIVEMQ_WSS = "wss://broker.hivemq.com:8884/mqtt"
 
+        const val PRESET_EMQX_SERVERLESS_NAME = "EMQX Serverless（国内专属）"
+        const val PRESET_EMQX_SERVERLESS_WSS_PORT = 8084
+
         const val DEFAULT_CONSOLE_BASE_URL = "https://altjz.gitlab.io/sprout-guard/remote/"
         const val DEFAULT_KDF_ITERATIONS = 150_000
         const val MIN_PASSPHRASE_LENGTH = 10
 
         private const val STRONG_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+
+        /** 清理用户粘贴的主机地址（自动去除 mqtts:// 等协议头、端口与路径） */
+        fun normalizeHost(raw: String): String = raw.trim()
+            .removePrefix("mqtts://")
+            .removePrefix("mqtt://")
+            .removePrefix("ssl://")
+            .removePrefix("wss://")
+            .removePrefix("ws://")
+            .substringBefore("/")
+            .substringBefore(":")
+            .trim()
+
+        /** 根据主机名自动推导 EMQX Serverless / 标准 Broker 的浏览器 WSS 地址 */
+        fun buildWssUrlForHost(host: String, wssPort: Int = PRESET_EMQX_SERVERLESS_WSS_PORT): String {
+            val clean = normalizeHost(host)
+            if (clean.isEmpty()) return ""
+            return "wss://$clean:$wssPort/mqtt"
+        }
 
         /** 加固版密钥派生：独立公网强口令 + 256-bit channelKey + 随机盐，PBKDF2-HMAC-SHA256 15 万轮 */
         fun deriveHardenedE2eeKey(

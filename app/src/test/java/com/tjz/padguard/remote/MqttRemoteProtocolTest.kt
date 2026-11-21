@@ -122,4 +122,29 @@ class MqttRemoteProtocolTest {
         assertTrue(guard.remainingLockoutSec(t0 + 5000L) > 500)
         assertFalse(guard.isLockedOut(t0 + 4000L + 600_001L))
     }
+
+    @Test
+    fun emqxServerlessHelpersAndConnectionSignatureDetectCredentialChanges() {
+        assertEquals("a1b2c3.ala.cn-hangzhou.emqxsl.cn", MqttRemoteConfig.normalizeHost("mqtts://a1b2c3.ala.cn-hangzhou.emqxsl.cn:8883/"))
+        assertEquals("wss://a1b2c3.ala.cn-hangzhou.emqxsl.cn:8084/mqtt", MqttRemoteConfig.buildWssUrlForHost("a1b2c3.ala.cn-hangzhou.emqxsl.cn"))
+        assertEquals("", MqttRemoteConfig.buildWssUrlForHost("   "))
+
+        assertTrue(MqttRemoteClient.isIpLiteral("192.168.1.10"))
+        assertTrue(MqttRemoteClient.isIpLiteral("2408:8207::1"))
+        assertFalse(MqttRemoteClient.isIpLiteral("a1b2c3.ala.cn-hangzhou.emqxsl.cn"))
+
+        val base = MqttRemoteConfig(
+            enabled = true,
+            host = "a1b2c3.ala.cn-hangzhou.emqxsl.cn",
+            tcpPort = 8883,
+            useTls = true,
+            username = "parent1",
+            password = "secret1",
+            channelKey = "A".repeat(64)
+        )
+        assertFalse(base.connectionSignature() == base.copy(username = "parent2").connectionSignature())
+        assertFalse(base.connectionSignature() == base.copy(password = "secret2").connectionSignature())
+        assertFalse(base.connectionSignature() == base.copy(useTls = false).connectionSignature())
+        assertFalse(base.connectionSignature().contains("secret1"))
+    }
 }

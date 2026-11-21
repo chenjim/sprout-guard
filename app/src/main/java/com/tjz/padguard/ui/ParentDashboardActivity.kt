@@ -10,7 +10,9 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -3485,16 +3487,25 @@ class ParentDashboardActivity : AppCompatActivity() {
             isChecked = current.useTls
         }
         var chosenPreset = current.presetName
+        var lastAutoWss = MqttRemoteConfig.buildWssUrlForHost(current.host)
+
+        val tvPresetTip = TextView(ctx).apply {
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(ctx, R.color.ink_secondary))
+            setPadding(0, dp(2), 0, dp(8))
+            visibility = if (chosenPreset == MqttRemoteConfig.PRESET_EMQX_SERVERLESS_NAME) View.VISIBLE else View.GONE
+            text = "EMQX Serverless 国内专属：请填入控制台连接地址（自动补全 8883 与 WSS），并在「访问控制 → 客户端认证」添加账密，同时将月消费限额设为 0。"
+        }
 
         val presetRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            ).apply { bottomMargin = dp(6) }
         }
         presetRow.addView(Button(ctx).apply {
-            text = "EMQX 免费"
+            text = "EMQX 公共免费"
             textSize = 12f
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
             setOnClickListener {
@@ -3502,13 +3513,15 @@ class ParentDashboardActivity : AppCompatActivity() {
                 etHost.setText(MqttRemoteConfig.PRESET_EMQX_HOST)
                 etPort.setText("8883")
                 etWss.setText(MqttRemoteConfig.PRESET_EMQX_WSS)
+                lastAutoWss = MqttRemoteConfig.PRESET_EMQX_WSS
                 etUser.setText("")
                 etPass.setText("")
                 cbTls.isChecked = true
+                tvPresetTip.visibility = View.GONE
             }
         })
         presetRow.addView(Button(ctx).apply {
-            text = "HiveMQ 免费"
+            text = "HiveMQ 公共免费"
             textSize = 12f
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
@@ -3516,13 +3529,61 @@ class ParentDashboardActivity : AppCompatActivity() {
                 etHost.setText(MqttRemoteConfig.PRESET_HIVEMQ_HOST)
                 etPort.setText("8883")
                 etWss.setText(MqttRemoteConfig.PRESET_HIVEMQ_WSS)
+                lastAutoWss = MqttRemoteConfig.PRESET_HIVEMQ_WSS
                 etUser.setText("")
                 etPass.setText("")
                 cbTls.isChecked = true
+                tvPresetTip.visibility = View.GONE
             }
         })
-        root.addView(TextView(ctx).apply { text = "一键填入免费公共节点（或下方填自建地址）："; textSize = 12.5f })
+        val btnEmqxServerless = Button(ctx).apply {
+            text = "EMQX Serverless（国内专属 · 自动填 8883 / WSS）"
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+            setOnClickListener {
+                chosenPreset = MqttRemoteConfig.PRESET_EMQX_SERVERLESS_NAME
+                etPort.setText("8883")
+                cbTls.isChecked = true
+                tvPresetTip.visibility = View.VISIBLE
+                val existingHost = MqttRemoteConfig.normalizeHost(etHost.text?.toString().orEmpty())
+                if (existingHost == MqttRemoteConfig.PRESET_EMQX_HOST || existingHost == MqttRemoteConfig.PRESET_HIVEMQ_HOST) {
+                    etHost.setText("")
+                    etWss.setText("")
+                    lastAutoWss = ""
+                } else if (existingHost.isNotBlank()) {
+                    val derivedWss = MqttRemoteConfig.buildWssUrlForHost(existingHost)
+                    etWss.setText(derivedWss)
+                    lastAutoWss = derivedWss
+                }
+                etHost.hint = "粘贴 EMQX 控制台连接地址（如 xxx.emqxsl.cn）"
+                etWss.hint = "输入上方主机后自动补全 wss://主机:8084/mqtt"
+                etUser.hint = "EMQX 客户端认证用户名（必填）"
+                etPass.hint = "EMQX 客户端认证密码（必填）"
+                etHost.requestFocus()
+            }
+        }
+        etHost.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val curWss = etWss.text?.toString()?.trim().orEmpty()
+                val shouldAutoFill = chosenPreset == MqttRemoteConfig.PRESET_EMQX_SERVERLESS_NAME ||
+                    curWss.isEmpty() || curWss == lastAutoWss
+                if (!shouldAutoFill) return
+                val derived = MqttRemoteConfig.buildWssUrlForHost(s?.toString().orEmpty())
+                lastAutoWss = derived
+                if (curWss != derived) {
+                    etWss.setText(derived)
+                }
+            }
+        })
+        root.addView(TextView(ctx).apply { text = "一键填入节点模板（或下方填自建地址）："; textSize = 12.5f })
         root.addView(presetRow)
+        root.addView(btnEmqxServerless)
+        root.addView(tvPresetTip)
         root.addView(TextView(ctx).apply { text = "MQTT 主机地址："; textSize = 12.5f })
         root.addView(etHost)
         root.addView(TextView(ctx).apply { text = "TCP/TLS 端口："; textSize = 12.5f })
@@ -3536,7 +3597,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             setPadding(0, dp(8), 0, 0)
         })
         root.addView(etConsoleUrl)
-        root.addView(TextView(ctx).apply { text = "MQTT 账号 / 密码（公共节点留空）："; textSize = 12.5f })
+        root.addView(TextView(ctx).apply { text = "MQTT 账号 / 密码（公共节点留空，Serverless 必填）："; textSize = 12.5f })
         root.addView(etUser)
         root.addView(etPass)
 
@@ -3544,15 +3605,19 @@ class ParentDashboardActivity : AppCompatActivity() {
             .setTitle("配置 MQTT 节点与控制台网址")
             .setView(ScrollView(ctx).apply { addView(root) })
             .setPositiveButton("保存并重连") { _, _ ->
-                val host = etHost.text?.toString()?.trim().orEmpty()
+                val host = MqttRemoteConfig.normalizeHost(etHost.text?.toString().orEmpty())
                 val port = (etPort.text?.toString()?.toIntOrNull() ?: 8883).coerceIn(1, 65535)
                 val wss = etWss.text?.toString()?.trim().orEmpty()
+                    .ifBlank { MqttRemoteConfig.buildWssUrlForHost(host) }
                 val consoleUrl = etConsoleUrl.text?.toString()?.trim().orEmpty()
                     .ifBlank { MqttRemoteConfig.DEFAULT_CONSOLE_BASE_URL }
-                val preset = if (host != MqttRemoteConfig.PRESET_EMQX_HOST && host != MqttRemoteConfig.PRESET_HIVEMQ_HOST) {
-                    "自定义 MQTT 节点"
-                } else {
-                    chosenPreset
+                val preset = when {
+                    host == MqttRemoteConfig.PRESET_EMQX_HOST -> MqttRemoteConfig.PRESET_EMQX_NAME
+                    host == MqttRemoteConfig.PRESET_HIVEMQ_HOST -> MqttRemoteConfig.PRESET_HIVEMQ_NAME
+                    chosenPreset == MqttRemoteConfig.PRESET_EMQX_SERVERLESS_NAME ||
+                        host.endsWith(".emqxsl.cn", ignoreCase = true) ||
+                        host.endsWith(".emqxsl.com", ignoreCase = true) -> MqttRemoteConfig.PRESET_EMQX_SERVERLESS_NAME
+                    else -> "自定义 MQTT 节点"
                 }
                 val updated = current.copy(
                     presetName = preset,
@@ -3560,7 +3625,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     tcpPort = port,
                     useTls = cbTls.isChecked,
                     wssUrl = wss,
-                    username = etUser.text?.toString().orEmpty(),
+                    username = etUser.text?.toString()?.trim().orEmpty(),
                     password = etPass.text?.toString().orEmpty(),
                     consoleBaseUrl = consoleUrl
                 )

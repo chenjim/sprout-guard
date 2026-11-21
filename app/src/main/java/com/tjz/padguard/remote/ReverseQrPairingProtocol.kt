@@ -1,11 +1,9 @@
 package com.tjz.padguard.remote
 
 import java.io.BufferedInputStream
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
-import javax.net.ssl.SSLSocketFactory
 
 /**
  * 反向扫码授权登录协议（电脑打开网页 → 平板扫电脑二维码 → 电脑自动获取加密配置，零复制粘贴）：
@@ -71,18 +69,13 @@ object ReverseQrPairingProtocol {
 
     /** 将一次性加密配对报文发布到临时主题（需在后台线程调用） */
     fun publishPairingEnvelope(req: WebPairingRequest, envelopeJson: String): Result<Unit> = runCatching {
-        val sock: Socket = if (req.useTls) {
-            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            factory.createSocket().apply {
-                connect(InetSocketAddress(req.host, req.tcpPort), 10_000)
-                soTimeout = 10_000
-            }
-        } else {
-            Socket().apply {
-                connect(InetSocketAddress(req.host, req.tcpPort), 10_000)
-                soTimeout = 10_000
-            }
-        }
+        val sock: Socket = MqttRemoteClient.openSocket(
+            host = req.host,
+            port = req.tcpPort,
+            useTls = req.useTls,
+            connectTimeoutMs = 10_000,
+            readTimeoutMs = 10_000
+        )
         sock.use { s ->
             val out = s.getOutputStream()
             val input = BufferedInputStream(s.getInputStream())
