@@ -21,6 +21,7 @@ import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.audit.CrashLogStore
 import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
 
@@ -123,10 +124,12 @@ class EmergencyRecoveryActivity : AppCompatActivity() {
         }
 
         root.addView(card)
-        setContentView(ScrollView(this).apply {
+        val scroll = ScrollView(this).apply {
             isFillViewport = true
             addView(root)
-        })
+        }
+        setContentView(scroll)
+        OemCompatibility.applyPageWindowPolicy(this, root, applyBottomInset = true)
     }
 
     private fun verifyPinAndEscape() {

@@ -266,6 +266,13 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putBoolean(KEY_EDGE_GESTURE_LOCKED, value).apply()
         }
 
+    /** 手机竖屏桌面每行应用列数（默认 3 列接近 iPhone 桌面，可选 2 列大卡片；不影响平板） */
+    var phoneGridColumns: Int
+        get() = synchronized(lock) { prefs.getInt(KEY_PHONE_GRID_COLUMNS, 3).coerceIn(2, 3) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putInt(KEY_PHONE_GRID_COLUMNS, value.coerceIn(2, 3)).apply()
+        }
+
     var warningLeadSec: Int
         get() = synchronized(lock) { prefs.getInt(KEY_WARNING_LEAD_SEC, 60) }
         set(value) = synchronized(lock) {
@@ -1228,6 +1235,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_CLOCK_APP_ENABLED = "clock_app_launch_enabled"
         private const val KEY_CLOCK_APP_PACKAGE = "clock_app_package_name"
         private const val KEY_STRICT_ANTI_BYPASS = "strict_anti_bypass_enabled"
+        private const val KEY_PHONE_GRID_COLUMNS = "phone_grid_columns"
         private const val BACKUP_FORMAT_TAG = "pad_time_guard_backup"
         private const val BACKUP_SCHEMA_VERSION = 1
 

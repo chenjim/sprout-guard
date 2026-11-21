@@ -16,6 +16,7 @@ import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.TotpVerifyOutcome
 import com.tjz.padguard.security.TotpAction
@@ -30,6 +31,10 @@ class BlockOverlayActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_block_overlay)
+
+        findViewById<View?>(R.id.llBlockOverlayRoot)?.let { root ->
+            OemCompatibility.applyPageWindowPolicy(this, root, applyBottomInset = true)
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {

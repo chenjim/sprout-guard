@@ -52,6 +52,7 @@ import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.AppRuntimeState
 import com.tjz.padguard.policy.CategoryConfig
@@ -166,6 +167,12 @@ class KidsLauncherActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_kids_launcher)
+
+        findViewById<View?>(R.id.llLauncherContentRoot)?.let { contentRoot ->
+            if (OemCompatibility.shouldKeepTransparentStatusBarOnLauncher(this)) {
+                OemCompatibility.applySafeAreaPadding(contentRoot, applyTop = true, applyBottom = false)
+            }
+        }
 
         store = PolicyStore.get(this)
 
@@ -517,6 +524,11 @@ class KidsLauncherActivity : AppCompatActivity() {
             registerReceiver(tickReceiver, filter)
         }
 
+        val desiredSpan = computeGridSpanCount()
+        if (::gridLayoutManager.isInitialized && gridLayoutManager.spanCount != desiredSpan) {
+            gridLayoutManager.spanCount = desiredSpan
+            adapter.notifyDataSetChanged()
+        }
         rebuildCategoryFilterBar()
         uiHandler.removeCallbacks(periodicRefresh)
         uiHandler.post(periodicRefresh)
@@ -571,8 +583,8 @@ class KidsLauncherActivity : AppCompatActivity() {
         return when {
             isTablet && isLandscape -> 4
             isTablet -> 3
-            isLandscape -> 3
-            else -> 2
+            isLandscape -> 4
+            else -> store.phoneGridColumns
         }
     }
 
@@ -582,18 +594,9 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun hideNativeStatusBar() {
-        runCatching {
-            WindowCompat.setDecorFitsSystemWindows(window, true)
-            val controller = WindowInsetsControllerCompat(window, window.decorView)
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (store.guardMode == GuardMode.LOCKED && GuardAccessibilityService.isEdgeGestureReady(this)) {
-                controller.hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
-            } else {
-                controller.hide(WindowInsetsCompat.Type.statusBars())
-                controller.show(WindowInsetsCompat.Type.navigationBars())
-            }
-        }
+        val hideNavBar = store.guardMode == GuardMode.LOCKED &&
+            GuardAccessibilityService.isEdgeGestureReady(this)
+        OemCompatibility.applyLauncherWindowPolicy(this, hideNavBar = hideNavBar)
     }
 
     private fun refreshIntegratedStatusHeader(today: LocalDate) {
@@ -660,13 +663,36 @@ class KidsLauncherActivity : AppCompatActivity() {
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density + 0.5f).toInt()
 
+        val isPhone = OemCompatibility.isPhone(this)
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                cornerRadius = dp(22).toFloat()
+                if (isPhone) {
+                    val r = dp(26).toFloat()
+                    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                } else {
+                    cornerRadius = dp(22).toFloat()
+                }
                 setColor(Color.WHITE)
             }
-            setPadding(0, dp(16), 0, dp(10))
+            if (isPhone) {
+                setPadding(0, dp(10), 0, dp(22))
+            } else {
+                setPadding(0, dp(16), 0, dp(10))
+            }
+        }
+
+        if (isPhone) {
+            card.addView(View(this).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(Color.parseColor("#D1D1D6"))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(10)
+                }
+            })
         }
 
         val dialog = AlertDialog.Builder(this)
@@ -786,11 +812,16 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         dialog.show()
-        val maxMenuWidth = minOf(dp(390), (resources.displayMetrics.widthPixels * 0.90f).toInt())
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setDimAmount(0.28f)
-            setLayout(maxMenuWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setDimAmount(0.32f)
+            if (isPhone) {
+                setGravity(Gravity.BOTTOM)
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            } else {
+                val maxMenuWidth = minOf(dp(390), (resources.displayMetrics.widthPixels * 0.90f).toInt())
+                setLayout(maxMenuWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
         }
     }
 
@@ -1581,7 +1612,13 @@ class KidsLauncherActivity : AppCompatActivity() {
         override fun getItemViewType(position: Int): Int {
             return when (rows[position]) {
                 is LauncherRow.CategoryHeader -> VIEW_TYPE_HEADER
-                is LauncherRow.AppCard -> VIEW_TYPE_CARD
+                is LauncherRow.AppCard -> {
+                    if (OemCompatibility.isPhone(this@KidsLauncherActivity) && store.phoneGridColumns == 3) {
+                        VIEW_TYPE_CARD_PHONE_COMPACT
+                    } else {
+                        VIEW_TYPE_CARD
+                    }
+                }
             }
         }
 
@@ -1631,8 +1668,12 @@ class KidsLauncherActivity : AppCompatActivity() {
                 headerRow.addView(tvUsage)
                 return HeaderVH(headerRow, dot, tvTitle, tvCount, tvUsage)
             }
-            val view = LayoutInflater.from(parent.context)
-                .inflate(R.layout.item_kid_app_card, parent, false)
+            val layoutRes = if (viewType == VIEW_TYPE_CARD_PHONE_COMPACT) {
+                R.layout.item_kid_app_card_phone
+            } else {
+                R.layout.item_kid_app_card
+            }
+            val view = LayoutInflater.from(parent.context).inflate(layoutRes, parent, false)
             return VH(view)
         }
 
@@ -1737,9 +1778,14 @@ class KidsLauncherActivity : AppCompatActivity() {
                 holder.flProgressTrack.visibility = View.INVISIBLE
             }
 
+            val isCompactPhone = OemCompatibility.isPhone(this@KidsLauncherActivity) && store.phoneGridColumns == 3
             val primaryText = if (effectivelyOpen) {
                 val dailyQuota = item.effectiveSchedule.dailyQuotaSec
                 when {
+                    isCompactPhone && item.effectiveRemainingSec != null ->
+                        "剩 ${TimeFormatters.formatRemainShort(item.effectiveRemainingSec)}"
+                    isCompactPhone ->
+                        if (item.state.todayUsedSec >= 60) "已用 ${item.state.todayUsedSec / 60}分" else "自由专注"
                     item.effectiveRemainingSec != null && dailyQuota > 0 ->
                         "剩 ${TimeFormatters.formatRemainShort(item.effectiveRemainingSec)} · 今日 ${item.state.todayUsedSec / 60}/${dailyQuota / 60}分"
                     item.effectiveRemainingSec != null ->
@@ -1749,12 +1795,12 @@ class KidsLauncherActivity : AppCompatActivity() {
                 }
             } else {
                 when (val r = item.blockReason) {
-                    is BlockReason.SleepTime -> "睡眠时段 ${r.windowDesc}"
-                    is BlockReason.InCooldown -> "冷却剩 ${TimeFormatters.formatRemainShort(r.remainingCooldownSec)}"
-                    is BlockReason.DailyQuotaExhausted -> "今日额度已用满"
-                    is BlockReason.SharedPoolExhausted -> "「${r.poolName}」今日已满"
-                    is BlockReason.OutsideTimeWindow -> "开放 ${r.allowedDesc}"
-                    else -> "当前暂不可用"
+                    is BlockReason.SleepTime -> if (isCompactPhone) "睡眠时段" else "睡眠时段 ${r.windowDesc}"
+                    is BlockReason.InCooldown -> "冷却 ${TimeFormatters.formatRemainShort(r.remainingCooldownSec)}"
+                    is BlockReason.DailyQuotaExhausted -> if (isCompactPhone) "今日已满" else "今日额度已用满"
+                    is BlockReason.SharedPoolExhausted -> if (isCompactPhone) "总池已满" else "「${r.poolName}」今日已满"
+                    is BlockReason.OutsideTimeWindow -> if (isCompactPhone) "未到时段" else "开放 ${r.allowedDesc}"
+                    else -> if (isCompactPhone) "暂不可用" else "当前暂不可用"
                 }
             }
             if (holder.tvPrimaryStatus.text != primaryText) {
@@ -1826,6 +1872,7 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         private const val VIEW_TYPE_HEADER = 0
         private const val VIEW_TYPE_CARD = 1
+        private const val VIEW_TYPE_CARD_PHONE_COMPACT = 2
         private const val PAYLOAD_DYNAMIC_TICK = "payload_dynamic_tick"
     }
 }

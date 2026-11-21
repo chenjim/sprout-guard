@@ -22,6 +22,7 @@ import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEvent
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.kiosk.OemCompatibility
 import java.io.File
 import java.time.LocalDate
 
@@ -46,6 +47,39 @@ class UsageReportActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_usage_report)
+
+        findViewById<View?>(R.id.llUsageReportRoot)?.let { root ->
+            OemCompatibility.applyPageWindowPolicy(this, root, applyBottomInset = true)
+        }
+
+        // 手机端 iOS 分段控制器（使用统计 | 安全审计日志）；平板端无此控件，保持双栏并排
+        val segBar = findViewById<View?>(R.id.llReportSegmentBar)
+        val tvSegStats = findViewById<TextView?>(R.id.tvSegStats)
+        val tvSegLogs = findViewById<TextView?>(R.id.tvSegLogs)
+        val svStatsPane = findViewById<View?>(R.id.svReportStatsPane)
+        val llLogsPane = findViewById<View?>(R.id.llReportLogsPane)
+        if (segBar != null && tvSegStats != null && tvSegLogs != null && svStatsPane != null && llLogsPane != null) {
+            val density = resources.displayMetrics.density
+            fun selectSegment(showStats: Boolean) {
+                svStatsPane.visibility = if (showStats) View.VISIBLE else View.GONE
+                llLogsPane.visibility = if (showStats) View.GONE else View.VISIBLE
+                fun styleTab(tv: TextView, active: Boolean) {
+                    tv.setTextColor(if (active) Color.parseColor("#1C1C1E") else Color.parseColor("#6E6E73"))
+                    tv.setTypeface(null, if (active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                    tv.background = if (active) {
+                        GradientDrawable().apply {
+                            cornerRadius = 9f * density
+                            setColor(Color.WHITE)
+                        }
+                    } else null
+                }
+                styleTab(tvSegStats, showStats)
+                styleTab(tvSegLogs, !showStats)
+            }
+            tvSegStats.setOnClickListener { selectSegment(true) }
+            tvSegLogs.setOnClickListener { selectSegment(false) }
+            selectSegment(true)
+        }
 
         auditStore = AuditLogStore.get(this)
 
