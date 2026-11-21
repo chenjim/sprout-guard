@@ -28,7 +28,7 @@ class GuardCallScreeningService : CallScreeningService() {
         }
 
         AuditLogStore.get(applicationContext).logEvent(
-            AuditEventType.BLOCK_TRIGGERED,
+            AuditEventType.POLICY_CHANGE,
             "已拦截陌生来电",
             "来电号码：${rawNumber.orEmpty().ifBlank { "未知号码" }}（不在亲情白名单内）"
         )
