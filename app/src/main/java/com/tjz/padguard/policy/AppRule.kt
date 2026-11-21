@@ -394,30 +394,38 @@ data class CategoryConfig(
         const val ID_AUDIO = "AUDIO"
         const val ID_REWARD = "REWARD"
         const val ID_GAMES = "GAMES"
+        const val ID_TOOLS = "TOOLS"
 
         fun defaultRuleFor(catId: String, scenarioKey: String): ScheduleRule {
             return when (catId) {
                 ID_STUDY -> ScheduleRule.unlimited()
                 ID_AUDIO -> when (scenarioKey) {
-                    SpecialScenario.KEY_WEEKDAY -> ScheduleRule(10 * 60, 20 * 60, 300, 30 * 60)
-                    SpecialScenario.KEY_WEEKEND -> ScheduleRule(10 * 60, 20 * 60, 300, 60 * 60)
-                    SpecialScenario.ID_HOLIDAY -> ScheduleRule(10 * 60, 20 * 60, 300, 90 * 60)
-                    SpecialScenario.ID_TRAVEL -> ScheduleRule(10 * 60, 20 * 60, 300, 0)
-                    else -> ScheduleRule(10 * 60, 20 * 60, 300, 60 * 60)
+                    SpecialScenario.KEY_WEEKDAY -> ScheduleRule(20 * 60, 20 * 60, 300, 60 * 60)
+                    SpecialScenario.KEY_WEEKEND -> ScheduleRule(20 * 60, 20 * 60, 300, 90 * 60)
+                    SpecialScenario.ID_HOLIDAY -> ScheduleRule(20 * 60, 20 * 60, 300, 120 * 60)
+                    SpecialScenario.ID_TRAVEL -> ScheduleRule(20 * 60, 20 * 60, 300, 0)
+                    else -> ScheduleRule(20 * 60, 20 * 60, 300, 60 * 60)
                 }
                 ID_GAMES -> when (scenarioKey) {
-                    SpecialScenario.KEY_WEEKDAY -> ScheduleRule(20 * 60, 30 * 60, 300, 20 * 60)
-                    SpecialScenario.KEY_WEEKEND -> ScheduleRule(20 * 60, 30 * 60, 300, 60 * 60)
-                    SpecialScenario.ID_HOLIDAY -> ScheduleRule(20 * 60, 30 * 60, 300, 120 * 60)
-                    SpecialScenario.ID_TRAVEL -> ScheduleRule(20 * 60, 30 * 60, 300, 0)
-                    else -> ScheduleRule(20 * 60, 30 * 60, 300, 60 * 60)
+                    SpecialScenario.KEY_WEEKDAY -> ScheduleRule(20 * 60, 20 * 60, 300, 40 * 60)
+                    SpecialScenario.KEY_WEEKEND -> ScheduleRule(20 * 60, 20 * 60, 300, 60 * 60)
+                    SpecialScenario.ID_HOLIDAY -> ScheduleRule(20 * 60, 20 * 60, 300, 120 * 60)
+                    SpecialScenario.ID_TRAVEL -> ScheduleRule(20 * 60, 20 * 60, 300, 0)
+                    else -> ScheduleRule(20 * 60, 20 * 60, 300, 60 * 60)
+                }
+                ID_TOOLS -> when (scenarioKey) {
+                    SpecialScenario.KEY_WEEKDAY -> ScheduleRule(20 * 60, 20 * 60, 300, 60 * 60)
+                    SpecialScenario.KEY_WEEKEND -> ScheduleRule(20 * 60, 20 * 60, 300, 60 * 60)
+                    SpecialScenario.ID_HOLIDAY -> ScheduleRule(20 * 60, 20 * 60, 300, 60 * 60)
+                    SpecialScenario.ID_TRAVEL -> ScheduleRule(20 * 60, 20 * 60, 300, 0)
+                    else -> ScheduleRule(20 * 60, 20 * 60, 300, 60 * 60)
                 }
                 else -> when (scenarioKey) {
-                    SpecialScenario.KEY_WEEKDAY -> ScheduleRule(15 * 60, 25 * 60, 300, 30 * 60)
-                    SpecialScenario.KEY_WEEKEND -> ScheduleRule(15 * 60, 25 * 60, 300, 60 * 60)
-                    SpecialScenario.ID_HOLIDAY -> ScheduleRule(15 * 60, 25 * 60, 300, 120 * 60)
-                    SpecialScenario.ID_TRAVEL -> ScheduleRule(15 * 60, 25 * 60, 300, 0)
-                    else -> ScheduleRule(15 * 60, 25 * 60, 300, 60 * 60)
+                    SpecialScenario.KEY_WEEKDAY -> ScheduleRule(20 * 60, 20 * 60, 300, 40 * 60)
+                    SpecialScenario.KEY_WEEKEND -> ScheduleRule(20 * 60, 20 * 60, 300, 60 * 60)
+                    SpecialScenario.ID_HOLIDAY -> ScheduleRule(20 * 60, 20 * 60, 300, 120 * 60)
+                    SpecialScenario.ID_TRAVEL -> ScheduleRule(20 * 60, 20 * 60, 300, 0)
+                    else -> ScheduleRule(20 * 60, 20 * 60, 300, 60 * 60)
                 }
             }
         }
@@ -431,17 +439,26 @@ data class CategoryConfig(
 
         fun defaultAudioCategory(sortOrder: Int = 1): CategoryConfig = CategoryConfig(
             id = ID_AUDIO,
-            name = "音乐听书",
+            name = "音频",
             colorKey = CategoryPalette.TEAL.key,
             sortOrder = sortOrder,
             sharedTimingEnabled = false,
             scenarioRules = defaultScenarioRulesFor(ID_AUDIO)
         )
 
+        fun defaultToolsCategory(sortOrder: Int = 4): CategoryConfig = CategoryConfig(
+            id = ID_TOOLS,
+            name = "工具",
+            colorKey = CategoryPalette.BLUE.key,
+            sortOrder = sortOrder,
+            sharedTimingEnabled = false,
+            scenarioRules = defaultScenarioRulesFor(ID_TOOLS)
+        )
+
         fun defaults(): List<CategoryConfig> = listOf(
             CategoryConfig(
                 id = ID_STUDY,
-                name = "学习网课",
+                name = "学习",
                 colorKey = CategoryPalette.GREEN.key,
                 sortOrder = 0,
                 sharedTimingEnabled = false,
@@ -450,7 +467,7 @@ data class CategoryConfig(
             defaultAudioCategory(sortOrder = 1),
             CategoryConfig(
                 id = ID_REWARD,
-                name = "限时娱乐",
+                name = "视频",
                 colorKey = CategoryPalette.AMBER.key,
                 sortOrder = 2,
                 sharedTimingEnabled = true,
@@ -458,12 +475,13 @@ data class CategoryConfig(
             ),
             CategoryConfig(
                 id = ID_GAMES,
-                name = "休闲游戏",
+                name = "游戏",
                 colorKey = CategoryPalette.PURPLE.key,
                 sortOrder = 3,
                 sharedTimingEnabled = true,
                 scenarioRules = defaultScenarioRulesFor(ID_GAMES)
-            )
+            ),
+            defaultToolsCategory(sortOrder = 4)
         )
 
         fun fromJson(obj: JSONObject): CategoryConfig {
