@@ -569,16 +569,22 @@ class PolicyStore private constructor(appContext: Context) {
         }.getOrNull()
     }
 
-    /** 生成覆盖工作日、周末及全部特殊情景的「不限时」规则映射 */
-    fun buildUnlimitedScenarioRules(): Map<String, ScheduleRule> {
+    /** 生成覆盖默认、工作日、周末及全部特殊情景的统一规则映射 */
+    fun buildUnifiedScenarioRules(rule: ScheduleRule): Map<String, ScheduleRule> {
         val map = linkedMapOf<String, ScheduleRule>(
-            SpecialScenario.KEY_WEEKDAY to ScheduleRule.unlimited(),
-            SpecialScenario.KEY_WEEKEND to ScheduleRule.unlimited()
+            CategoryConfig.KEY_DEFAULT to rule,
+            SpecialScenario.KEY_WEEKDAY to rule,
+            SpecialScenario.KEY_WEEKEND to rule
         )
         getSpecialScenarios().forEach { sp ->
-            map[sp.id] = ScheduleRule.unlimited()
+            map[sp.id] = rule
         }
         return map
+    }
+
+    /** 生成覆盖工作日、周末及全部特殊情景的「不限时」规则映射 */
+    fun buildUnlimitedScenarioRules(): Map<String, ScheduleRule> {
+        return buildUnifiedScenarioRules(ScheduleRule.unlimited())
     }
 
     /** 判断某分类在工作日、周末及所有特殊情景下是否均为「不限时」 */

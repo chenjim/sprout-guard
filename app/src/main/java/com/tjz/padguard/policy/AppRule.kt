@@ -313,13 +313,19 @@ data class CategoryConfig(
     val sortOrder: Int = 0,
     val sharedTimingEnabled: Boolean = false,
     val hiddenFromLauncher: Boolean = false,
+    val unifiedRuleEnabled: Boolean = false,
     val scenarioRules: Map<String, ScheduleRule> = emptyMap()
 ) {
     val palette: CategoryPalette
         get() = CategoryPalette.fromKey(colorKey)
 
     fun ruleForScenario(scenarioKey: String): ScheduleRule {
+        if (unifiedRuleEnabled) {
+            scenarioRules[KEY_DEFAULT]?.let { return it }
+            scenarioRules[SpecialScenario.KEY_WEEKDAY]?.let { return it }
+        }
         scenarioRules[scenarioKey]?.let { return it }
+        scenarioRules[KEY_DEFAULT]?.let { return it }
         scenarioRules[SpecialScenario.KEY_WEEKEND]?.let {
             if (scenarioKey.startsWith("SPECIAL")) return it
         }
@@ -334,12 +340,14 @@ data class CategoryConfig(
         put("sortOrder", sortOrder)
         put("sharedTimingEnabled", sharedTimingEnabled)
         put("hiddenFromLauncher", hiddenFromLauncher)
+        put("unifiedRuleEnabled", unifiedRuleEnabled)
         val rulesObj = JSONObject()
         scenarioRules.forEach { (k, r) -> rulesObj.put(k, r.toJson()) }
         put("scenarioRules", rulesObj)
     }
 
     companion object {
+        const val KEY_DEFAULT = "DEFAULT"
         const val ID_STUDY = "STUDY"
         const val ID_AUDIO = "AUDIO"
         const val ID_REWARD = "REWARD"
@@ -440,6 +448,7 @@ data class CategoryConfig(
                     defaultShared
                 },
                 hiddenFromLauncher = obj.optBoolean("hiddenFromLauncher", false),
+                unifiedRuleEnabled = obj.optBoolean("unifiedRuleEnabled", false),
                 scenarioRules = finalRules
             )
         }

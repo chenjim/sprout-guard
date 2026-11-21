@@ -824,7 +824,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         adapter.submitList(items, showSortControls = isSpecificCategory)
     }
 
-    // ==================== 3. 时间管理面板（情景 / 睡眠 / 专注 / 常用时间模板） ====================
+    // ==================== 3. 时间管理面板（各分类时长总览 / 情景 / 睡眠 / 专注 / 常用时间模板） ====================
 
     private fun renderTimeManagementSection() {
         btnPanePrimaryAction.visibility = View.VISIBLE
@@ -837,6 +837,108 @@ class ParentDashboardActivity : AppCompatActivity() {
         val isSleepBypassed = store.sleepBypassUntilEpochSec > nowEpoch
         val rewardOv = store.getTodayRewardQuotaOverrideSec(today)
         val singleFocus = store.getSingleAppFocus()
+
+        // 顶部：各分类时长总览白卡（一眼看全，点任意分类直接调时长）
+        val activeScenario = store.resolveEffectiveScenarioId(today)
+        val scheduleKey = SpecialScenario.resolveScheduleKey(activeScenario, today)
+        val categories = store.getCategories()
+        val totalTimedDailyMin = categories.sumOf { cat ->
+            val r = cat.ruleForScenario(scheduleKey)
+            if (r.isCompletelyUnlimited || r.dailyQuotaSec <= 0) 0 else r.dailyQuotaSec / 60
+        }
+
+        addSectionHeader("各分类时长总览（点击任意分类直接调时长，支持全情景统一或按情景覆盖）")
+        val catOverviewCard = createGroupedCard()
+
+        // 顶部汇总条
+        val summaryBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            setBackgroundColor(Color.parseColor("#F5F9FF"))
+        }
+        summaryBanner.addView(TextView(this).apply {
+            text = "当前情景：${store.describeActiveScenario(today)}"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        summaryBanner.addView(TextView(this).apply {
+            text = if (totalTimedDailyMin > 0) "限时分类日限合计 ${totalTimedDailyMin} 分钟" else "当前无日限额限制"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
+        })
+        catOverviewCard.addView(summaryBanner)
+
+        categories.forEach { cat ->
+            addCardDivider(catOverviewCard)
+            val r = cat.ruleForScenario(scheduleKey)
+            val ruleDesc = if (r.isCompletelyUnlimited) {
+                "不限时 · 零遮拦"
+            } else {
+                val single = TimeFormatters.formatMinutesSummary(r.singleSessionLimitSec)
+                val cd = if (r.singleSessionLimitSec > 0) "/休${r.cooldownSec / 60}分" else ""
+                val daily = if (r.dailyQuotaSec > 0) " · 日限 ${r.dailyQuotaSec / 60} 分钟" else " · 日总量不限"
+                "单次$single$cd$daily"
+            }
+            val modeTag = if (cat.unifiedRuleEnabled || store.isCategoryAllScenariosUnlimited(cat)) {
+                "全情景统一"
+            } else {
+                "按情景独立"
+            }
+            val shareTag = if (cat.sharedTimingEnabled) "共享计时" else "独立计时"
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(18), dp(14), dp(16), dp(14))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    QuickPolicyDialogs.showCategoryScenarioRulesDialog(this@ParentDashboardActivity, cat) {
+                        renderCurrentSection()
+                    }
+                }
+            }
+            row.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(10) }
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor(cat.palette.textHex))
+                }
+            })
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            textCol.addView(TextView(this).apply {
+                text = if (cat.hiddenFromLauncher) "${cat.name}（桌面隐藏）" else cat.name
+                textSize = 15.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary))
+            })
+            textCol.addView(TextView(this).apply {
+                text = "$ruleDesc  ·  $modeTag · $shareTag"
+                textSize = 12.5f
+                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
+                setPadding(0, dp(2), dp(8), 0)
+            })
+            row.addView(textCol)
+            row.addView(TextView(this).apply {
+                text = "调时长"
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary))
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary_soft))
+                }
+            })
+            catOverviewCard.addView(row)
+        }
 
         addSectionHeader("当前情景模式")
         val scCard = createGroupedCard()
@@ -1647,17 +1749,23 @@ class ParentDashboardActivity : AppCompatActivity() {
                 val chosenPalette = paletteRadioMap[rgColor.checkedRadioButtonId] ?: CategoryPalette.BLUE
                 val latest = existing?.let { store.getCategoryMap()[it.id] ?: it }
                 val newId = latest?.id ?: "cat_${System.currentTimeMillis()}"
+                val resolvedUnified = when {
+                    cbAllUnlimited.isChecked -> true
+                    latest != null -> latest.unifiedRuleEnabled
+                    else -> true
+                }
                 val resolvedScenarioRules = when {
                     cbAllUnlimited.isChecked -> store.buildUnlimitedScenarioRules()
-                    latest != null && wasAllUnlimited -> CategoryConfig.defaultScenarioRulesFor("TIMED_DEFAULT")
+                    latest != null && wasAllUnlimited -> store.buildUnifiedScenarioRules(ScheduleRule(15 * 60, 25 * 60, 300, 30 * 60))
                     latest != null -> latest.scenarioRules
-                    else -> CategoryConfig.defaultScenarioRulesFor(newId)
+                    else -> store.buildUnifiedScenarioRules(ScheduleRule(15 * 60, 25 * 60, 300, 30 * 60))
                 }
                 val target = latest?.copy(
                     name = name,
                     colorKey = chosenPalette.key,
                     sharedTimingEnabled = cbShared.isChecked,
                     hiddenFromLauncher = cbHiddenCategory.isChecked,
+                    unifiedRuleEnabled = resolvedUnified,
                     scenarioRules = resolvedScenarioRules
                 ) ?: CategoryConfig(
                     id = newId,
@@ -1665,6 +1773,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     colorKey = chosenPalette.key,
                     sharedTimingEnabled = cbShared.isChecked,
                     hiddenFromLauncher = cbHiddenCategory.isChecked,
+                    unifiedRuleEnabled = true,
                     scenarioRules = resolvedScenarioRules
                 )
                 store.upsertCategory(target)
