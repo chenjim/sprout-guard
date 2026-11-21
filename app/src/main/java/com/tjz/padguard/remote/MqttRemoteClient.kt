@@ -1,6 +1,8 @@
 package com.tjz.padguard.remote
 
 import android.content.Context
+import com.tjz.padguard.audit.AuditEventType
+import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.policy.PolicyStore
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -30,6 +32,7 @@ class MqttRemoteClient(private val appContext: Context) {
         private set
 
     private var lastProcessedTsMs: Long = 0L
+    private val bruteForceGuard = MqttBruteForceGuard()
 
     fun isRunning(): Boolean = running.get()
 
@@ -63,6 +66,18 @@ class MqttRemoteClient(private val appContext: Context) {
                 isConnected = false
                 lastStatusText = "未启用"
                 break
+            }
+            val nowMs = System.currentTimeMillis()
+            if (bruteForceGuard.isLockedOut(nowMs)) {
+                isConnected = false
+                val remainSec = bruteForceGuard.remainingLockoutSec(nowMs)
+                lastStatusText = "防爆破静默锁定中（剩余 ${remainSec}s）"
+                try {
+                    Thread.sleep(minOf(remainSec * 1000L, 15_000L))
+                } catch (_: InterruptedException) {
+                    break
+                }
+                continue
             }
 
             try {
@@ -115,7 +130,11 @@ class MqttRemoteClient(private val appContext: Context) {
                     if (pkt.type == MqttPacketCodec.TYPE_PUBLISH) {
                         val msg = MqttPacketCodec.decodePublish(pkt)
                         if (msg != null && msg.topic == cfg.cmdTopic()) {
-                            handleEncryptedCommand(cfg, msg.payloadUtf8, out)
+                            val tripped = handleEncryptedCommand(cfg, msg.payloadUtf8, out)
+                            if (tripped) {
+                                // 触发 5 次非法密文熔断：立刻断开 MQTT 连接进入 10 分钟静默锁定
+                                break
+                            }
                         }
                     }
                 }
@@ -138,12 +157,20 @@ class MqttRemoteClient(private val appContext: Context) {
         }
     }
 
-    private fun handleEncryptedCommand(cfg: MqttRemoteConfig, rawPayload: String, out: OutputStream) {
-        val store = PolicyStore.get(appContext)
-        val (_, pinHash) = store.getPinSaltAndHash() ?: return
-        val e2eeKey = MqttRemoteConfig.deriveE2eeKey(pinHash, cfg.effectiveChannelKey())
+    /** 处理加密指令；返回 true 表示触发了 5 次非法密文熔断需要立即断连 */
+    private fun handleEncryptedCommand(cfg: MqttRemoteConfig, rawPayload: String, out: OutputStream): Boolean {
+        val nowMs = System.currentTimeMillis()
+        if (bruteForceGuard.isLockedOut(nowMs)) return true
 
-        val reqObj = runCatching { JSONObject(rawPayload) }.getOrNull() ?: return
+        val store = PolicyStore.get(appContext)
+        val e2eeKey: ByteArray = if (cfg.hasHardenedPassphrase()) {
+            LanRemoteCrypto.hexToBytes(cfg.e2eeKeyHex) ?: return false
+        } else {
+            val (_, pinHash) = store.getPinSaltAndHash() ?: return false
+            MqttRemoteConfig.deriveE2eeKey(pinHash, cfg.effectiveChannelKey())
+        }
+
+        val reqObj = runCatching { JSONObject(rawPayload) }.getOrNull() ?: return false
         val reqId = reqObj.optString("reqId", "")
         val env = LanRemoteCrypto.EncryptedEnvelope(
             ivHex = reqObj.optString("iv", ""),
@@ -151,12 +178,24 @@ class MqttRemoteClient(private val appContext: Context) {
             ctHex = reqObj.optString("ct", ""),
             macHex = reqObj.optString("mac", "")
         )
-        // 防重放：要求 seq（毫秒时间戳）严格大于上次处理且在当前时间 ±5 分钟内
-        val nowMs = System.currentTimeMillis()
-        if (env.seq <= lastProcessedTsMs || kotlin.math.abs(nowMs - env.seq) > 5 * 60 * 1000L) {
-            return
+        // 严格防重放：要求 seq（毫秒时间戳）严格递增且在当前时间 ±60 秒内
+        if (env.seq <= lastProcessedTsMs || kotlin.math.abs(nowMs - env.seq) > 60_000L) {
+            return false
         }
-        val plaintext = LanRemoteCrypto.decrypt(e2eeKey, env) ?: return
+        val plaintext = LanRemoteCrypto.decrypt(e2eeKey, env)
+        if (plaintext == null) {
+            val tripped = bruteForceGuard.recordFailure(nowMs)
+            if (tripped) {
+                AuditLogStore.get(appContext).logEvent(
+                    AuditEventType.PIN_FAIL,
+                    "公网远程通道触发防爆破熔断",
+                    "连续收到 5 次非法密文，已自动断开 MQTT 并静默锁定 10 分钟"
+                )
+                return true
+            }
+            return false
+        }
+        bruteForceGuard.recordSuccess()
         lastProcessedTsMs = env.seq
 
         val resultJson = RemoteRpcEngine.execute(appContext, plaintext)
@@ -171,6 +210,7 @@ class MqttRemoteClient(private val appContext: Context) {
         runCatching {
             writeSync(out, MqttPacketCodec.encodePublish(cfg.respTopic(), wrapper))
         }
+        return false
     }
 
     @Synchronized

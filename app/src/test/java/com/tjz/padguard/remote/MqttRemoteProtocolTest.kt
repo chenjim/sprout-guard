@@ -59,11 +59,59 @@ class MqttRemoteProtocolTest {
             pinSalt = salt,
             pinMode = "PIN6",
             deviceLabel = "Xiaomi Pad",
-            appVersion = "v3.19.0",
-            versionCode = 235
+            appVersion = "v3.21.0",
+            versionCode = 237
         )
         assertTrue(onlineUrl.startsWith("${MqttRemoteWebExporter.GITLAB_PAGES_BASE_URL}#cfg="))
         assertFalse(onlineUrl.contains("884422"))
         assertFalse(onlineUrl.contains(pinHash))
+    }
+
+    @Test
+    fun hardenedPbkdf2PassphraseAndCustomConsoleUrlNeverLeakSecrets() {
+        assertNotNull(MqttRemoteConfig.validateRemotePassphrase("123456"))
+        assertNotNull(MqttRemoteConfig.validateRemotePassphrase("1234567890"))
+        assertNotNull(MqttRemoteConfig.validateRemotePassphrase("abcdefghij"))
+        assertNotNull(MqttRemoteConfig.validateRemotePassphrase("Abcd 123456"))
+
+        val generated = MqttRemoteConfig.generateStrongPassphrase()
+        assertEquals(null, MqttRemoteConfig.validateRemotePassphrase(generated))
+
+        val chKey = MqttRemoteConfig.generateChannelKey256Hex()
+        assertEquals(64, chKey.length)
+        val salt = LanRemoteCrypto.randomHex(16)
+        val derived = MqttRemoteConfig.deriveHardenedE2eeKey(generated, salt, chKey, iterations = 20_000)
+        assertEquals(32, derived.size)
+        val derivedHex = LanRemoteCrypto.bytesToHex(derived)
+
+        val env = LanRemoteCrypto.encrypt(derived, """{"action":"set_device_freeze","enabled":true}""", seq = 1763700001000L)
+        assertEquals("""{"action":"set_device_freeze","enabled":true}""", LanRemoteCrypto.decrypt(derived, env))
+
+        val customCfg = MqttRemoteConfig(
+            enabled = true,
+            channelKey = chKey,
+            consoleBaseUrl = "https://remote.example.pages.dev",
+            passphraseSalt = salt,
+            e2eeKeyHex = derivedHex,
+            kdfIterations = 20_000
+        )
+        val url = MqttRemoteWebExporter.buildOnlineConsoleUrl(customCfg, "pinsalt", "PIN6", "Xiaomi MIX 2S", "v3.21.0", 237)
+        assertTrue(url.startsWith("https://remote.example.pages.dev/#cfg="))
+        assertFalse(url.contains(generated))
+        assertFalse(url.contains(derivedHex))
+    }
+
+    @Test
+    fun bruteForceGuardTripsOnFifthFailureAndResetsAfterWindow() {
+        val guard = MqttBruteForceGuard(maxConsecutiveFailures = 5, lockoutDurationMs = 600_000L)
+        val t0 = 1_763_700_000_000L
+        repeat(4) {
+            assertFalse(guard.recordFailure(t0 + it * 1000L))
+            assertFalse(guard.isLockedOut(t0 + it * 1000L))
+        }
+        assertTrue(guard.recordFailure(t0 + 4000L))
+        assertTrue(guard.isLockedOut(t0 + 5000L))
+        assertTrue(guard.remainingLockoutSec(t0 + 5000L) > 500)
+        assertFalse(guard.isLockedOut(t0 + 4000L + 600_001L))
     }
 }
