@@ -60,6 +60,7 @@ import com.tjz.padguard.policy.SpecialScenario
 import com.tjz.padguard.policy.TotpVerifyOutcome
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
+import com.tjz.padguard.service.GuardAccessibilityService
 import com.tjz.padguard.service.MediaControlNotificationListener
 import com.tjz.padguard.service.UsageMonitorService
 import com.tjz.padguard.updater.SilentApkUpdater
@@ -532,7 +533,12 @@ class KidsLauncherActivity : AppCompatActivity() {
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.statusBars())
+            if (store.guardMode == GuardMode.LOCKED && GuardAccessibilityService.isEdgeGestureReady(this)) {
+                controller.hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+            } else {
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+                controller.show(WindowInsetsCompat.Type.navigationBars())
+            }
         }
     }
 
