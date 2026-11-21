@@ -50,9 +50,9 @@ object QuickPolicyDialogs {
     }
 
     /**
-     * 统一守护模式切换弹窗：
-     * 将「日常自动 / 写作业仅留学习 / 单应用专注 / 整机停用锁 / 特殊情景」收口到同一个互斥选择面板，
-     * 彻底告别四处堆砌开关。
+     * 统一守护模式切换弹窗（图标式九宫格卡片）：
+     * 将「日常自动 / 写作业 / 单应用专注 / 整机停用 / 特殊情景」收口到同一个清爽图标网格，
+     * 正常短标题 + 灰色小字说明，告别冗长文字列表。
      */
     fun showUnifiedGuardModeDialog(activity: Activity, onUpdated: () -> Unit) {
         val store = PolicyStore.get(activity)
@@ -64,136 +64,273 @@ object QuickPolicyDialogs {
         val specials = store.getSpecialScenarios()
         val activeScenarioId = store.resolveEffectiveScenarioId(today)
 
-        data class ModeOption(val id: String, val label: String)
-        val options = mutableListOf(
-            ModeOption("AUTO", "日常自动（按工作日/周末分类规则）"),
-            ModeOption("HOMEWORK", "写作业模式（仅留「学习」分类）"),
-            ModeOption(
-                "SINGLE_FOCUS",
-                if (singleFocus.active) "单应用专注（当前：${singleFocus.appLabel}）" else "单应用专注（仅留指定 1 个软件）"
+        data class ModeTile(
+            val id: String,
+            val icon: String,
+            val iconBgHex: String,
+            val title: String,
+            val subtitle: String,
+            val active: Boolean
+        )
+
+        val tiles = mutableListOf(
+            ModeTile(
+                id = "AUTO",
+                icon = "🛡️",
+                iconBgHex = "#E8F2FF",
+                title = "日常自动",
+                subtitle = "按每日规则",
+                active = !isFrozen && !singleFocus.active && !homeworkOn && activeScenarioId == SpecialScenario.ACTIVE_AUTO
             ),
-            ModeOption(
-                "FREEZE",
-                if (isFrozen) "整机停用锁（运行中 · 点此解除或设外出临时启用）" else "整机停用锁（含学习全锁 · 仅留亲情号与 SOS）"
+            ModeTile(
+                id = "HOMEWORK",
+                icon = "📚",
+                iconBgHex = "#E8F8ED",
+                title = "写作业",
+                subtitle = "仅留学习类",
+                active = !isFrozen && !singleFocus.active && homeworkOn
+            ),
+            ModeTile(
+                id = "SINGLE_FOCUS",
+                icon = "🎯",
+                iconBgHex = "#F2ECFF",
+                title = "单应用专注",
+                subtitle = if (singleFocus.active) singleFocus.appLabel else "仅留 1 个软件",
+                active = !isFrozen && singleFocus.active
+            ),
+            ModeTile(
+                id = "FREEZE",
+                icon = "🔒",
+                iconBgHex = "#FDECEB",
+                title = "整机停用",
+                subtitle = if (isFrozen) "已停用 · 点此解除" else "全锁 · 仅呼叫",
+                active = isFrozen
             )
         )
         specials.forEach { sp ->
-            options.add(ModeOption("SCENARIO:${sp.id}", "特殊情景：${sp.name}"))
-        }
-
-        val checkedIdx = when {
-            isFrozen -> 3
-            singleFocus.active -> 2
-            homeworkOn -> 1
-            activeScenarioId != SpecialScenario.ACTIVE_AUTO -> {
-                options.indexOfFirst { it.id == "SCENARIO:$activeScenarioId" }.coerceAtLeast(0)
+            val spIcon = when {
+                sp.name.contains("旅") || sp.name.contains("游") || sp.name.contains("出") -> "✈️"
+                sp.name.contains("假") || sp.name.contains("节") -> "🎉"
+                sp.name.contains("暑") || sp.name.contains("寒") -> "☀️"
+                else -> "✨"
             }
-            else -> 0
+            tiles.add(
+                ModeTile(
+                    id = "SCENARIO:${sp.id}",
+                    icon = spIcon,
+                    iconBgHex = "#FFF4E5",
+                    title = sp.name,
+                    subtitle = "特殊情景",
+                    active = !isFrozen && !singleFocus.active && !homeworkOn && activeScenarioId == sp.id
+                )
+            )
         }
 
-        AlertDialog.Builder(activity)
-            .setTitle("切换当前守护模式")
-            .setSingleChoiceItems(options.map { it.label }.toTypedArray(), checkedIdx) { dialog, which ->
-                val chosen = options[which]
-                dialog.dismiss()
-                when {
-                    chosen.id == "AUTO" -> {
-                        store.deviceFrozenEnabled = false
-                        store.deviceFrozenAutoRelockEpochSec = 0L
-                        store.homeworkStudyOnlyEnabled = false
-                        store.clearSingleAppFocus()
-                        store.activeScenarioId = SpecialScenario.ACTIVE_AUTO
-                        store.clearTodayRewardQuotaOverride()
-                        AuditLogStore.get(activity).logEvent(
-                            AuditEventType.POLICY_CHANGE,
-                            "切换守护模式：日常自动",
-                            "已恢复按工作日/周末分类规则运行"
+        val density = activity.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+        val brandBlue = ContextCompat.getColor(activity, R.color.brand_primary)
+        val inkPrimary = ContextCompat.getColor(activity, R.color.ink_primary)
+        val inkMuted = ContextCompat.getColor(activity, R.color.ink_muted)
+        val cols = if (OemCompatibility.isPhone(activity)) 2 else 3
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#F2F2F7"))
+            setPadding(dp(16), dp(12), dp(16), dp(14))
+        }
+
+        root.addView(TextView(activity).apply {
+            text = "当前：${describeUnifiedGuardStatus(store, today)}"
+            textSize = 12f
+            setTextColor(inkMuted)
+            setPadding(dp(4), 0, dp(4), dp(10))
+        })
+
+        var dialogRef: AlertDialog? = null
+
+        fun handleTileClick(chosen: ModeTile) {
+            dialogRef?.dismiss()
+            when {
+                chosen.id == "AUTO" -> {
+                    store.deviceFrozenEnabled = false
+                    store.deviceFrozenAutoRelockEpochSec = 0L
+                    store.homeworkStudyOnlyEnabled = false
+                    store.clearSingleAppFocus()
+                    store.activeScenarioId = SpecialScenario.ACTIVE_AUTO
+                    store.clearTodayRewardQuotaOverride()
+                    AuditLogStore.get(activity).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        "切换守护模式：日常自动",
+                        "已恢复按工作日/周末分类规则运行"
+                    )
+                    KioskController.syncEnforcementPolicies(activity)
+                    onUpdated()
+                    Toast.makeText(activity, "已切换为：日常自动", Toast.LENGTH_SHORT).show()
+                }
+                chosen.id == "HOMEWORK" -> {
+                    store.deviceFrozenEnabled = false
+                    store.deviceFrozenAutoRelockEpochSec = 0L
+                    store.clearSingleAppFocus()
+                    store.homeworkStudyOnlyEnabled = true
+                    AuditLogStore.get(activity).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        "切换守护模式：写作业模式（仅留学习）",
+                        "仅开放「学习」分类，其它分类已锁定"
+                    )
+                    KioskController.syncEnforcementPolicies(activity)
+                    onUpdated()
+                    Toast.makeText(activity, "已开启写作业模式：仅开放「学习」", Toast.LENGTH_SHORT).show()
+                }
+                chosen.id == "SINGLE_FOCUS" -> {
+                    store.deviceFrozenEnabled = false
+                    store.deviceFrozenAutoRelockEpochSec = 0L
+                    store.homeworkStudyOnlyEnabled = false
+                    showQuickSingleAppFocusDialog(activity, onUpdated)
+                }
+                chosen.id == "FREEZE" -> {
+                    if (isFrozen) {
+                        val opts = arrayOf(
+                            "一直解开（恢复日常管控）",
+                            "外出临时启用 2 小时",
+                            "外出临时启用 4 小时"
                         )
-                        KioskController.syncEnforcementPolicies(activity)
-                        onUpdated()
-                        Toast.makeText(activity, "已切换为：日常自动（工作日/周末）", Toast.LENGTH_SHORT).show()
-                    }
-                    chosen.id == "HOMEWORK" -> {
-                        store.deviceFrozenEnabled = false
-                        store.deviceFrozenAutoRelockEpochSec = 0L
-                        store.clearSingleAppFocus()
-                        store.homeworkStudyOnlyEnabled = true
-                        AuditLogStore.get(activity).logEvent(
-                            AuditEventType.POLICY_CHANGE,
-                            "切换守护模式：写作业模式（仅留学习）",
-                            "仅开放「学习」分类，其它分类已锁定"
-                        )
-                        KioskController.syncEnforcementPolicies(activity)
-                        onUpdated()
-                        Toast.makeText(activity, "已开启写作业模式：仅开放「学习」", Toast.LENGTH_SHORT).show()
-                    }
-                    chosen.id == "SINGLE_FOCUS" -> {
-                        store.deviceFrozenEnabled = false
-                        store.deviceFrozenAutoRelockEpochSec = 0L
-                        store.homeworkStudyOnlyEnabled = false
-                        showQuickSingleAppFocusDialog(activity, onUpdated)
-                    }
-                    chosen.id == "FREEZE" -> {
-                        if (isFrozen) {
-                            val opts = arrayOf(
-                                "一直解开（恢复日常管控）",
-                                "外出临时启用 2 小时后自动再锁",
-                                "外出临时启用 4 小时后自动再锁"
-                            )
-                            AlertDialog.Builder(activity)
-                                .setTitle("解除整机停用锁")
-                                .setItems(opts) { _, idx ->
-                                    store.deviceFrozenEnabled = false
-                                    val nowSec = System.currentTimeMillis() / 1000L
-                                    store.deviceFrozenAutoRelockEpochSec = when (idx) {
-                                        1 -> nowSec + 2 * 3600L
-                                        2 -> nowSec + 4 * 3600L
-                                        else -> 0L
-                                    }
-                                    AuditLogStore.get(activity).logEvent(
-                                        AuditEventType.POLICY_CHANGE,
-                                        "解除整机停用锁",
-                                        opts[idx]
-                                    )
-                                    KioskController.syncEnforcementPolicies(activity)
-                                    onUpdated()
-                                    Toast.makeText(activity, "已解除整机停用（${opts[idx]}）", Toast.LENGTH_LONG).show()
+                        AlertDialog.Builder(activity)
+                            .setTitle("解除整机停用锁")
+                            .setItems(opts) { _, idx ->
+                                store.deviceFrozenEnabled = false
+                                val nowSec = System.currentTimeMillis() / 1000L
+                                store.deviceFrozenAutoRelockEpochSec = when (idx) {
+                                    1 -> nowSec + 2 * 3600L
+                                    2 -> nowSec + 4 * 3600L
+                                    else -> 0L
                                 }
-                                .setNegativeButton("取消", null)
-                                .show()
-                        } else {
-                            store.deviceFrozenEnabled = true
-                            store.homeworkStudyOnlyEnabled = false
-                            store.clearSingleAppFocus()
-                            AuditLogStore.get(activity).logEvent(
-                                AuditEventType.POLICY_CHANGE,
-                                "切换守护模式：整机停用锁（含学习全锁）",
-                                "仅保留紧急呼叫，不随时间到期自动解除"
-                            )
-                            KioskController.syncEnforcementPolicies(activity)
-                            onUpdated()
-                            Toast.makeText(activity, "已开启整机停用锁：含学习全锁，仅留紧急呼叫", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                    chosen.id.startsWith("SCENARIO:") -> {
-                        val scId = chosen.id.removePrefix("SCENARIO:")
-                        store.deviceFrozenEnabled = false
-                        store.deviceFrozenAutoRelockEpochSec = 0L
+                                AuditLogStore.get(activity).logEvent(
+                                    AuditEventType.POLICY_CHANGE,
+                                    "解除整机停用锁",
+                                    opts[idx]
+                                )
+                                KioskController.syncEnforcementPolicies(activity)
+                                onUpdated()
+                                Toast.makeText(activity, "已解除整机停用（${opts[idx]}）", Toast.LENGTH_LONG).show()
+                            }
+                            .setNegativeButton("取消", null)
+                            .show()
+                    } else {
+                        store.deviceFrozenEnabled = true
                         store.homeworkStudyOnlyEnabled = false
                         store.clearSingleAppFocus()
-                        store.activeScenarioId = scId
-                        store.clearTodayRewardQuotaOverride()
                         AuditLogStore.get(activity).logEvent(
                             AuditEventType.POLICY_CHANGE,
-                            "切换守护模式：${chosen.label}",
-                            "scenarioId=$scId"
+                            "切换守护模式：整机停用锁（含学习全锁）",
+                            "仅保留紧急呼叫，不随时间到期自动解除"
                         )
                         KioskController.syncEnforcementPolicies(activity)
                         onUpdated()
-                        Toast.makeText(activity, "已切换为：${chosen.label}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(activity, "已开启整机停用锁：含学习全锁，仅留紧急呼叫", Toast.LENGTH_LONG).show()
                     }
                 }
+                chosen.id.startsWith("SCENARIO:") -> {
+                    val scId = chosen.id.removePrefix("SCENARIO:")
+                    store.deviceFrozenEnabled = false
+                    store.deviceFrozenAutoRelockEpochSec = 0L
+                    store.homeworkStudyOnlyEnabled = false
+                    store.clearSingleAppFocus()
+                    store.activeScenarioId = scId
+                    store.clearTodayRewardQuotaOverride()
+                    AuditLogStore.get(activity).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        "切换守护模式：${chosen.title}",
+                        "scenarioId=$scId"
+                    )
+                    KioskController.syncEnforcementPolicies(activity)
+                    onUpdated()
+                    Toast.makeText(activity, "已切换为：${chosen.title}", Toast.LENGTH_SHORT).show()
+                }
             }
+        }
+
+        val rows = tiles.chunked(cols)
+        rows.forEachIndexed { rIdx, rowTiles ->
+            val rowView = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (rIdx > 0) topMargin = dp(10)
+                }
+            }
+            for (cIdx in 0 until cols) {
+                if (cIdx < rowTiles.size) {
+                    val tile = rowTiles[cIdx]
+                    val card = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(16).toFloat()
+                            setColor(if (tile.active) Color.parseColor("#EEF5FF") else Color.WHITE)
+                            if (tile.active) {
+                                setStroke(dp(2), brandBlue)
+                            }
+                        }
+                        setPadding(dp(8), dp(14), dp(8), dp(12))
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                            if (cIdx > 0) marginStart = dp(10)
+                        }
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener { handleTileClick(tile) }
+                    }
+
+                    val iconBadge = TextView(activity).apply {
+                        text = tile.icon
+                        textSize = 21f
+                        gravity = Gravity.CENTER
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(Color.parseColor(tile.iconBgHex))
+                        }
+                        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                            bottomMargin = dp(8)
+                        }
+                    }
+                    card.addView(iconBadge)
+
+                    card.addView(TextView(activity).apply {
+                        text = if (tile.active) "${tile.title} ✓" else tile.title
+                        textSize = 13.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        gravity = Gravity.CENTER
+                        setTextColor(if (tile.active) brandBlue else inkPrimary)
+                    })
+
+                    card.addView(TextView(activity).apply {
+                        text = tile.subtitle
+                        textSize = 11f
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        gravity = Gravity.CENTER
+                        setTextColor(inkMuted)
+                        setPadding(0, dp(3), 0, 0)
+                    })
+
+                    rowView.addView(card)
+                } else {
+                    rowView.addView(View(activity).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
+                            if (cIdx > 0) marginStart = dp(10)
+                        }
+                    })
+                }
+            }
+            root.addView(rowView)
+        }
+
+        dialogRef = AlertDialog.Builder(activity)
+            .setTitle("切换守护模式")
+            .setView(ScrollView(activity).apply { addView(root) })
             .setNegativeButton("取消", null)
             .show()
     }

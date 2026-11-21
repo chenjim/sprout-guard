@@ -539,9 +539,9 @@ class ParentDashboardActivity : AppCompatActivity() {
         if (!subtitle.isNullOrBlank()) {
             textCol.addView(TextView(this).apply {
                 text = subtitle
-                textSize = 12.5f
-                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
-                setPadding(0, dp(2), 0, 0)
+                textSize = 11.5f
+                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_muted))
+                setPadding(0, dp(3), 0, 0)
             })
         }
         row.addView(textCol)
@@ -587,9 +587,9 @@ class ParentDashboardActivity : AppCompatActivity() {
         })
         textCol.addView(TextView(this).apply {
             text = subtitle
-            textSize = 12.5f
-            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
-            setPadding(0, dp(2), dp(12), 0)
+            textSize = 11.5f
+            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_muted))
+            setPadding(0, dp(3), dp(12), 0)
         })
         val sw = Switch(this).apply {
             isChecked = checked
@@ -796,22 +796,21 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
 
         // 高频快捷操作分组卡
-        addSectionHeader("高频快捷操作")
+        addSectionHeader("高频快捷")
         val quickCard = createGroupedCard()
-        val singleFocus = store.getSingleAppFocus()
 
         addCardActionRow(
             quickCard,
-            title = "查看每日使用报告与安全审计日志",
-            subtitle = "按日查看分类时长占比、应用明细、使用轨迹与密码/口令记录",
-            trailingText = "${todayEvents.size} 条日志"
+            title = "使用报告与日志",
+            subtitle = "每日分类时长、应用明细与安全审计记录",
+            trailingText = "${todayEvents.size} 条"
         ) {
             startActivity(Intent(this, UsageReportActivity::class.java))
         }
         addCardActionRow(
             quickCard,
             title = "返回系统原桌面",
-            subtitle = "支持临时解锁一次或永久解开两种模式",
+            subtitle = "临时解锁一次或永久解开",
             trailingText = when (store.guardMode) {
                 GuardMode.LOCKED -> "锁定中"
                 GuardMode.TEMP_DESKTOP_KEEP_GUARD -> "原桌面管控中"
@@ -824,8 +823,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             quickCard,
-            title = "当前守护模式",
-            subtitle = "统一管理：日常自动、写作业（仅留学习）、单应用专注、整机停用锁与节假日/旅游情景",
+            title = "切换守护模式",
+            subtitle = "日常自动、写作业、单应用专注、整机停用与情景",
             trailingText = QuickPolicyDialogs.describeUnifiedGuardStatus(store, today),
             addTopDivider = true
         ) {
@@ -836,8 +835,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         val remoteReady = store.lanRemoteEnabled || store.getMqttRemoteConfig().enabled
         addCardActionRow(
             quickCard,
-            title = "手机远程控制（扫码绑定）",
-            subtitle = "家里 Wi-Fi 与出门 4G/5G 通用一码，网页顶部支持一键自由切换",
+            title = "手机远程控制",
+            subtitle = "家里 Wi-Fi 与出门 4G/5G 一码通用，网页顶部可互切",
             trailingText = if (remoteReady) "扫码绑定" else "一键开启",
             addTopDivider = true
         ) {
@@ -846,13 +845,13 @@ class ParentDashboardActivity : AppCompatActivity() {
         val emergencyContacts = store.getEmergencyContacts()
         addCardActionRow(
             quickCard,
-            title = "紧急联系人（整机停用态亲情号 + SOS）",
+            title = "紧急联系人",
             subtitle = if (emergencyContacts.isEmpty()) {
-                "尚未设置家长号码（SOS 110/120/119 始终可用，建议添加爸爸/妈妈号码）"
+                "整机停用时可用的亲情号与 SOS 110/120/119"
             } else {
                 "已预设：${emergencyContacts.joinToString("、") { "${it.name}(${it.phone})" }} + SOS"
             },
-            trailingText = "${emergencyContacts.size} 位家长",
+            trailingText = "${emergencyContacts.size} 位",
             addTopDivider = true
         ) {
             EmergencyCallDialog.showConfigContactsDialog(this, store) {
@@ -1190,7 +1189,7 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         val categories = store.getCategories()
 
-        addSectionHeader("各分类时长（统一管理大盘，点分类 3 秒配完）")
+        addSectionHeader("各分类时长")
         val catOverviewCard = createGroupedCard()
 
         categories.forEachIndexed { idx, cat ->
@@ -1253,13 +1252,13 @@ class ParentDashboardActivity : AppCompatActivity() {
             catOverviewCard.addView(row)
         }
 
-        addSectionHeader("全设备睡眠保护")
+        addSectionHeader("睡眠保护")
         val sleepCard = createGroupedCard()
         addCardActionRow(
             sleepCard,
-            title = "睡眠休息时段设置",
+            title = "睡眠休息时段",
             subtitle = if (sleepCfg.enabled) {
-                "每日 ${sleepCfg.formatDisplay()} 暂停使用" + if (isSleepBypassed) "（今晚已临时跳过）" else ""
+                "每日 ${sleepCfg.formatDisplay()} 暂停使用" + if (isSleepBypassed) "（今晚已跳过）" else ""
             } else {
                 "当前未开启睡眠时段保护"
             },
@@ -1272,8 +1271,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         val advToggleCard = createGroupedCard()
         addCardActionRow(
             advToggleCard,
-            title = if (timeAdvancedExpanded) "▾ 收起高级时间管理" else "▸ 高级时间管理（总时长池 / 特殊情景 / 预设模板）",
-            subtitle = "跨分类总上限池、节假日/旅游特殊情景、自定义时间模板（80% 场景无需调整）",
+            title = if (timeAdvancedExpanded) "▾ 收起高级时间管理" else "▸ 高级时间管理",
+            subtitle = "跨分类总上限池、节假日/旅游特殊情景与预设模板",
             showChevron = false
         ) {
             timeAdvancedExpanded = !timeAdvancedExpanded
@@ -1372,12 +1371,12 @@ class ParentDashboardActivity : AppCompatActivity() {
         val mqttCfg = store.getMqttRemoteConfig()
         val remoteOn = store.lanRemoteEnabled || mqttCfg.enabled
 
-        addSectionHeader("手机远程控制（家里 Wi-Fi · 出门 4G/5G 通用）")
+        addSectionHeader("手机远程控制")
         val remoteCard = createGroupedCard()
         addCardSwitchRow(
             remoteCard,
             title = "开启手机远程控制",
-            subtitle = "自动启用局域网直连 + 公网端到端加密双通道，无需分辨网络环境",
+            subtitle = "自动启用局域网直连与公网加密双通道，无需分辨网络",
             checked = remoteOn
         ) { checked ->
             store.lanRemoteEnabled = checked
@@ -1416,12 +1415,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             remoteCard,
-            title = if (showAdvancedRemote) "▾ 收起高级远程设置" else "▸ 高级远程设置（电脑反向扫码 / 强口令 / 节点 / 局域网）",
-            subtitle = if (showAdvancedRemote) {
-                "管理电脑端反向扫码登录、12 位远程口令、MQTT 节点、自定义网址与离线网页"
-            } else {
-                "日常扫码绑定无需配置；电脑端免复制登录或自建节点请点此展开"
-            },
+            title = if (showAdvancedRemote) "▾ 收起高级远程设置" else "▸ 高级远程设置",
+            subtitle = "电脑反向扫码登录、12 位远程口令、MQTT 节点、局域网地址与离线网页",
             trailingText = if (showAdvancedRemote) "收起" else "展开",
             showChevron = false,
             addTopDivider = true
@@ -1432,8 +1427,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         if (showAdvancedRemote) {
             addCardActionRow(
                 remoteCard,
-                title = "扫电脑二维码登录（零复制粘贴）",
-                subtitle = "在电脑浏览器打开在线控制台点「反向扫码登录」，用本机一扫即自动绑定",
+                title = "扫电脑二维码登录",
+                subtitle = "电脑浏览器点「反向扫码登录」后，用本机一扫即可免复制绑定",
                 trailingText = "立即扫码",
                 addTopDivider = true
             ) {
@@ -1441,11 +1436,11 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 remoteCard,
-                title = "修改 / 重置公网远程强口令（防穷举）",
+                title = "公网远程强口令",
                 subtitle = if (mqttCfg.hasHardenedPassphrase()) {
-                    "已启用 256-bit 通道密钥 + PBKDF2 15 万轮 + 5 次非法密文熔断 10 分钟"
+                    "已启用 256-bit 密钥 + PBKDF2 15 万轮防穷举 + 5 次错误熔断"
                 } else {
-                    "首次扫码时将自动生成 12 位随机强口令，也可在此手动自定义"
+                    "首次扫码将自动生成 12 位随机强口令，也可手动自定义"
                 },
                 trailingText = if (mqttCfg.hasHardenedPassphrase()) "已加固" else "去设置",
                 addTopDivider = true
@@ -1454,7 +1449,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 remoteCard,
-                title = "配置 MQTT 节点与在线控制台网址",
+                title = "MQTT 节点与网址",
                 subtitle = "${mqttCfg.presetName} · ${mqttCfg.effectiveConsoleBaseUrl()}",
                 trailingText = "配置",
                 addTopDivider = true
@@ -1466,11 +1461,11 @@ class ParentDashboardActivity : AppCompatActivity() {
             val discoveredPeers = com.tjz.padguard.remote.LanNsdDiscoveryManager.listPeers()
             addCardActionRow(
                 remoteCard,
-                title = "查看局域网地址与同 Wi-Fi 附近设备",
+                title = "局域网地址与附近设备",
                 subtitle = if (primaryIp != null) {
-                    "http://$primaryIp:${store.lanRemotePort} · 同 Wi-Fi 已发现 ${discoveredPeers.size} 台青芽设备"
+                    "http://$primaryIp:${store.lanRemotePort} · 同 Wi-Fi 已发现 ${discoveredPeers.size} 台"
                 } else {
-                    "暂未检测到局域网 IP，请确认设备已连接 Wi-Fi 或 Tailscale"
+                    "暂未检测到局域网 IP，请确认已连接 Wi-Fi 或 Tailscale"
                 },
                 trailingText = "查看",
                 addTopDivider = true
@@ -1479,9 +1474,9 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 remoteCard,
-                title = "导出离线单文件远程控制台 (.html 备用)",
-                subtitle = "零依赖本地网页备份，发到手机本地打开即可使用（不含明文密码）",
-                trailingText = "导出网页",
+                title = "导出离线远程网页",
+                subtitle = "零依赖 .html 单文件本地备份（不含明文密码）",
+                trailingText = "导出",
                 addTopDivider = true
             ) {
                 val saltAndHash = store.getPinSaltAndHash()
@@ -1500,13 +1495,13 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
 
-        addSectionHeader("家长身份与密码")
+        addSectionHeader("家长与密码")
         val secCard = createGroupedCard()
         profiles.forEachIndexed { idx, profile ->
             addCardActionRow(
                 secCard,
-                title = "家长刷脸：${profile.name}",
-                subtitle = "已录 ${profile.templates.size} 帧离线特征 · 点击重新录入、改名或删除",
+                title = profile.name,
+                subtitle = "已录 ${profile.templates.size} 帧离线人脸特征 · 点击管理",
                 trailingText = "管理",
                 addTopDivider = idx > 0
             ) {
@@ -1515,8 +1510,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             secCard,
-            title = if (profiles.isEmpty()) "录入家长人脸（免输密码）" else "+ 添加其他家长人脸（爸爸 / 妈妈）",
-            subtitle = "仅存离线特征向量、不传云端；验证时任意已录入家长刷脸即通过",
+            title = if (profiles.isEmpty()) "录入家长人脸" else "+ 添加家长人脸",
+            subtitle = "支持爸爸/妈妈多位家长离线刷脸，特征不传云端",
             trailingText = if (profiles.isEmpty()) "未录入" else "共 ${profiles.size} 位",
             addTopDivider = profiles.isNotEmpty()
         ) {
@@ -1525,7 +1520,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         if (profiles.isNotEmpty()) {
             addCardSwitchRow(
                 secCard,
-                title = "优先使用家长刷脸验证",
+                title = "优先刷脸验证",
                 subtitle = "暗光环境可随时一键切换密码验证",
                 checked = faceStore.faceUnlockEnabled,
                 addTopDivider = true
@@ -1535,14 +1530,14 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
         val pinModeDesc = if (store.getPinInputMode() == com.tjz.padguard.security.PinInputMode.CUSTOM) {
-            "当前：自定义字符密码（支持字母/数字）"
+            "当前：自定义字符密码"
         } else {
             "当前：6 位数字 PIN（输满自动解锁）"
         }
         addCardActionRow(
             secCard,
-            title = "修改家长管理密码",
-            subtitle = "$pinModeDesc · 强制二次确认（连错 5 次锁定 60 秒）",
+            title = "家长管理密码",
+            subtitle = "$pinModeDesc · 错 5 次锁定 60 秒",
             addTopDivider = true
         ) {
             showChangePinDialog()
@@ -1550,11 +1545,11 @@ class ParentDashboardActivity : AppCompatActivity() {
         val secQConfigured = store.isSecurityQuestionsConfigured()
         addCardActionRow(
             secCard,
-            title = "忘记密码找回（安全问题）",
+            title = "忘记密码找回",
             subtitle = if (secQConfigured) {
-                "已设置 2 道家长专属安全问题（忘记密码时可验证找回）"
+                "已设置 2 道成人专属安全问题"
             } else {
-                "建议配置 2 道只有大人知道的问题；开启「无后门模式」时为必填项"
+                "配置 2 道只有大人知道的安全问题；无后门模式必填"
             },
             trailingText = if (secQConfigured) "已设置" else "去设置",
             addTopDivider = true
@@ -1568,8 +1563,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         val guardCard = createGroupedCard()
         addCardSwitchRow(
             guardCard,
-            title = "永久解开管控（自由使用原桌面）",
-            subtitle = "开启后暂停全部锁屏与时长拦截，随时可关闭恢复受控桌面",
+            title = "永久解开管控",
+            subtitle = "暂停锁屏与时长拦截，随时可关闭恢复受控桌面",
             checked = store.isPermanentUnlocked
         ) { checked ->
             if (checked) {
@@ -1588,12 +1583,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         val advSecCard = createGroupedCard()
         addCardActionRow(
             advSecCard,
-            title = if (showAdvancedSecurity) "▾ 收起高级安全与急救设置" else "▸ 高级安全与急救设置（防破解 / 离线口令 / 逃生 / 解绑）",
-            subtitle = if (showAdvancedSecurity) {
-                "包含人脸活体与严格度、离线 6 位口令、无后门防破解、双音量键逃生与解除 Device Owner"
-            } else {
-                "平时保持默认即可；需要离线口令、无后门防破解或卸载解绑时点此展开"
-            },
+            title = if (showAdvancedSecurity) "▾ 收起高级安全与急救" else "▸ 高级安全与急救",
+            subtitle = "人脸活体、离线 6 位口令、无后门防破解、逃生页与解除 Device Owner",
             trailingText = if (showAdvancedSecurity) "收起" else "展开",
             showChevron = false
         ) {
@@ -1605,8 +1596,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             if (profiles.isNotEmpty()) {
                 addCardSwitchRow(
                     advSecCard,
-                    title = "眨眼活体检测（防照片糊弄）",
-                    subtitle = "刷脸时需轻眨一下眼才通过，防止用手机照片解锁",
+                    title = "眨眼活体检测",
+                    subtitle = "刷脸时需轻眨眼，防止用照片解锁",
                     checked = faceStore.requireBlinkLiveness,
                     addTopDivider = true
                 ) { checked ->
@@ -1615,7 +1606,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 addCardActionRow(
                     advSecCard,
                     title = "人脸匹配严格度",
-                    subtitle = "光线较暗时可调为「宽松」，日常建议保持「标准」",
+                    subtitle = "暗光环境可调宽松，日常建议保持标准",
                     trailingText = faceStore.describeThreshold(),
                     addTopDivider = true
                 ) {
@@ -1635,7 +1626,8 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
                 addCardActionRow(
                     advSecCard,
-                    title = "清除全部已录入的家长人脸数据",
+                    title = "清除全部人脸数据",
+                    subtitle = "删除本机保存的所有家长人脸特征",
                     destructive = true,
                     showChevron = false,
                     addTopDivider = true
@@ -1648,25 +1640,25 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 advSecCard,
-                title = "离线远程 6 位口令密钥",
-                subtitle = "查看 16 位共享密钥、当前 5 分钟实时口令或导出手机端离线网页",
+                title = "离线 6 位口令密钥",
+                subtitle = "查看 16 位密钥与 5 分钟实时离线口令",
                 addTopDivider = true
             ) {
                 showTotpSecretDialog()
             }
             addCardActionRow(
                 advSecCard,
-                title = "导出离线口令生成器网页 (.html)",
-                subtitle = "自动用家长密码加密绑定本机密钥与版本号，无网也能生成临时口令",
-                trailingText = "导出网页",
+                title = "导出离线口令网页",
+                subtitle = "无网时可在家长手机本地生成临时口令 (.html)",
+                trailingText = "导出",
                 addTopDivider = true
             ) {
                 startExportTotpWebPageFlow()
             }
             addCardSwitchRow(
                 advSecCard,
-                title = "极致防破解模式（无后门 · 锁定态禁用 USB 调试与外接存储）",
-                subtitle = "开启前必须先设置安全问题；锁定态封堵 ADB 与 USB 传输，解锁后自动放开",
+                title = "极致防破解模式",
+                subtitle = "无后门：锁定态禁用 USB 调试与外接存储，开启前须设安全问题",
                 checked = store.strictAntiBypassEnabled,
                 addTopDivider = true
             ) { checked ->
@@ -1715,9 +1707,9 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 advSecCard,
-                title = "物理双音量键逃生窗口 + 3 次崩溃自动熔断",
-                subtitle = "任意界面同时长按「音量上 + 音量下」5 秒可弹出独立急救页脱困",
-                trailingText = "测试急救页",
+                title = "双音量键紧急逃生",
+                subtitle = "任意界面同时长按音量上下 5 秒或连续崩溃 3 次，自动弹出急救页",
+                trailingText = "测试",
                 addTopDivider = true
             ) {
                 KioskController.launchEmergencyRecovery(this, "家长手动预览测试紧急逃生页")
@@ -1725,8 +1717,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             if (isDo) {
                 addCardActionRow(
                     advSecCard,
-                    title = "解除 Device Owner 管控以允许卸载",
-                    subtitle = "高危操作：将彻底清除 ADB 授权，之后必须重连电脑重新激活",
+                    title = "解除 Device Owner",
+                    subtitle = "高危：清除 ADB 授权以允许卸载，之后须重连电脑激活",
                     destructive = true,
                     addTopDivider = true
                 ) {
@@ -1815,15 +1807,15 @@ class ParentDashboardActivity : AppCompatActivity() {
         val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
         val a11yRunning = GuardAccessibilityService.isServiceConnected
 
-        addSectionHeader("桌面交互与更新")
+        addSectionHeader("桌面与更新")
         val gestureCard = createGroupedCard()
         if (OemCompatibility.isPhone(this)) {
             val cols = store.phoneGridColumns
             addCardActionRow(
                 gestureCard,
-                title = "手机桌面每行应用列数",
-                subtitle = "3 列接近紧凑图标网格，2 列为大号信息卡片（不影响平板端）",
-                trailingText = if (cols == 3) "3 列紧凑" else "2 列大卡"
+                title = "手机每行应用列数",
+                subtitle = "3 列紧凑图标网格或 2 列大卡片（不影响平板端）",
+                trailingText = if (cols == 3) "3 列" else "2 列"
             ) {
                 val nextCols = if (store.phoneGridColumns == 3) 2 else 3
                 store.phoneGridColumns = nextCols
@@ -1838,8 +1830,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardSwitchRow(
             gestureCard,
-            title = "受控桌面启用内置边缘手势",
-            subtitle = "开启后隐藏底部导航键，支持左右侧滑返回与底部上滑回专注桌面",
+            title = "内置边缘手势",
+            subtitle = "隐藏底部导航键，支持侧滑返回与底部上滑回桌面",
             checked = store.edgeGestureInLockedMode
         ) { checked ->
             store.edgeGestureInLockedMode = checked
@@ -1864,14 +1856,14 @@ class ParentDashboardActivity : AppCompatActivity() {
                 val appName = runCatching {
                     packageManager.getApplicationLabel(packageManager.getApplicationInfo(effectiveClockPkg, 0)).toString()
                 }.getOrDefault(effectiveClockPkg)
-                if (store.clockAppPackageName.isBlank()) "$appName（自动识别）" else appName
+                if (store.clockAppPackageName.isBlank()) "$appName（自动）" else appName
             }
-            else -> "未检测到系统时钟"
+            else -> "未检测到"
         }
         addCardActionRow(
             gestureCard,
-            title = "点击首页时间打开时钟 App",
-            subtitle = "用于闹钟、计时器与番茄钟，自动内置白名单",
+            title = "首页时钟联动",
+            subtitle = "点击首页时间打开时钟 App（闹钟与番茄钟）",
             trailingText = clockLabel,
             addTopDivider = true
         ) {
@@ -1879,27 +1871,27 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             gestureCard,
-            title = "检查更新与自动静默升级",
-            subtitle = if (isDo) "Device Owner 已就绪，支持零弹窗后台静默升级并自动重锁" else "未激活 Device Owner，升级时将弹出系统安装确认页",
+            title = "检查更新与静默升级",
+            subtitle = if (isDo) "Device Owner 已就绪，支持零弹窗后台自动升级" else "未激活 Device Owner，升级时将弹出系统安装页",
             trailingText = "v$verName ($verCode)",
             addTopDivider = true
         ) {
             showAutoUpdateDialog()
         }
 
-        addSectionHeader("核心权限状态")
+        addSectionHeader("系统权限")
         val sysCard = createGroupedCard()
         addCardActionRow(
             sysCard,
-            title = "Device Owner 硬件级管控权限",
-            subtitle = if (isDo) "已激活，支持锁定桌面、防卸载与静默自更新" else "未激活（连电脑执行 scripts/activate_device_owner.sh 可激活）",
+            title = "Device Owner 权限",
+            subtitle = if (isDo) "已激活，支持锁定桌面、防卸载与静默更新" else "未激活，连电脑执行 activate_device_owner.sh 激活",
             trailingText = if (isDo) "已激活" else "未激活",
             showChevron = false
         ) {}
         addCardActionRow(
             sysCard,
-            title = "使用情况访问权限",
-            subtitle = if (hasUsage) "已开启，正在精准采集前台时长" else "未开启，点击跳转系统设置勾选开启",
+            title = "使用情况访问",
+            subtitle = if (hasUsage) "已开启，正在精准采集前台时长" else "未开启，点击跳转系统设置勾选",
             trailingText = if (hasUsage) "已开启" else "去开启",
             showChevron = !hasUsage,
             addTopDivider = true
@@ -1911,8 +1903,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             sysCard,
-            title = "边缘手势与双音量键逃生（无障碍服务）",
-            subtitle = if (a11yRunning) "运行中（不读取屏幕内容）" else "未开启：点击将临时放行系统设置，请在无障碍中开启「青芽守护」",
+            title = "无障碍服务",
+            subtitle = if (a11yRunning) "运行中 · 支持边缘手势与双音量键逃生（不读屏）" else "未开启，点击跳转系统无障碍开启「青芽守护」",
             trailingText = if (a11yRunning) "运行中" else "去开启",
             showChevron = !a11yRunning,
             addTopDivider = true
@@ -1928,8 +1920,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             sysCard,
-            title = "后台播放歌名显示（通知使用权）",
-            subtitle = if (hasMediaAccess) "已开启：桌面播控条实时显示当前歌曲名" else "未开启：仅读媒体信息，不读聊天通知",
+            title = "通知使用权",
+            subtitle = if (hasMediaAccess) "已开启 · 桌面播控条显示当前歌名" else "仅读媒体播控信息，不读聊天通知",
             trailingText = if (hasMediaAccess) "已开启" else "去开启",
             showChevron = !hasMediaAccess,
             addTopDivider = true
@@ -1944,16 +1936,12 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
 
-        addSectionHeader("高级通用与诊断")
+        addSectionHeader("高级维护与诊断")
         val advMaintCard = createGroupedCard()
         addCardActionRow(
             advMaintCard,
-            title = if (showAdvancedMaintenance) "▾ 收起高级维护、备份与诊断" else "▸ 高级维护、备份与诊断（导出/导入 / 崩溃日志 / 模拟测试）",
-            subtitle = if (showAdvancedMaintenance) {
-                "管理配置备份恢复、查看运行健康与崩溃日志，或进行超时模拟测试"
-            } else {
-                "日常使用无需操作；换机备份或排查问题时点此展开"
-            },
+            title = if (showAdvancedMaintenance) "▾ 收起高级维护与诊断" else "▸ 高级维护与诊断",
+            subtitle = "配置导出/导入、崩溃日志与模拟超时测试",
             trailingText = if (showAdvancedMaintenance) "收起" else "展开",
             showChevron = false
         ) {
@@ -1966,16 +1954,16 @@ class ParentDashboardActivity : AppCompatActivity() {
                 advMaintCard,
                 title = "导出全部设置",
                 subtitle = "导出分类、排序、总上限池、白名单与情景（不含密码与人脸）",
-                trailingText = "导出备份",
+                trailingText = "导出",
                 addTopDivider = true
             ) {
                 showExportBackupDialog()
             }
             addCardActionRow(
                 advMaintCard,
-                title = "导入并恢复设置",
-                subtitle = "支持从 .json 备份文件或剪贴板一键恢复全部策略，导入前可预览核对",
-                trailingText = "导入恢复",
+                title = "导入恢复设置",
+                subtitle = "从 .json 备份文件或剪贴板恢复全部策略",
+                trailingText = "导入",
                 addTopDivider = true
             ) {
                 showImportBackupDialog()
@@ -1984,35 +1972,35 @@ class ParentDashboardActivity : AppCompatActivity() {
             val crashRecords = CrashLogStore.get(this).getRecords()
             addCardActionRow(
                 advMaintCard,
-                title = "崩溃日志与运行健康（三重加固守护）",
+                title = "崩溃日志与健康",
                 subtitle = if (crashRecords.isEmpty()) {
-                    "运行稳定 · 已启用异常防崩溃捕获、1.5 秒自愈重锁与 3 次崩溃熔断保护"
+                    "运行稳定 · 已启用自愈重锁与 3 次崩溃熔断保护"
                 } else {
-                    "最近记录：${crashRecords.first().timestamp} · ${crashRecords.first().summary}"
+                    "最近：${crashRecords.first().timestamp} · ${crashRecords.first().summary}"
                 },
-                trailingText = if (crashRecords.isEmpty()) "0 条异常" else "${crashRecords.size} 条日志",
+                trailingText = if (crashRecords.isEmpty()) "0 异常" else "${crashRecords.size} 条",
                 addTopDivider = true
             ) {
                 showCrashLogsDialog()
             }
             addCardActionRow(
                 advMaintCard,
-                title = "模拟应用临近超时（快速实测提醒与遮罩）",
-                subtitle = "将指定限时应用的已用时长拨至仅剩 30 秒或 1 分钟，自动备份真实计时",
-                trailingText = "模拟测试",
+                title = "模拟临近超时",
+                subtitle = "将指定应用拨至仅剩 30 秒或 1 分钟以便实测提醒",
+                trailingText = "模拟",
                 addTopDivider = true
             ) {
                 showSimulateNearTimeoutDialog()
             }
             addCardActionRow(
                 advMaintCard,
-                title = "清理 / 还原模拟测试数据",
+                title = "清理模拟数据",
                 subtitle = if (hasSimBackup) {
-                    "检测到模拟前快照：可一键还原真实状态，或清空今日全部计时与冷却"
+                    "检测到模拟前快照，可一键还原真实计时"
                 } else {
-                    "清空今日全部应用的已用时长与冷却状态，方便重新测试"
+                    "清空今日全部已用时长与冷却状态"
                 },
-                trailingText = if (hasSimBackup) "可还原" else "清理计时",
+                trailingText = if (hasSimBackup) "可还原" else "清理",
                 addTopDivider = true
             ) {
                 showCleanupSimulationDialog()
