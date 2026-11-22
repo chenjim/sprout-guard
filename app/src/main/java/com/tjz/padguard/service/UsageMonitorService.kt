@@ -87,14 +87,22 @@ class UsageMonitorService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    val nowEl = SystemClock.elapsedRealtime()
                     flushTrackedSession(System.currentTimeMillis() / 1000L)
                     activeForegroundPkg = null
                     foregroundTracker.onScreenOff()
-                    tickScheduler.onTickStep(SystemClock.elapsedRealtime(), isInteractive = false)
+                    PolicyStore.get(this@UsageMonitorService).onMultiChildScreenOff(nowEl)
+                    tickScheduler.onTickStep(nowEl, isInteractive = false)
                     // 息屏后切入 5 秒低频自愈心跳而非彻底停止调度，彻底消除亮屏广播竞态导致计时永久停摆
                     scheduleIdleHeartbeat()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    val expired = PolicyStore.get(this@UsageMonitorService)
+                        .checkMultiChildLeaseTick(SystemClock.elapsedRealtime(), isInteractive = true)
+                    if (expired) {
+                        KioskController.syncEnforcementPolicies(this@UsageMonitorService)
+                        sendBroadcast(Intent(ACTION_RUNTIME_STATE_TICK).setPackage(packageName))
+                    }
                     startTickLoop()
                 }
             }
@@ -116,6 +124,13 @@ class UsageMonitorService : Service() {
                 }
             } else {
                 tickScheduler.onTickStep(nowElapsedMs, isInteractive = false)
+                // 息屏心跳期满 15 秒立即吊销多孩子活跃身份并提前挂起受控应用，亮屏瞬间零窗口泄漏
+                if (PolicyStore.get(this@UsageMonitorService)
+                        .checkMultiChildLeaseTick(nowElapsedMs, isInteractive = false)
+                ) {
+                    KioskController.syncEnforcementPolicies(this@UsageMonitorService)
+                    sendBroadcast(Intent(ACTION_RUNTIME_STATE_TICK).setPackage(packageName))
+                }
             }
             val nextDelayMs = tickScheduler.nextScheduleDelayMs(isInteractive)
             mainHandler.postDelayed(this, nextDelayMs)
@@ -238,6 +253,10 @@ class UsageMonitorService : Service() {
     private fun onOneSecondTick(deltaSec: Int, nowElapsedMs: Long, isInteractive: Boolean) {
         val store = PolicyStore.get(this)
         val nowMs = System.currentTimeMillis()
+        if (store.checkMultiChildLeaseTick(nowElapsedMs, isInteractive)) {
+            KioskController.syncEnforcementPolicies(this)
+            sendBroadcast(Intent(ACTION_RUNTIME_STATE_TICK).setPackage(packageName))
+        }
         val nowEpochSec = nowMs / 1000L
 
         // VULN-13：轻量辅助模式/非锁死场景下的系统时钟人为跳变（调表）检测
@@ -403,7 +422,8 @@ class UsageMonitorService : Service() {
             committed = store.commitTickStates(
                 baseResetGeneration = tickSnapshot.resetGeneration,
                 changedEntries = changedEntries,
-                previousSnapshots = previousSnapshots
+                previousSnapshots = previousSnapshots,
+                expectedStorageKey = tickSnapshot.storageKey
             )
             if (committed) {
                 sendBroadcast(Intent(ACTION_RUNTIME_STATE_TICK).setPackage(packageName))
@@ -624,6 +644,8 @@ class UsageMonitorService : Service() {
         val reasonText = when (reason) {
             is BlockReason.DeviceFrozen ->
                 "设备已开启「整机停用锁」，所有应用（含学习）已暂停，仅保留紧急呼叫，需家长手动解开"
+            is BlockReason.ChildFaceRequired ->
+                "已开启多孩子独立计时，请先在青芽桌面刷脸识别当前是哪位小朋友"
             is BlockReason.ScheduleBlocked ->
                 "当前日期已禁止使用此分类（如工作日不许玩），需家长临时放行"
             is BlockReason.HomeworkStudyOnly ->

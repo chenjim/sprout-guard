@@ -47,6 +47,40 @@ class BlockOverlayActivity : AppCompatActivity() {
         }
     }
 
+    private val childIdentifyLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        when (result.resultCode) {
+            RESULT_OK -> {
+                val childId = result.data?.getStringExtra(FaceAuthActivity.EXTRA_MATCHED_CHILD_ID)?.trim().orEmpty()
+                val childName = result.data?.getStringExtra(FaceAuthActivity.EXTRA_MATCHED_NAME)?.trim().orEmpty()
+                if (childId.isNotEmpty()) {
+                    PolicyStore.get(this).setActiveChild(childId)
+                    KioskController.syncEnforcementPolicies(this)
+                    Toast.makeText(this, "已识别「$childName」，开启专属独立计时", Toast.LENGTH_SHORT).show()
+                    checkAndAutoRelaunchIfAllowed()
+                }
+            }
+            FaceAuthActivity.RESULT_FALLBACK_PARENT_ASSIST -> {
+                startParentAuthForAction("协助指定当前使用的孩子") {
+                    val profiles = com.tjz.padguard.security.ChildFaceStore.get(this).getProfiles()
+                    if (profiles.isNotEmpty()) {
+                        androidx.appcompat.app.AlertDialog.Builder(this)
+                            .setTitle("家长指定当前使用人")
+                            .setItems(profiles.map { "🧒 ${it.name}" }.toTypedArray()) { _, idx ->
+                                val chosen = profiles.getOrNull(idx) ?: return@setItems
+                                PolicyStore.get(this).setActiveChild(chosen.id)
+                                KioskController.syncEnforcementPolicies(this)
+                                checkAndAutoRelaunchIfAllowed()
+                            }
+                            .setNegativeButton("取消", null)
+                            .show()
+                    }
+                }
+            }
+        }
+    }
+
     private val runtimeTickReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             checkAndAutoRelaunchIfAllowed()
@@ -77,9 +111,21 @@ class BlockOverlayActivity : AppCompatActivity() {
         findViewById<Button?>(R.id.btnRequestBonusWechat)?.visibility = View.GONE
 
         findViewById<Button>(R.id.btnEnterTotpCode).apply {
-            text = "申请临时解锁"
+            text = if (PolicyStore.get(this@BlockOverlayActivity).isChildFaceCheckInRequired()) {
+                "立即刷脸识别使用人"
+            } else {
+                "申请临时解锁"
+            }
             setOnClickListener {
-                openUnifiedTempUnlockChoice()
+                if (PolicyStore.get(this@BlockOverlayActivity).isChildFaceCheckInRequired()) {
+                    childIdentifyLauncher.launch(
+                        Intent(this@BlockOverlayActivity, FaceAuthActivity::class.java).apply {
+                            putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_CHILD_IDENTIFY)
+                        }
+                    )
+                } else {
+                    openUnifiedTempUnlockChoice()
+                }
             }
         }
     }

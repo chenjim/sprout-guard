@@ -90,7 +90,9 @@ data class PendingBonusRequest(
     val todayUsedMinutes: Int,
     val createdAtEpochSec: Long,
     val expiresAtEpochSec: Long,
-    val approvalKeyHex: String = ""
+    val approvalKeyHex: String = "",
+    val childId: String = "",
+    val childName: String = ""
 )
 
 /**
@@ -192,13 +194,16 @@ object PendingBonusRequestLedger {
         requestedMinutes: Int = 15,
         todayUsedMinutes: Int,
         nowEpochSec: Long,
-        ttlSec: Long = DEFAULT_TTL_SEC
+        ttlSec: Long = DEFAULT_TTL_SEC,
+        childId: String = "",
+        childName: String = ""
     ): Pair<List<PendingBonusRequest>, PendingBonusRequest> {
         val cleanPkg = packageName.trim()
+        val cleanChildId = childId.trim()
         val safeMin = requestedMinutes.coerceIn(MIN_REQUEST_MINUTES, MAX_REQUEST_MINUTES)
         val safeUsed = todayUsedMinutes.coerceAtLeast(0)
         val active = pruneExpired(existing, nowEpochSec)
-            .filterNot { it.packageName == cleanPkg }
+            .filterNot { it.packageName == cleanPkg && it.childId == cleanChildId }
 
         val created = PendingBonusRequest(
             requestId = "req_${LanRemoteCrypto.randomHex(12)}",
@@ -208,7 +213,9 @@ object PendingBonusRequestLedger {
             todayUsedMinutes = safeUsed,
             createdAtEpochSec = nowEpochSec,
             expiresAtEpochSec = nowEpochSec + ttlSec.coerceIn(60L, 3600L),
-            approvalKeyHex = LanRemoteCrypto.randomHex(32)
+            approvalKeyHex = LanRemoteCrypto.randomHex(32),
+            childId = cleanChildId,
+            childName = childName.trim()
         )
         val merged = (listOf(created) + active).take(MAX_PENDING_ITEMS)
         return merged to created
@@ -271,7 +278,9 @@ object PendingBonusRequestLedger {
             append("\"todayUsedMinutes\":").append(r.todayUsedMinutes).append(',')
             append("\"createdAtEpochSec\":").append(r.createdAtEpochSec).append(',')
             append("\"expiresAtEpochSec\":").append(r.expiresAtEpochSec).append(',')
-            append("\"approvalKeyHex\":").append(MiniJson.quote(r.approvalKeyHex))
+            append("\"approvalKeyHex\":").append(MiniJson.quote(r.approvalKeyHex)).append(',')
+            append("\"childId\":").append(MiniJson.quote(r.childId)).append(',')
+            append("\"childName\":").append(MiniJson.quote(r.childName))
             append('}')
         }
         append(']')
@@ -293,6 +302,8 @@ object PendingBonusRequestLedger {
             val expires = MiniJson.optLong(obj, "expiresAtEpochSec", 0L)
             val rawKey = MiniJson.optString(obj, "approvalKeyHex").trim().lowercase()
             val safeKey = if (rawKey.length == 64 && LanRemoteCrypto.hexToBytes(rawKey) != null) rawKey else ""
+            val cId = MiniJson.optString(obj, "childId").trim()
+            val cName = MiniJson.optString(obj, "childName").trim()
             if (reqId.isNotEmpty() && pkg.isNotEmpty() && expires > nowEpochSec) {
                 parsed.add(
                     PendingBonusRequest(
@@ -303,7 +314,9 @@ object PendingBonusRequestLedger {
                         todayUsedMinutes = used,
                         createdAtEpochSec = created,
                         expiresAtEpochSec = expires,
-                        approvalKeyHex = safeKey
+                        approvalKeyHex = safeKey,
+                        childId = cId,
+                        childName = cName
                     )
                 )
             }
