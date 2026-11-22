@@ -65,7 +65,11 @@ object RemoteRpcEngine {
         val categories = store.getCategories()
         val catMap = categories.associateBy { it.id }
         val rules = store.getAllRules().values
-            .filter { it.allowedInLauncher && it.packageName != context.packageName }
+            .filter {
+                it.allowedInLauncher &&
+                    it.packageName != context.packageName &&
+                    !store.isPackageBlockedForActiveChild(it.packageName)
+            }
             .sortedWith(compareBy({ catMap[it.categoryId]?.sortOrder ?: 99 }, { it.sortOrder }, { it.appLabel }))
         val states = store.getAllStates()
         val activeScenario = store.resolveEffectiveScenarioId(today)
@@ -74,7 +78,7 @@ object RemoteRpcEngine {
         val appsArr = JSONArray()
         rules.forEach { rule ->
             val cat = catMap[rule.categoryId]
-            val eff = rule.resolveEffectiveRule(cat, activeScenario, today, rewardOv)
+            val eff = store.resolveEffectiveAppRuleForActiveChild(rule, cat, activeScenario, today, rewardOv)
             val (_, eval) = store.evaluateApp(
                 rule = rule,
                 category = cat,
@@ -118,7 +122,7 @@ object RemoteRpcEngine {
             put("deviceModel", "${Build.BRAND} ${Build.MODEL}".trim())
             put("appVersion", "v$verName")
             put("appVersionCode", verCode)
-            put("capabilities", JSONArray(listOf("homework_mode", "device_freeze", "single_focus", "exclude_shared_bonus", "lan_peers", "pending_bonus_approval")))
+            put("capabilities", JSONArray(listOf("homework_mode", "device_freeze", "single_focus", "exclude_shared_bonus", "lan_peers", "pending_bonus_approval", "multi_child_quotas")))
             put("protectionTier", tier.name)
             put("protectionLabel", when (tier) {
                 KioskController.ProtectionTier.ENTERPRISE_STRONG -> "企业级强力锁定"
@@ -127,6 +131,9 @@ object RemoteRpcEngine {
             })
             put("guardMode", store.guardMode.name)
             put("activeScenarioDesc", store.describeActiveScenario(today))
+            put("multiChildActive", store.isMultiChildEffective())
+            put("activeChildName", store.getActiveChildProfile()?.name.orEmpty())
+            put("childRenewalRequired", store.isChildFaceRenewalRequired())
             put("singleFocusActive", singleFocus.active)
             put("singleFocusLabel", singleFocus.appLabel)
             put("homeworkStudyOnly", store.homeworkStudyOnlyEnabled)
@@ -190,6 +197,10 @@ object RemoteRpcEngine {
             is RemoteAccessPolicy.TargetValidation.Allowed -> targetCheck.rule
             is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
         }
+        val activeChild = store.getActiveChildProfile()
+        if (activeChild != null && store.isPackageBlockedForChild(activeChild.id, pkg)) {
+            return errorJson("该应用已对「${activeChild.name}」设为专属禁用，请先在家长设置调整该孩子的专属配额")
+        }
         val label = rule.appLabel.ifBlank { pkg }
         store.grantTemporaryBonus(pkg, minutes, now, LocalDate.now(), excludeFromShared = excludeShared)
         // 若存在该应用的待批单，放行后顺带清理，避免控制台重复显示
@@ -235,6 +246,10 @@ object RemoteRpcEngine {
             is RemoteAccessPolicy.TargetValidation.Allowed -> targetCheck.rule
             is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
         }
+        val reqChildId = matched.childId.takeIf { it.isNotBlank() } ?: store.getActiveChildProfile()?.id
+        if (!reqChildId.isNullOrBlank() && store.isPackageBlockedForChild(reqChildId, matched.packageName)) {
+            return errorJson("该应用已对该孩子设为专属禁用，请先在家长设置调整该孩子的专属配额")
+        }
         val remainMin = ((matched.expiresAtEpochSec - now + 59L) / 60L).toInt().coerceAtLeast(1)
         val rawLabel = rule.appLabel.ifBlank { matched.appLabel }
         val displayLabel = if (matched.childName.isNotBlank()) "${matched.childName} · $rawLabel" else rawLabel
@@ -271,6 +286,10 @@ object RemoteRpcEngine {
         val rule = when (targetCheck) {
             is RemoteAccessPolicy.TargetValidation.Allowed -> targetCheck.rule
             is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
+        }
+        val reqChildId = matched.childId.takeIf { it.isNotBlank() } ?: store.getActiveChildProfile()?.id
+        if (!reqChildId.isNullOrBlank() && store.isPackageBlockedForChild(reqChildId, matched.packageName)) {
+            return errorJson("该应用已对该孩子设为专属禁用，无法审批放行")
         }
         val finalMinutes = (if (overrideMin > 0) overrideMin else 15).coerceIn(5, 180)
         val rawLabel = rule.appLabel.ifBlank { matched.appLabel }

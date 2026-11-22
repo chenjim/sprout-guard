@@ -10,6 +10,8 @@ sealed class BlockReason {
     data object NotAllowlisted : BlockReason()
     data object DeviceFrozen : BlockReason()
     data object ChildFaceRequired : BlockReason()
+    data class ChildFaceRenewalRequired(val childName: String, val renewalMinutes: Int) : BlockReason()
+    data class ChildAppRestricted(val childName: String) : BlockReason()
     data object ScheduleBlocked : BlockReason()
     data object HomeworkStudyOnly : BlockReason()
     data class SingleAppFocusOnly(val focusAppLabel: String) : BlockReason()
@@ -35,6 +37,7 @@ object SessionStateMachine {
     /**
      * 统一顶层评估管线（纯 JVM，供 PolicyStore.evaluateApp 与单元测试共享同一套优先级顺序）：
      * 1. 最高优先级：整机停用锁（DeviceFrozen）一票否决——高于单应用专注（含不限时专注）、写作业模式与任何临时加时；
+     * 1.5 多孩子未认领身份（ChildFaceRequired）/ 连续使用满时待眨眼复核（ChildFaceRenewalRequired）/ 按孩子专属禁用应用（ChildAppRestricted）；
      * 2. 次高优先级：单应用专注锁定（SingleAppFocus）；
      * 3. 常规分类/独立日程与睡眠评估；
      * 4. 写作业模式（仅留学习）与跨分类共享总时长池收口。
@@ -50,6 +53,10 @@ object SessionStateMachine {
         sleepBypassUntilEpochSec: Long,
         deviceFrozen: Boolean,
         childIdentityMissing: Boolean = false,
+        childRenewalRequired: Boolean = false,
+        activeChildName: String = "",
+        childRenewalMinutes: Int = 20,
+        blockedForActiveChild: Boolean = false,
         singleFocusActive: Boolean,
         singleFocusPackage: String,
         singleFocusLabel: String,
@@ -106,6 +113,37 @@ object SessionStateMachine {
                 updatedState = normalizedState,
                 isAllowedNow = false,
                 blockReason = BlockReason.ChildFaceRequired,
+                effectiveRemainingSec = 0,
+                shouldWarnHeadsUp = false,
+                justTriggeredFuse = isForegroundTick,
+                isUnlimitedAndFree = false
+            )
+        }
+
+        // 1.6 多孩子连续使用到期复核：高于单应用专注、不限时与临时加时，防止中途不锁屏递给其他孩子代玩
+        if (childRenewalRequired) {
+            return AppEvaluation(
+                updatedState = normalizedState,
+                isAllowedNow = false,
+                blockReason = BlockReason.ChildFaceRenewalRequired(
+                    childName = activeChildName.ifBlank { "当前小朋友" },
+                    renewalMinutes = childRenewalMinutes.coerceAtLeast(1)
+                ),
+                effectiveRemainingSec = 0,
+                shouldWarnHeadsUp = false,
+                justTriggeredFuse = isForegroundTick,
+                isUnlimitedAndFree = false
+            )
+        }
+
+        // 1.7 当前活跃孩子的专属隐藏/禁用应用：高于单应用专注与低阶加时，杜绝低龄孩子借口令越权使用高年级应用
+        if (blockedForActiveChild) {
+            return AppEvaluation(
+                updatedState = normalizedState,
+                isAllowedNow = false,
+                blockReason = BlockReason.ChildAppRestricted(
+                    childName = activeChildName.ifBlank { "当前小朋友" }
+                ),
                 effectiveRemainingSec = 0,
                 shouldWarnHeadsUp = false,
                 justTriggeredFuse = isForegroundTick,

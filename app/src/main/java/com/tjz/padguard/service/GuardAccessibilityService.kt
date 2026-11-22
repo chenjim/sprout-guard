@@ -197,6 +197,8 @@ class GuardAccessibilityService : AccessibilityService() {
             val reasonText = when (val r = eval.blockReason) {
                 is BlockReason.DeviceFrozen -> "设备已开启「整机停用锁」，仅支持紧急呼叫，需家长手动解开"
                 is BlockReason.ChildFaceRequired -> "已开启多孩子独立计时，请先刷脸识别当前使用的小朋友"
+                is BlockReason.ChildFaceRenewalRequired -> "「${r.childName}」已连续使用满 ${r.renewalMinutes} 分钟，请眨眼复核身份后继续使用"
+                is BlockReason.ChildAppRestricted -> "家长已将此应用对「${r.childName}」设为禁用；如换人请在桌面刷脸切换"
                 is BlockReason.ScheduleBlocked -> "当前日期已禁止使用此分类（如工作日不许玩）"
                 is BlockReason.SleepTime -> "当前处于睡眠保护时段（${r.windowDesc}），请早点休息"
                 is BlockReason.InCooldown -> "休息冷却中，还需等待 ${(r.remainingCooldownSec + 59) / 60} 分钟"

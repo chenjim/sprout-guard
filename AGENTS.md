@@ -61,7 +61,7 @@
 1. **全局管控优先级铁律（不可颠倒）**：
    - `SessionStateMachine.evaluateWithOverrides` 必须严格维持以下先后顺序：
      1. **`DeviceFrozen`（整机停用锁）**：绝对最高优先级一票否决（必须在 `ChildFaceRequired`、`SingleAppFocus` 与任何 `bonusGrace` 之前拦截，不随到点或跨日自动解开，仅留亲情号与 SOS 110/120/119）。
-     2. **`ChildFaceRequired`（多孩子模式未刷脸认领身份）**：开启多孩子模式且已录入孩子人脸时，若当前无有效 `activeChildId`（如息屏满 15 秒自动过期），除紧急呼叫与时钟外一律拦截（高于 `SingleAppFocus`、不限时与临时加时）；孩子人脸库 `ChildFaceStore` 必须与家长授权库 `ParentFaceStore` 100% 物理隔离，严禁孩子刷脸授予任何家长权限。
+     2. **`ChildFaceRequired` / `ChildFaceRenewalRequired` / `ChildAppRestricted`（多孩子身份认领、连续使用到期复核与专属应用禁用）**：开启多孩子模式且已录入孩子人脸时，若无有效 `activeChildId`（如息屏满 15 秒过期）或连续使用满设定时长（默认 20 分钟，严禁被 `<15s` 短息屏重置）触发待复核，或目标应用被当前孩子的 `ChildPolicyOverride` 设为专属禁用，除紧急呼叫与时钟外一律优先拦截（高于 `SingleAppFocus`、不限时与临时加时）；孩子人脸库 `ChildFaceStore` 必须与家长授权库 `ParentFaceStore` 100% 物理隔离，严禁孩子刷脸授予任何家长权限。
      3. **`SingleAppFocus`（单应用专注）**：非专注目标应用一律拦截。
      3. **临时加时豁免（`bonusGrace`）**：仅豁免目标白名单应用的常规时段禁止、睡眠、冷却、日限额、写作业限制与共享总时长池。
      4. **`ScheduleBlocked`（工作日/周末禁止使用）** → **`SleepSchedule`（睡眠时段保护）** → **`Unlimited`（网课零遮拦快速通道）** → **`Cooldown`（强制休息冷却）** → **`DailyQuota`（当日总上限）** → **`AllowedWindows`（独立开放时段）**。

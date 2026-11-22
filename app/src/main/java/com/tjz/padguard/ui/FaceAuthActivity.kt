@@ -44,13 +44,6 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * 家长专属离线刷脸认证与录入页（VULN-06 加固版）：
- * - 强制开启 ML Kit enableTracking()，通过纯 JVM FaceLivenessVerifier 原子绑定单一连续 trackingId；
- * - 丢脸、多人同框、姿态超界、换人或比对失败立即清零活体状态；
- * - 单次会话累计 8 次比对失败或总耗时满 15 秒自动熔断回退密码验证；
- * - 连续 3 次会话失败自动暂停刷脸 5 分钟并发送安全告警。
- */
 class FaceAuthActivity : AppCompatActivity() {
 
     private lateinit var faceStore: ParentFaceStore
@@ -73,6 +66,7 @@ class FaceAuthActivity : AppCompatActivity() {
     private var purpose: String = "家长身份验证"
     private var targetProfileId: String? = null
     private var targetProfileName: String = "家长"
+    private var isChildRenewal: Boolean = false
     private val finished = AtomicBoolean(false)
     private val processingFrame = AtomicBoolean(false)
 
@@ -122,6 +116,8 @@ class FaceAuthActivity : AppCompatActivity() {
         mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_VERIFY
         purpose = intent.getStringExtra(EXTRA_PURPOSE) ?: "家长身份验证"
         targetProfileId = intent.getStringExtra(EXTRA_PROFILE_ID)
+        isChildRenewal = intent.getBooleanExtra(EXTRA_IS_RENEWAL, false)
+        val expectedChildName = intent.getStringExtra(EXTRA_EXPECTED_CHILD_NAME)?.trim().orEmpty()
         targetProfileName = intent.getStringExtra(EXTRA_PROFILE_NAME)
             ?.trim()
             ?.takeIf { it.isNotBlank() }
@@ -181,10 +177,19 @@ class FaceAuthActivity : AppCompatActivity() {
                 mainHandler.postDelayed(sessionTimeoutRunnable, ENROLL_SESSION_TIMEOUT_MS)
             }
             MODE_CHILD_IDENTIFY -> {
-                tvFaceTitle.text = "识别当前使用的小朋友"
-                tvFaceSubtitle.text = "请独自正对前置镜头并轻眨一下眼，自动为您开启专属独立计时"
+                if (isChildRenewal) {
+                    tvFaceTitle.text = if (expectedChildName.isNotBlank()) {
+                        "眨眼复核（$expectedChildName）"
+                    } else {
+                        "连续使用身份复核"
+                    }
+                    tvFaceSubtitle.text = "已达连续使用复核时间，请正对前置镜头轻眨一下眼继续使用"
+                } else {
+                    tvFaceTitle.text = "识别当前使用的小朋友"
+                    tvFaceSubtitle.text = "请独自正对前置镜头并轻眨一下眼，自动为您开启专属独立计时"
+                }
                 btnFallbackPin.visibility = View.VISIBLE
-                btnFallbackPin.text = "光线暗？请家长协助指定"
+                btnFallbackPin.text = if (isChildRenewal) "光线暗？请家长协助续期" else "光线暗？请家长协助指定"
                 btnFallbackPin.setOnClickListener {
                     if (finished.compareAndSet(false, true)) {
                         mainHandler.removeCallbacks(sessionTimeoutRunnable)
@@ -474,8 +479,8 @@ class FaceAuthActivity : AppCompatActivity() {
                         childFaceStore.recordIdentifySessionSuccess()
                         AuditLogStore.get(this).logEvent(
                             AuditEventType.POLICY_CHANGE,
-                            "孩子刷脸识别通过（${outcome.profileName}）",
-                            "已切换至「${outcome.profileName}」独立计时账本（匹配度 $pct%）"
+                            if (isChildRenewal) "孩子连续使用复核通过（${outcome.profileName}）" else "孩子刷脸识别通过（${outcome.profileName}）",
+                            "已确认「${outcome.profileName}」独立计时账本（匹配度 $pct%）"
                         )
                         runOnUiThread {
                             setRingColor(ContextCompat.getColor(this, R.color.apple_green))
@@ -585,6 +590,8 @@ class FaceAuthActivity : AppCompatActivity() {
         const val EXTRA_PURPOSE = "extra_purpose"
         const val EXTRA_PROFILE_ID = "extra_profile_id"
         const val EXTRA_PROFILE_NAME = "extra_profile_name"
+        const val EXTRA_IS_RENEWAL = "extra_is_renewal"
+        const val EXTRA_EXPECTED_CHILD_NAME = "extra_expected_child_name"
         const val EXTRA_MATCH_SCORE = "extra_match_score"
         const val EXTRA_MATCHED_NAME = "extra_matched_name"
         const val EXTRA_MATCHED_CHILD_ID = "extra_matched_child_id"

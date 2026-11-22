@@ -17,6 +17,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PinVerifyOutcome
@@ -55,14 +56,22 @@ class BlockOverlayActivity : AppCompatActivity() {
                 val childId = result.data?.getStringExtra(FaceAuthActivity.EXTRA_MATCHED_CHILD_ID)?.trim().orEmpty()
                 val childName = result.data?.getStringExtra(FaceAuthActivity.EXTRA_MATCHED_NAME)?.trim().orEmpty()
                 if (childId.isNotEmpty()) {
-                    PolicyStore.get(this).setActiveChild(childId)
+                    val store = PolicyStore.get(this)
+                    val prevId = store.getActiveChildProfile()?.id
+                    store.setActiveChild(childId)
                     KioskController.syncEnforcementPolicies(this)
-                    Toast.makeText(this, "已识别「$childName」，开启专属独立计时", Toast.LENGTH_SHORT).show()
-                    checkAndAutoRelaunchIfAllowed()
+                    Toast.makeText(
+                        this,
+                        if (prevId == childId) "「$childName」复核通过，继续使用" else "已切换为「$childName」独立计时",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    if (!checkAndAutoRelaunchIfAllowed()) {
+                        refreshBlockedUiFromStore()
+                    }
                 }
             }
             FaceAuthActivity.RESULT_FALLBACK_PARENT_ASSIST -> {
-                startParentAuthForAction("协助指定当前使用的孩子") {
+                startParentAuthForAction("协助指定或续期当前使用的孩子") {
                     val profiles = com.tjz.padguard.security.ChildFaceStore.get(this).getProfiles()
                     if (profiles.isNotEmpty()) {
                         androidx.appcompat.app.AlertDialog.Builder(this)
@@ -71,7 +80,9 @@ class BlockOverlayActivity : AppCompatActivity() {
                                 val chosen = profiles.getOrNull(idx) ?: return@setItems
                                 PolicyStore.get(this).setActiveChild(chosen.id)
                                 KioskController.syncEnforcementPolicies(this)
-                                checkAndAutoRelaunchIfAllowed()
+                                if (!checkAndAutoRelaunchIfAllowed()) {
+                                    refreshBlockedUiFromStore()
+                                }
                             }
                             .setNegativeButton("取消", null)
                             .show()
@@ -83,7 +94,9 @@ class BlockOverlayActivity : AppCompatActivity() {
 
     private val runtimeTickReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            checkAndAutoRelaunchIfAllowed()
+            if (!checkAndAutoRelaunchIfAllowed()) {
+                updatePrimaryActionButton()
+            }
         }
     }
 
@@ -107,27 +120,33 @@ class BlockOverlayActivity : AppCompatActivity() {
             navigateBackToKidsLauncher()
         }
 
-        // 统一收口到同族图标卡片弹窗（默认首选「微信申请」），隐藏旧重复按钮
         findViewById<Button?>(R.id.btnRequestBonusWechat)?.visibility = View.GONE
 
-        findViewById<Button>(R.id.btnEnterTotpCode).apply {
-            text = if (PolicyStore.get(this@BlockOverlayActivity).isChildFaceCheckInRequired()) {
-                "立即刷脸识别使用人"
-            } else {
-                "申请临时解锁"
-            }
-            setOnClickListener {
-                if (PolicyStore.get(this@BlockOverlayActivity).isChildFaceCheckInRequired()) {
+        findViewById<Button>(R.id.btnEnterTotpCode).setOnClickListener {
+            val store = PolicyStore.get(this)
+            when {
+                store.isChildFaceRenewalRequired() -> {
+                    val activeName = store.getActiveChildProfile()?.name.orEmpty()
                     childIdentifyLauncher.launch(
-                        Intent(this@BlockOverlayActivity, FaceAuthActivity::class.java).apply {
+                        Intent(this, FaceAuthActivity::class.java).apply {
+                            putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_CHILD_IDENTIFY)
+                            putExtra(FaceAuthActivity.EXTRA_IS_RENEWAL, true)
+                            putExtra(FaceAuthActivity.EXTRA_EXPECTED_CHILD_NAME, activeName)
+                        }
+                    )
+                }
+                store.isChildFaceCheckInRequired() ||
+                    (targetPkg.isNotBlank() && store.isPackageBlockedForActiveChild(targetPkg)) -> {
+                    childIdentifyLauncher.launch(
+                        Intent(this, FaceAuthActivity::class.java).apply {
                             putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_CHILD_IDENTIFY)
                         }
                     )
-                } else {
-                    openUnifiedTempUnlockChoice()
                 }
+                else -> openUnifiedTempUnlockChoice()
             }
         }
+        updatePrimaryActionButton()
     }
 
     override fun onResume() {
@@ -140,7 +159,9 @@ class BlockOverlayActivity : AppCompatActivity() {
                 registerReceiver(runtimeTickReceiver, filter)
             }
         }
-        checkAndAutoRelaunchIfAllowed()
+        if (!checkAndAutoRelaunchIfAllowed()) {
+            updatePrimaryActionButton()
+        }
     }
 
     override fun onPause() {
@@ -148,7 +169,19 @@ class BlockOverlayActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    private fun checkAndAutoRelaunchIfAllowed() {
+    private fun updatePrimaryActionButton() {
+        val btn = findViewById<Button?>(R.id.btnEnterTotpCode) ?: return
+        val store = PolicyStore.get(this)
+        btn.text = when {
+            store.isChildFaceRenewalRequired() -> "眨眼复核继续使用"
+            store.isChildFaceCheckInRequired() -> "立即刷脸识别使用人"
+            targetPkg.isNotBlank() && store.isPackageBlockedForActiveChild(targetPkg) -> "刷脸切换使用人"
+            else -> "申请临时解锁"
+        }
+    }
+
+    private fun refreshBlockedUiFromStore() {
+        updatePrimaryActionButton()
         if (targetPkg.isBlank() || targetPkg == "com.android.settings") return
         val store = PolicyStore.get(this)
         val rule = store.getAllRules()[targetPkg] ?: return
@@ -165,9 +198,52 @@ class BlockOverlayActivity : AppCompatActivity() {
             isForegroundTick = false,
             deltaSec = 0
         )
+        val detail = when (val r = eval.blockReason) {
+            is BlockReason.ChildFaceRenewalRequired ->
+                "「${r.childName}」已连续使用满 ${r.renewalMinutes} 分钟，请眨眼确认当前使用者"
+            is BlockReason.ChildFaceRequired ->
+                "已开启多孩子独立计时，请先刷脸识别当前是哪位小朋友"
+            is BlockReason.ChildAppRestricted ->
+                "家长已将「$targetLabel」对「${r.childName}」设为隐藏禁用；如换其他孩子使用请刷脸切换"
+            is BlockReason.DailyQuotaExhausted ->
+                "当前使用人今日可用时长（${r.quotaSec / 60} 分钟）已用完"
+            is BlockReason.SharedPoolExhausted ->
+                "「${r.poolName}」（${r.limitSec / 60} 分钟）已用满"
+            is BlockReason.InCooldown ->
+                "当前使用人需休息 ${(r.remainingCooldownSec + 59) / 60} 分钟后再使用"
+            is BlockReason.SleepTime ->
+                "当前处于睡眠休息时间（${r.windowDesc}）"
+            is BlockReason.ScheduleBlocked ->
+                "当前时段对当前使用人禁止开放此分类"
+            else -> null
+        }
+        if (detail != null) {
+            findViewById<TextView>(R.id.tvBlockedDetail).text = detail
+        }
+    }
+
+    private fun checkAndAutoRelaunchIfAllowed(): Boolean {
+        if (targetPkg.isBlank() || targetPkg == "com.android.settings") return false
+        val store = PolicyStore.get(this)
+        val rule = store.getAllRules()[targetPkg] ?: return false
+        val cat = store.getCategoryMap()[rule.categoryId]
+        val now = System.currentTimeMillis() / 1000L
+        val nowTime = LocalTime.now()
+        val (_, eval) = store.evaluateApp(
+            rule = rule,
+            category = cat,
+            states = store.getAllStates(),
+            nowEpochSec = now,
+            today = LocalDate.now(),
+            minuteOfDay = nowTime.hour * 60 + nowTime.minute,
+            isForegroundTick = false,
+            deltaSec = 0
+        )
         if (eval.isAllowedNow) {
             relaunchTargetOrHome()
+            return true
         }
+        return false
     }
 
     private fun openUnifiedTempUnlockChoice() {
@@ -293,6 +369,7 @@ class BlockOverlayActivity : AppCompatActivity() {
         val allowActions = targetPkg.isNotBlank() && targetPkg != "com.android.settings"
         btnTotp.visibility = if (allowActions) View.VISIBLE else View.GONE
         findViewById<Button?>(R.id.btnRequestBonusWechat)?.visibility = View.GONE
+        updatePrimaryActionButton()
     }
 
     private fun promptTotpBonusDialog() {
@@ -356,25 +433,9 @@ class BlockOverlayActivity : AppCompatActivity() {
                         )
                         KioskController.syncEnforcementPolicies(this)
                         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                        val rule = store.getAllRules()[targetPkg]
-                        val cat = rule?.let { store.getCategoryMap()[it.categoryId] }
-                        if (rule != null) {
-                            val (_, eval) = store.evaluateApp(
-                                rule = rule,
-                                category = cat,
-                                states = store.getAllStates(),
-                                nowEpochSec = now,
-                                today = today,
-                                minuteOfDay = nowTime.hour * 60 + nowTime.minute,
-                                isForegroundTick = false,
-                                deltaSec = 0
-                            )
-                            if (eval.isAllowedNow) {
-                                relaunchTargetOrHome()
-                                return@show
-                            }
+                        if (!checkAndAutoRelaunchIfAllowed()) {
+                            navigateBackToKidsLauncher()
                         }
-                        navigateBackToKidsLauncher()
                     }
                 }
             }
