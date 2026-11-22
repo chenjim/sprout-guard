@@ -11,6 +11,8 @@ object EssentialPackagePolicy {
     val STATIC_ESSENTIAL_SYSTEM_CANDIDATES: Set<String> = setOf(
         "android",
         "com.android.systemui",
+        "miui.systemui.plugin",
+        "com.miui.misound",
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller",
         "com.android.documentsui",

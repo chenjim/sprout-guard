@@ -143,6 +143,20 @@ object KioskController {
                 android.Manifest.permission.CAMERA,
                 DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
             )
+            dpm.setPermissionGrantState(
+                admin,
+                context.packageName,
+                android.Manifest.permission.ACCESS_FINE_LOCATION,
+                DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                dpm.setPermissionGrantState(
+                    admin,
+                    context.packageName,
+                    android.Manifest.permission.NEARBY_WIFI_DEVICES,
+                    DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+                )
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 dpm.setPermissionGrantState(
                     admin,
@@ -157,6 +171,8 @@ object KioskController {
                     DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
                 )
             }
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_ADJUST_VOLUME)
+            runCatching { dpm.setMasterVolumeMuted(admin, false) }
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
