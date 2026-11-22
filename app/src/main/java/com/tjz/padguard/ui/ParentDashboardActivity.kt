@@ -1789,58 +1789,6 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         addSectionHeader("家长与密码")
         val secCard = createGroupedCard()
-        profiles.forEachIndexed { idx, profile ->
-            addCardActionRow(
-                secCard,
-                title = profile.name,
-                subtitle = "已录 ${profile.templates.size} 帧离线人脸特征 · 点击管理",
-                trailingText = "管理",
-                addTopDivider = idx > 0
-            ) {
-                requireHighRiskStepUp(
-                    ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                    "管理家长人脸（${profile.name}）"
-                ) {
-                    showManageFaceProfileDialog(profile)
-                }
-            }
-        }
-        addCardActionRow(
-            secCard,
-            title = if (profiles.isEmpty()) "录入家长人脸" else "+ 添加家长人脸",
-            subtitle = "支持爸爸/妈妈多位家长离线刷脸，特征不传云端",
-            trailingText = if (profiles.isEmpty()) "未录入" else "共 ${profiles.size} 位",
-            addTopDivider = profiles.isNotEmpty()
-        ) {
-            requireHighRiskStepUp(
-                ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                "录入家长人脸"
-            ) {
-                showAddParentFaceDialog()
-            }
-        }
-        if (profiles.isNotEmpty()) {
-            addCardSwitchRow(
-                secCard,
-                title = "优先刷脸验证",
-                subtitle = "暗光环境可随时一键切换密码验证",
-                checked = faceStore.faceUnlockEnabled,
-                addTopDivider = true
-            ) { checked ->
-                renderCurrentSection()
-                requireHighRiskStepUp(
-                    ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                    if (checked) "开启家长刷脸验证" else "关闭家长刷脸验证"
-                ) {
-                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
-                        return@requireHighRiskStepUp
-                    }
-                    faceStore.faceUnlockEnabled = checked
-                    Toast.makeText(this, if (checked) "已开启家长刷脸验证" else "已暂停刷脸，仅使用密码", Toast.LENGTH_SHORT).show()
-                    renderCurrentSection()
-                }
-            }
-        }
         val pinModeDesc = if (store.getPinInputMode() == com.tjz.padguard.security.PinInputMode.CUSTOM) {
             "当前：自定义字符密码"
         } else {
@@ -1850,13 +1798,36 @@ class ParentDashboardActivity : AppCompatActivity() {
             secCard,
             title = "家长管理密码",
             subtitle = "$pinModeDesc · 错 5 次锁定 60 秒",
-            addTopDivider = true
+            addTopDivider = false
         ) {
             requireHighRiskStepUp(
                 ParentAuthSessionManager.HighRiskAction.CHANGE_PIN,
                 "修改家长管理密码"
             ) {
                 showChangePinDialog()
+            }
+        }
+        if (profiles.isNotEmpty()) {
+            addCardActionRow(
+                secCard,
+                title = "前置 2D 刷脸免密已安全停用",
+                subtitle = "亲属五官 2D 特征相似度高易被孩子误刷通过，所有家长门禁已统一强制要求密码验证；点此可清除本机历史人脸向量",
+                trailingText = "清除数据",
+                destructive = true,
+                addTopDivider = true
+            ) {
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                    "清除历史家长人脸数据"
+                ) {
+                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                        return@requireHighRiskStepUp
+                    }
+                    faceStore.clearTemplates()
+                    AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除历史家长人脸数据", "已删除所有本地家长人脸特征向量")
+                    renderCurrentSection()
+                    Toast.makeText(this, "已清除本机历史家长人脸数据", Toast.LENGTH_SHORT).show()
+                }
             }
         }
         val secQConfigured = store.isSecurityQuestionsConfigured()
@@ -2022,90 +1993,18 @@ class ParentDashboardActivity : AppCompatActivity() {
         addSectionHeader("高级安全与急救")
         addCollapsibleDrawer(
             title = "高级安全与急救",
-            subtitle = "人脸活体、离线 6 位口令、无后门防破解、逃生页与解除 Device Owner",
+            subtitle = "离线 6 位口令、无后门防破解、逃生页与解除 Device Owner",
             expanded = showAdvancedSecurity,
             onToggle = {
                 showAdvancedSecurity = !showAdvancedSecurity
                 renderCurrentSection()
             }
         ) { advSecBody ->
-            var hasPrevRow = false
-            if (profiles.isNotEmpty()) {
-                addCardSwitchRow(
-                    advSecBody,
-                    title = "眨眼活体检测",
-                    subtitle = "刷脸时需轻眨眼，防止用照片解锁",
-                    checked = faceStore.requireBlinkLiveness
-                ) { checked ->
-                    renderCurrentSection()
-                    requireHighRiskStepUp(
-                        ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                        "修改眨眼活体检测设置"
-                    ) {
-                        if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
-                            return@requireHighRiskStepUp
-                        }
-                        faceStore.requireBlinkLiveness = checked
-                        renderCurrentSection()
-                    }
-                }
-                addCardActionRow(
-                    advSecBody,
-                    title = "人脸匹配严格度",
-                    subtitle = "暗光环境可调宽松，日常建议保持标准",
-                    trailingText = faceStore.describeThreshold(),
-                    addTopDivider = true
-                ) {
-                    requireHighRiskStepUp(
-                        ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                        "修改人脸匹配严格度"
-                    ) {
-                        val labels = arrayOf("严格（最高安全性）", "标准（推荐）", "宽松（暗光更易通过）")
-                        val values = floatArrayOf(
-                            ParentFaceStore.THRESHOLD_STRICT,
-                            ParentFaceStore.THRESHOLD_STANDARD,
-                            ParentFaceStore.THRESHOLD_RELAXED
-                        )
-                        AlertDialog.Builder(this)
-                            .setTitle("选择人脸匹配严格度")
-                            .setItems(labels) { _, which ->
-                                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
-                                    return@setItems
-                                }
-                                faceStore.matchThreshold = values[which]
-                                renderCurrentSection()
-                            }
-                            .show()
-                    }
-                }
-                addCardActionRow(
-                    advSecBody,
-                    title = "清除全部人脸数据",
-                    subtitle = "删除本机保存的所有家长人脸特征",
-                    destructive = true,
-                    showChevron = false,
-                    addTopDivider = true
-                ) {
-                    requireHighRiskStepUp(
-                        ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                        "清除全部家长人脸数据"
-                    ) {
-                        if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
-                            return@requireHighRiskStepUp
-                        }
-                        faceStore.clearTemplates()
-                        AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除全部家长人脸数据", "已删除所有本地人脸特征向量")
-                        renderCurrentSection()
-                        Toast.makeText(this, "已清除全部家长人脸数据", Toast.LENGTH_SHORT).show()
-                    }
-                }
-                hasPrevRow = true
-            }
             addCardActionRow(
                 advSecBody,
                 title = "离线 6 位口令密钥",
                 subtitle = "查看 16 位密钥与 5 分钟实时离线口令",
-                addTopDivider = hasPrevRow
+                addTopDivider = false
             ) {
                 requireHighRiskStepUp(
                     ParentAuthSessionManager.HighRiskAction.MANAGE_TOTP_SECRET,

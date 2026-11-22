@@ -75,16 +75,20 @@ object RuntimeStateMerger {
             return latest
         }
 
+        val prevGrantSeq = prev?.bonusGrantEpochSec ?: 0L
         val prevBonus = prev?.bonusGraceUntilEpochSec ?: 0L
         val prevExclude = prev?.bonusExcludeSharedUntilEpochSec ?: 0L
         val bonusGrantedConcurrently =
-            latest.bonusGraceUntilEpochSec > prevBonus ||
+            latest.bonusGrantEpochSec > prevGrantSeq ||
+                latest.bonusGraceUntilEpochSec > prevBonus ||
                 latest.bonusExcludeSharedUntilEpochSec > prevExclude
 
         if (bonusGrantedConcurrently) {
             val deltaToday = (next.todayUsedSec - (prev?.todayUsedSec ?: 0)).coerceAtLeast(0)
-            val excludeSharedNow = latest.bonusExcludeSharedUntilEpochSec > latest.lastForegroundEpochSec &&
-                latest.bonusExcludeSharedUntilEpochSec > next.lastForegroundEpochSec
+            val excludeSharedNow = latest.bonusExcludeSharedRemainingSec > 0 || (
+                latest.bonusExcludeSharedUntilEpochSec > latest.lastForegroundEpochSec &&
+                    latest.bonusExcludeSharedUntilEpochSec > next.lastForegroundEpochSec
+                )
             return latest.copy(
                 todayUsedSec = if (excludeSharedNow) latest.todayUsedSec else latest.todayUsedSec + deltaToday,
                 lastForegroundEpochSec = maxOf(latest.lastForegroundEpochSec, next.lastForegroundEpochSec),
@@ -94,7 +98,19 @@ object RuntimeStateMerger {
             )
         }
 
-        // 兜底合并：保留更大的已用时长、最新活跃时间戳、更新的加时与冷却，避免任何一方进度倒退
+        // 兜底合并：保留更大的已用时长、最新活跃时间戳与冷却；对前台扣减的 bonusRemainingSec 取较小值防止旧快照复活已用额度
+        val mergedGrantSeq = maxOf(latest.bonusGrantEpochSec, next.bonusGrantEpochSec)
+        val mergedBonusRem = if (mergedGrantSeq > 0L) {
+            minOf(latest.bonusRemainingSec, next.bonusRemainingSec)
+        } else {
+            maxOf(latest.bonusRemainingSec, next.bonusRemainingSec)
+        }
+        val mergedExcludeRem = if (mergedGrantSeq > 0L) {
+            minOf(latest.bonusExcludeSharedRemainingSec, next.bonusExcludeSharedRemainingSec).coerceAtMost(mergedBonusRem)
+        } else {
+            maxOf(latest.bonusExcludeSharedRemainingSec, next.bonusExcludeSharedRemainingSec)
+        }
+        val bonusExhaustedInNext = mergedGrantSeq > 0L && mergedBonusRem <= 0
         return next.copy(
             todayUsedSec = maxOf(latest.todayUsedSec, next.todayUsedSec),
             currentSessionUsedSec = if (next.cooldownUntilEpochSec > 0L) {
@@ -104,11 +120,16 @@ object RuntimeStateMerger {
             },
             lastForegroundEpochSec = maxOf(latest.lastForegroundEpochSec, next.lastForegroundEpochSec),
             cooldownUntilEpochSec = maxOf(latest.cooldownUntilEpochSec, next.cooldownUntilEpochSec),
-            bonusGraceUntilEpochSec = maxOf(latest.bonusGraceUntilEpochSec, next.bonusGraceUntilEpochSec),
-            bonusExcludeSharedUntilEpochSec = maxOf(
-                latest.bonusExcludeSharedUntilEpochSec,
-                next.bonusExcludeSharedUntilEpochSec
-            ),
+            bonusRemainingSec = mergedBonusRem,
+            bonusGrantedTotalSec = if (bonusExhaustedInNext) 0 else maxOf(latest.bonusGrantedTotalSec, next.bonusGrantedTotalSec),
+            bonusExcludeSharedRemainingSec = if (bonusExhaustedInNext) 0 else mergedExcludeRem,
+            bonusGrantEpochSec = mergedGrantSeq,
+            bonusGraceUntilEpochSec = if (bonusExhaustedInNext) 0L else maxOf(latest.bonusGraceUntilEpochSec, next.bonusGraceUntilEpochSec),
+            bonusExcludeSharedUntilEpochSec = if (bonusExhaustedInNext) {
+                0L
+            } else {
+                maxOf(latest.bonusExcludeSharedUntilEpochSec, next.bonusExcludeSharedUntilEpochSec)
+            },
             warnedInCurrentSession = latest.warnedInCurrentSession || next.warnedInCurrentSession
         )
     }
@@ -208,6 +229,9 @@ object NearTimeoutSimulator {
             currentSessionUsedSec = nextSessionUsed,
             lastForegroundEpochSec = nowEpochSec,
             cooldownUntilEpochSec = 0L,
+            bonusRemainingSec = 0,
+            bonusGrantedTotalSec = 0,
+            bonusExcludeSharedRemainingSec = 0,
             bonusGraceUntilEpochSec = 0L,
             bonusExcludeSharedUntilEpochSec = 0L,
             warnedInCurrentSession = false
@@ -261,13 +285,14 @@ object KioskEnforcementPolicy {
 }
 
 /**
- * 纯 JVM 临时加时边界封顶与共享分类状态对齐策略：
- * 1. 单次与累计叠加硬上限 MAX_STACKED_BONUS_SEC（180 分钟），杜绝多次重放或连点把豁免叠到数日之后；
- * 2. 跨自然日午夜防穿透：授予加时时自动封顶至「次日 00:30」（兼容 23:50 临睡前 +20 分平滑过渡，
- *    同时杜绝 23:00 长加时或跨日残留豁免在 01:00~08:00 穿透次日凌晨睡眠保护）；
- * 3. 整机停用锁（DeviceFrozen）生效期间严禁写入任何临时加时；
- * 4. 当目标应用所属分类启用 sharedTimingEnabled（stateKey = __cat__<id>）时，同步清理分类状态键的
- *    cooldownUntilEpochSec 与 currentSessionUsedSec，避免加时结束后因旧会话仅剩数秒而瞬间弹冷却遮罩。
+ * 纯 JVM 临时加时前台净额扣减、跨日边界封顶与分类共享状态对齐策略：
+ * 1. 前台净使用时长扣减（P0 修复退回主界面仍在倒计时扣时）：授予加时写入 `bonusRemainingSec`（仅当前台 `isForegroundTick == true` 时扣减，
+ *    退回受控桌面或息屏完全冻结不掉秒），`bonusGraceUntilEpochSec` 仅作为当日至次日 `00:30` 的有效期天际线；
+ * 2. 单次与累计叠加硬上限 MAX_STACKED_BONUS_SEC（180 分钟），杜绝多次重放或连点无限累加；
+ * 3. 跨自然日午夜防穿透：次日 `00:30` 后昨日残留加时自动归零失效，杜绝穿透凌晨 01:00~08:00 睡眠保护；
+ * 4. 整机停用锁（DeviceFrozen）生效期间严禁写入任何临时加时；
+ * 5. 分类启用 sharedTimingEnabled（stateKey = __cat__<id>）时，仅清零残留 currentSessionUsedSec，
+ *    保留同分类冷却时间戳避免未获批同分类其他应用搭便车免冷却；且加时耗尽瞬间由状态机强制补进休息冷却。
  */
 object TemporaryBonusPolicy {
 
@@ -284,9 +309,8 @@ object TemporaryBonusPolicy {
     ): Long {
         if (bonusUntilEpochSec <= nowEpochSec) return 0L
         val todayKey = today.toString()
-        val hardCap = nowEpochSec + MAX_STACKED_BONUS_SEC
         if (stateDateKey == todayKey) {
-            return minOf(bonusUntilEpochSec, hardCap)
+            return bonusUntilEpochSec
         }
         val yesterdayKey = today.minusDays(1).toString()
         if (stateDateKey != yesterdayKey) {
@@ -297,8 +321,87 @@ object TemporaryBonusPolicy {
         } else {
             nowEpochSec + MAX_CROSS_MIDNIGHT_CARRY_SEC
         }
-        val clamped = minOf(bonusUntilEpochSec, hardCap, midnightCap)
+        val clamped = minOf(bonusUntilEpochSec, midnightCap)
         return if (clamped > nowEpochSec) clamped else 0L
+    }
+
+    fun normalizeBonusStateAcrossDay(
+        raw: AppRuntimeState,
+        today: LocalDate,
+        nowEpochSec: Long,
+        todayStartEpochSec: Long? = null
+    ): AppRuntimeState {
+        val todayKey = today.toString()
+        val normGraceUntil = normalizeBonusAcrossDay(
+            stateDateKey = raw.dateKey,
+            today = today,
+            bonusUntilEpochSec = raw.bonusGraceUntilEpochSec,
+            nowEpochSec = nowEpochSec,
+            todayStartEpochSec = todayStartEpochSec
+        )
+        val normExcludeUntil = normalizeBonusAcrossDay(
+            stateDateKey = raw.dateKey,
+            today = today,
+            bonusUntilEpochSec = raw.bonusExcludeSharedUntilEpochSec,
+            nowEpochSec = nowEpochSec,
+            todayStartEpochSec = todayStartEpochSec
+        )
+
+        if (raw.dateKey == todayKey) {
+            if (raw.bonusGraceUntilEpochSec in 1L..nowEpochSec) {
+                return raw.copy(
+                    bonusRemainingSec = 0,
+                    bonusGrantedTotalSec = 0,
+                    bonusExcludeSharedRemainingSec = 0,
+                    bonusGraceUntilEpochSec = 0L,
+                    bonusExcludeSharedUntilEpochSec = 0L
+                )
+            }
+            val cappedRem = raw.bonusRemainingSec.coerceIn(0, MAX_STACKED_BONUS_SEC.toInt())
+            return if (cappedRem == raw.bonusRemainingSec) {
+                raw
+            } else {
+                raw.copy(
+                    bonusRemainingSec = cappedRem,
+                    bonusExcludeSharedRemainingSec = raw.bonusExcludeSharedRemainingSec.coerceIn(0, cappedRem)
+                )
+            }
+        }
+
+        // 跨日归一：清零今日累计与会话计数，昨日残留加时最多携带至次日 00:30
+        if (normGraceUntil <= nowEpochSec) {
+            return raw.copy(
+                dateKey = todayKey,
+                todayUsedSec = 0,
+                currentSessionUsedSec = 0,
+                bonusRemainingSec = 0,
+                bonusGrantedTotalSec = 0,
+                bonusExcludeSharedRemainingSec = 0,
+                bonusGraceUntilEpochSec = 0L,
+                bonusExcludeSharedUntilEpochSec = 0L,
+                warnedInCurrentSession = false
+            )
+        }
+
+        val maxCarrySec = (normGraceUntil - nowEpochSec).toInt().coerceIn(0, MAX_CROSS_MIDNIGHT_CARRY_SEC.toInt())
+        val rawRem = if (raw.bonusGrantEpochSec > 0L || raw.bonusRemainingSec > 0) {
+            raw.bonusRemainingSec
+        } else {
+            maxCarrySec
+        }
+        val carriedRem = minOf(rawRem, maxCarrySec).coerceAtLeast(0)
+        val carriedExclude = minOf(raw.bonusExcludeSharedRemainingSec, carriedRem).coerceAtLeast(0)
+        return raw.copy(
+            dateKey = todayKey,
+            todayUsedSec = 0,
+            currentSessionUsedSec = 0,
+            bonusRemainingSec = carriedRem,
+            bonusGrantedTotalSec = if (carriedRem > 0) maxOf(raw.bonusGrantedTotalSec, carriedRem) else 0,
+            bonusExcludeSharedRemainingSec = carriedExclude,
+            bonusGraceUntilEpochSec = if (carriedRem > 0) normGraceUntil else 0L,
+            bonusExcludeSharedUntilEpochSec = if (carriedExclude > 0) normExcludeUntil else 0L,
+            warnedInCurrentSession = false
+        )
     }
 
     fun applyBoundedBonusGrant(
@@ -314,59 +417,45 @@ object TemporaryBonusPolicy {
     ): Map<String, AppRuntimeState> {
         if (deviceFrozen || packageName.isBlank()) return states
         val safeMinutes = minutes.coerceIn(1, MAX_SINGLE_BONUS_MINUTES)
+        val addSec = safeMinutes * 60
         val todayKey = today.toString()
         val all = LinkedHashMap<String, AppRuntimeState>(states)
 
         val rawApp = all[packageName] ?: AppRuntimeState(packageName, todayKey)
-        val normBonus = normalizeBonusAcrossDay(
-            stateDateKey = rawApp.dateKey,
+        val normalizedApp = normalizeBonusStateAcrossDay(
+            raw = rawApp,
             today = today,
-            bonusUntilEpochSec = rawApp.bonusGraceUntilEpochSec,
             nowEpochSec = nowEpochSec
         )
-        val normExclude = normalizeBonusAcrossDay(
-            stateDateKey = rawApp.dateKey,
-            today = today,
-            bonusUntilEpochSec = rawApp.bonusExcludeSharedUntilEpochSec,
-            nowEpochSec = nowEpochSec
-        )
-        val normalizedApp = if (rawApp.dateKey != todayKey) {
-            rawApp.copy(
-                dateKey = todayKey,
-                todayUsedSec = 0,
-                currentSessionUsedSec = 0,
-                bonusGraceUntilEpochSec = normBonus,
-                bonusExcludeSharedUntilEpochSec = normExclude,
-                warnedInCurrentSession = false
-            )
+
+        val carriedRem = normalizedApp.effectiveBonusRemainingSec(nowEpochSec)
+        val newBonusRem = (carriedRem + addSec).coerceIn(60, MAX_STACKED_BONUS_SEC.toInt())
+        val prevTotal = if (carriedRem > 0) normalizedApp.bonusGrantedTotalSec else 0
+        val newBonusTotal = maxOf(prevTotal, newBonusRem).coerceAtMost(MAX_STACKED_BONUS_SEC.toInt())
+        val carriedExclude = normalizedApp.bonusExcludeSharedRemainingSec.coerceIn(0, carriedRem)
+        val newExcludeRem = if (excludeFromShared) {
+            (carriedExclude + addSec).coerceAtMost(newBonusRem)
         } else {
-            rawApp.copy(
-                bonusGraceUntilEpochSec = normBonus,
-                bonusExcludeSharedUntilEpochSec = normExclude
-            )
+            carriedExclude
         }
 
-        val baseEpoch = maxOf(nowEpochSec, normalizedApp.bonusGraceUntilEpochSec)
         val midnightTailCap = if (nextMidnightEpochSec > nowEpochSec) {
             nextMidnightEpochSec + MAX_CROSS_MIDNIGHT_CARRY_SEC
         } else {
             nowEpochSec + MAX_STACKED_BONUS_SEC
         }
-        val newUntil = minOf(
-            baseEpoch + safeMinutes * 60L,
-            nowEpochSec + MAX_STACKED_BONUS_SEC,
-            midnightTailCap
-        ).coerceAtLeast(nowEpochSec + 60L)
+        val validityUntil = maxOf(midnightTailCap, nowEpochSec + 60L)
+        val nextGrantSeq = maxOf(nowEpochSec, rawApp.bonusGrantEpochSec + 1L)
 
         all[packageName] = normalizedApp.copy(
             cooldownUntilEpochSec = 0L,
             currentSessionUsedSec = 0,
-            bonusGraceUntilEpochSec = newUntil,
-            bonusExcludeSharedUntilEpochSec = if (excludeFromShared) {
-                maxOf(normalizedApp.bonusExcludeSharedUntilEpochSec, newUntil)
-            } else {
-                normalizedApp.bonusExcludeSharedUntilEpochSec
-            },
+            bonusRemainingSec = newBonusRem,
+            bonusGrantedTotalSec = newBonusTotal,
+            bonusExcludeSharedRemainingSec = newExcludeRem,
+            bonusGrantEpochSec = nextGrantSeq,
+            bonusGraceUntilEpochSec = validityUntil,
+            bonusExcludeSharedUntilEpochSec = if (newExcludeRem > 0) validityUntil else 0L,
             warnedInCurrentSession = false
         )
 
@@ -379,13 +468,15 @@ object TemporaryBonusPolicy {
                         todayUsedSec = 0,
                         currentSessionUsedSec = 0,
                         cooldownUntilEpochSec = 0L,
+                        bonusRemainingSec = 0,
+                        bonusGrantedTotalSec = 0,
+                        bonusExcludeSharedRemainingSec = 0,
                         bonusGraceUntilEpochSec = 0L,
                         bonusExcludeSharedUntilEpochSec = 0L,
                         warnedInCurrentSession = false
                     )
                 } else {
                     rawCat.copy(
-                        cooldownUntilEpochSec = 0L,
                         currentSessionUsedSec = 0,
                         warnedInCurrentSession = false
                     )

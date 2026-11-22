@@ -29,10 +29,18 @@ class ParentFaceStore private constructor(appContext: Context) {
 
     private val lock = Any()
 
+    init {
+        synchronized(lock) {
+            if (prefs.getBoolean(KEY_ENABLED, false)) {
+                prefs.edit().putBoolean(KEY_ENABLED, false).apply()
+            }
+        }
+    }
+
     var faceUnlockEnabled: Boolean
-        get() = synchronized(lock) { prefs.getBoolean(KEY_ENABLED, false) }
-        set(value) = synchronized(lock) {
-            prefs.edit().putBoolean(KEY_ENABLED, value).apply()
+        get() = false
+        set(_) = synchronized(lock) {
+            prefs.edit().putBoolean(KEY_ENABLED, false).apply()
         }
 
     var requireBlinkLiveness: Boolean
@@ -171,8 +179,11 @@ class ParentFaceStore private constructor(appContext: Context) {
             .apply()
     }
 
-    fun isReadyForFaceUnlock(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean =
-        faceUnlockEnabled && hasEnrolledFace() && !isTemporarilyLockedOut(nowEpochSec)
+    /**
+     * 安全加固（v3.30.2）：前置 2D 摄像头灰度梯度（HOG）+ 五官比例特征在亲生父母与子女之间余弦相似度可达 85%~86%（家长本人约 88%~89%），
+     * 无法满足家长高权限门禁防越权要求；所有家长设置与当面临时放行统一强制要求验证家长密码（PIN / 自定义密码）。
+     */
+    fun isReadyForFaceUnlock(@Suppress("UNUSED_PARAMETER") nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean = false
 
     fun matchAgainstProfiles(probe: FloatArray): FaceMatchResult {
         val profiles = getProfiles()

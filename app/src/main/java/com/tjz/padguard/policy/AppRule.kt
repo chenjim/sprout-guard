@@ -696,10 +696,35 @@ data class AppRuntimeState(
     val currentSessionUsedSec: Int = 0,
     val lastForegroundEpochSec: Long = 0L,
     val cooldownUntilEpochSec: Long = 0L,
+    val bonusRemainingSec: Int = 0,
+    val bonusGrantedTotalSec: Int = 0,
+    val bonusExcludeSharedRemainingSec: Int = 0,
+    val bonusGrantEpochSec: Long = 0L,
     val bonusGraceUntilEpochSec: Long = 0L,
     val bonusExcludeSharedUntilEpochSec: Long = 0L,
     val warnedInCurrentSession: Boolean = false
 ) {
+    /**
+     * 解析当前有效的前台临时加时剩余秒数：
+     * - 新版（bonusGrantEpochSec > 0 或 bonusRemainingSec > 0）：严格按前台实际使用秒数扣减，退回桌面/息屏完全暂停；
+     *   bonusGraceUntilEpochSec 仅作为跨日午夜 00:30 有效期硬上限；
+     * - 兼容旧版存档：若旧状态仅有 bonusGraceUntilEpochSec > nowEpochSec，平滑折算剩余秒数。
+     */
+    fun effectiveBonusRemainingSec(nowEpochSec: Long): Int {
+        if (bonusGraceUntilEpochSec in 1L..nowEpochSec) {
+            return 0
+        }
+        if (bonusGrantEpochSec > 0L || bonusRemainingSec > 0) {
+            return bonusRemainingSec.coerceAtLeast(0)
+        }
+        if (bonusGraceUntilEpochSec > nowEpochSec) {
+            return (bonusGraceUntilEpochSec - nowEpochSec).toInt().coerceIn(0, 180 * 60)
+        }
+        return 0
+    }
+
+    fun hasActiveBonus(nowEpochSec: Long): Boolean = effectiveBonusRemainingSec(nowEpochSec) > 0
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("packageName", packageName)
         put("dateKey", dateKey)
@@ -707,6 +732,10 @@ data class AppRuntimeState(
         put("currentSessionUsedSec", currentSessionUsedSec)
         put("lastForegroundEpochSec", lastForegroundEpochSec)
         put("cooldownUntilEpochSec", cooldownUntilEpochSec)
+        put("bonusRemainingSec", bonusRemainingSec)
+        put("bonusGrantedTotalSec", bonusGrantedTotalSec)
+        put("bonusExcludeSharedRemainingSec", bonusExcludeSharedRemainingSec)
+        put("bonusGrantEpochSec", bonusGrantEpochSec)
         put("bonusGraceUntilEpochSec", bonusGraceUntilEpochSec)
         put("bonusExcludeSharedUntilEpochSec", bonusExcludeSharedUntilEpochSec)
         put("warnedInCurrentSession", warnedInCurrentSession)
@@ -724,6 +753,10 @@ data class AppRuntimeState(
             currentSessionUsedSec = obj.optInt("currentSessionUsedSec", 0).coerceAtLeast(0),
             lastForegroundEpochSec = obj.optLong("lastForegroundEpochSec", 0L),
             cooldownUntilEpochSec = obj.optLong("cooldownUntilEpochSec", 0L),
+            bonusRemainingSec = obj.optInt("bonusRemainingSec", 0).coerceAtLeast(0),
+            bonusGrantedTotalSec = obj.optInt("bonusGrantedTotalSec", 0).coerceAtLeast(0),
+            bonusExcludeSharedRemainingSec = obj.optInt("bonusExcludeSharedRemainingSec", 0).coerceAtLeast(0),
+            bonusGrantEpochSec = obj.optLong("bonusGrantEpochSec", 0L).coerceAtLeast(0L),
             bonusGraceUntilEpochSec = obj.optLong("bonusGraceUntilEpochSec", 0L),
             bonusExcludeSharedUntilEpochSec = obj.optLong("bonusExcludeSharedUntilEpochSec", 0L),
             warnedInCurrentSession = obj.optBoolean("warnedInCurrentSession", false)

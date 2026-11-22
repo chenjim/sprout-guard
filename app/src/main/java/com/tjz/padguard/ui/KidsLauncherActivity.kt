@@ -371,9 +371,11 @@ class KidsLauncherActivity : AppCompatActivity() {
                     verifyPinThen("临时放行「$targetLabel」") {
                         ParentTempUnlockDialog.show(this, targetPkg, targetLabel) { _, _ ->
                             hideBlockMask()
+                            KioskController.syncEnforcementPolicies(this)
                             refreshCards()
                             val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)
                             if (launchIntent != null) {
+                                UsageMonitorService.notifyLauncherAppLaunched(this, targetPkg)
                                 launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
                                 runCatching { startActivity(launchIntent) }
                             }
@@ -390,9 +392,11 @@ class KidsLauncherActivity : AppCompatActivity() {
                 },
                 onRemoteApproved = {
                     hideBlockMask()
+                    KioskController.syncEnforcementPolicies(this)
                     refreshCards()
                     val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)
                     if (launchIntent != null) {
+                        UsageMonitorService.notifyLauncherAppLaunched(this, targetPkg)
                         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
                         runCatching { startActivity(launchIntent) }
                     }
@@ -1359,7 +1363,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         val usedMin = usedSec / 60
 
         val cdUntil = catState?.cooldownUntilEpochSec ?: 0L
-        if (cdUntil > nowEpoch) {
+        if (cdUntil > nowEpoch && catItems.none { it.isAllowedNow }) {
             val cdRemain = TimeFormatters.formatRemainShort((cdUntil - nowEpoch).toInt())
             return "冷却中 剩 $cdRemain" to R.color.apple_orange
         }
@@ -1516,6 +1520,12 @@ class KidsLauncherActivity : AppCompatActivity() {
                 val cachedIcon = appIconCache.getOrPut(rule.packageName) {
                     appInfo.loadIcon(pm)
                 }
+                val bonusTotalSec = maxOf(
+                    eval.updatedState.bonusGrantedTotalSec,
+                    eval.updatedAppBonusState?.bonusGrantedTotalSec ?: 0
+                )
+                val bonusActiveNow = eval.updatedState.hasActiveBonus(nowEpoch) ||
+                    (eval.updatedAppBonusState?.hasActiveBonus(nowEpoch) == true)
                 KidCardUiModel(
                     rule = rule,
                     category = cat,
@@ -1524,6 +1534,8 @@ class KidsLauncherActivity : AppCompatActivity() {
                     isAllowedNow = eval.isAllowedNow,
                     blockReason = eval.blockReason,
                     effectiveRemainingSec = eval.effectiveRemainingSec,
+                    bonusGrantedTotalSec = bonusTotalSec,
+                    hasActiveBonus = bonusActiveNow,
                     icon = cachedIcon,
                     launchIntent = launchIntent
                 )
@@ -1863,17 +1875,6 @@ class KidsLauncherActivity : AppCompatActivity() {
             promptInitialPinSetup()
             return
         }
-        if (ParentFaceStore.get(this).isReadyForFaceUnlock()) {
-            pendingPostResumeAction = null
-            pendingAuthPurpose = purpose
-            pendingAuthCallback = onVerified
-            val intent = Intent(this, FaceAuthActivity::class.java).apply {
-                putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_VERIFY)
-                putExtra(FaceAuthActivity.EXTRA_PURPOSE, purpose)
-            }
-            faceVerifyLauncher.launch(intent)
-            return
-        }
         showPinInputDialog(purpose, onVerified)
     }
 
@@ -1921,6 +1922,8 @@ class KidsLauncherActivity : AppCompatActivity() {
         val isAllowedNow: Boolean,
         val blockReason: BlockReason?,
         val effectiveRemainingSec: Int?,
+        val bonusGrantedTotalSec: Int = 0,
+        val hasActiveBonus: Boolean = false,
         val icon: android.graphics.drawable.Drawable,
         val launchIntent: Intent
     )
@@ -2150,6 +2153,7 @@ class KidsLauncherActivity : AppCompatActivity() {
             }
 
             val totalCapSec = when {
+                item.hasActiveBonus && item.bonusGrantedTotalSec > 0 -> item.bonusGrantedTotalSec
                 item.effectiveSchedule.singleSessionLimitSec > 0 -> item.effectiveSchedule.singleSessionLimitSec
                 item.effectiveSchedule.dailyQuotaSec > 0 -> item.effectiveSchedule.dailyQuotaSec
                 else -> 0

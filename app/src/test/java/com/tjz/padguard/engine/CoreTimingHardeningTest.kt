@@ -362,4 +362,246 @@ class CoreTimingHardeningTest {
             assertFalse("Mode $mode must restore keyguard unredacted notifications", policy.disableKeyguardUnredactedNotifications)
         }
     }
+
+    // ==================== P0 回归：2026-11-22 小红书真实日志时间线复现验证 ====================
+
+    @Test
+    fun reproduceReal20261122XiaohongshuTimeline_homeScreenPausesBonusAndExhaustionForcesCooldown() {
+        val today = LocalDate.of(2026, 11, 22)
+        val midnightNextDay = 1_795_363_200L
+        val catKey = AppRuntimeState.categoryStateKey("REWARD")
+        val xhsPkg = "com.xingin.xhs"
+        val biliPkg = "tv.danmaku.bili"
+        // 视频分类：单次 15 分钟 (900s) / 强制休息 25 分钟 (1500s) / 周末总限 60 分钟 (3600s)
+        val videoSchedule = ScheduleRule(
+            singleSessionLimitSec = 15 * 60,
+            cooldownSec = 25 * 60,
+            mergeWindowSec = 300,
+            dailyQuotaSec = 60 * 60
+        )
+        val noSleep = SleepScheduleConfig(enabled = false)
+
+        // 19:07:54 前已累计使用 2分56秒 (176s)，空闲超过 5 分钟合并窗
+        val t190754 = midnightNextDay - (4 * 3600L + 52 * 60L + 6L)
+        var states: MutableMap<String, AppRuntimeState> = linkedMapOf(
+            catKey to AppRuntimeState(
+                packageName = catKey,
+                dateKey = today.toString(),
+                todayUsedSec = 176,
+                currentSessionUsedSec = 0,
+                lastForegroundEpochSec = t190754 - 3600L
+            )
+        )
+
+        // 1. 19:07:54 -> 19:22:54 连续前台观看小红书满 15分0秒 (900s)
+        var warnedAt192153 = false
+        for (step in 1..900) {
+            val now = t190754 + step
+            val eval = SessionStateMachine.evaluateSchedule(
+                allowedInLauncher = true,
+                schedule = videoSchedule,
+                rawState = states[catKey]!!,
+                appBonusGraceUntilEpochSec = 0L,
+                sleepSchedule = noSleep,
+                sleepBypassUntilEpochSec = 0L,
+                nowEpochSec = now,
+                today = today,
+                minuteOfDay = 19 * 60 + 20,
+                isForegroundTick = true,
+                deltaSec = 1,
+                rawAppBonusState = states[xhsPkg]
+            )
+            states[catKey] = eval.updatedState
+            if (eval.shouldWarnHeadsUp) warnedAt192153 = true
+            if (step < 900) {
+                assertTrue(eval.isAllowedNow)
+            } else {
+                // 第 900 秒准时触发 25 分钟强制休息拦截！
+                assertFalse(eval.isAllowedNow)
+                assertTrue(eval.justTriggeredFuse)
+                assertTrue(eval.blockReason is BlockReason.InCooldown)
+                assertEquals(1500, (eval.blockReason as BlockReason.InCooldown).remainingCooldownSec)
+            }
+        }
+        assertTrue(warnedAt192153)
+        assertEquals(176 + 900, states[catKey]!!.todayUsedSec)
+
+        // 2. 19:23:10 获批临时放行小红书 +15分 (900s)
+        val t192310 = t190754 + 900 + 16
+        states = TemporaryBonusPolicy.applyBoundedBonusGrant(
+            states = states,
+            packageName = xhsPkg,
+            stateKey = catKey,
+            minutes = 15,
+            nowEpochSec = t192310,
+            today = today,
+            nextMidnightEpochSec = midnightNextDay,
+            excludeFromShared = false,
+            deviceFrozen = false
+        ).toMutableMap()
+        assertEquals(900, states[xhsPkg]!!.bonusRemainingSec)
+
+        // 同属「视频」分类但未获批的哔哩哔哩仍处于冷却中，严禁搭便车免休息
+        val biliCheck = SessionStateMachine.evaluateSchedule(
+            allowedInLauncher = true,
+            schedule = videoSchedule,
+            rawState = states[catKey]!!,
+            appBonusGraceUntilEpochSec = 0L,
+            sleepSchedule = noSleep,
+            sleepBypassUntilEpochSec = 0L,
+            nowEpochSec = t192310 + 1,
+            today = today,
+            minuteOfDay = 19 * 60 + 23,
+            isForegroundTick = false,
+            deltaSec = 0,
+            rawAppBonusState = states[biliPkg]
+        )
+        assertFalse(biliCheck.isAllowedNow)
+        assertTrue(biliCheck.blockReason is BlockReason.InCooldown)
+
+        // 3. 19:23:10 -> 19:23:57 前台看小红书 47 秒：净扣减 47 秒，剩余 853 秒 (14分13秒)
+        for (step in 1..47) {
+            val eval = SessionStateMachine.evaluateSchedule(
+                allowedInLauncher = true,
+                schedule = videoSchedule,
+                rawState = states[catKey]!!,
+                appBonusGraceUntilEpochSec = 0L,
+                sleepSchedule = noSleep,
+                sleepBypassUntilEpochSec = 0L,
+                nowEpochSec = t192310 + step,
+                today = today,
+                minuteOfDay = 19 * 60 + 23,
+                isForegroundTick = true,
+                deltaSec = 1,
+                rawAppBonusState = states[xhsPkg]
+            )
+            states[catKey] = eval.updatedState
+            states[xhsPkg] = eval.updatedAppBonusState!!
+        }
+        assertEquals(853, states[xhsPkg]!!.bonusRemainingSec)
+        assertEquals(176 + 900 + 47, states[catKey]!!.todayUsedSec)
+
+        // 4. 19:23:59 -> 19:25:40 退出小红书停留在主桌面 101 秒：每秒 UI 刷新绝不掉 1 秒！始终停在 853 秒
+        val t192359 = t192310 + 49
+        for (idleStep in 0..101) {
+            val homeEval = SessionStateMachine.evaluateSchedule(
+                allowedInLauncher = true,
+                schedule = videoSchedule,
+                rawState = states[catKey]!!,
+                appBonusGraceUntilEpochSec = 0L,
+                sleepSchedule = noSleep,
+                sleepBypassUntilEpochSec = 0L,
+                nowEpochSec = t192359 + idleStep,
+                today = today,
+                minuteOfDay = 19 * 60 + 24,
+                isForegroundTick = false,
+                deltaSec = 0,
+                rawAppBonusState = states[xhsPkg]
+            )
+            assertTrue(homeEval.isAllowedNow)
+            assertEquals(853, homeEval.effectiveRemainingSec)
+        }
+
+        // 5. 19:25:40 -> 19:25:45 再次打开小红书 5 秒后退回主界面：净扣 5 秒剩 848 秒 (14分08秒)
+        val t192540 = t192359 + 101
+        for (step in 1..5) {
+            val eval = SessionStateMachine.evaluateSchedule(
+                allowedInLauncher = true,
+                schedule = videoSchedule,
+                rawState = states[catKey]!!,
+                appBonusGraceUntilEpochSec = 0L,
+                sleepSchedule = noSleep,
+                sleepBypassUntilEpochSec = 0L,
+                nowEpochSec = t192540 + step,
+                today = today,
+                minuteOfDay = 19 * 60 + 25,
+                isForegroundTick = true,
+                deltaSec = 1,
+                rawAppBonusState = states[xhsPkg]
+            )
+            states[catKey] = eval.updatedState
+            states[xhsPkg] = eval.updatedAppBonusState!!
+        }
+        assertEquals(848, states[xhsPkg]!!.bonusRemainingSec)
+        assertEquals(1128, states[catKey]!!.todayUsedSec) // 与用户导出日志 18分48秒 (1128s) 分秒不差！
+
+        // 6. 19:25:46 -> 19:27:52 在主界面停留观察 126 秒：剩余秒数纹丝不动保持 848 秒！
+        val t192546 = t192540 + 6
+        for (idleStep in 0..126) {
+            val homeEval = SessionStateMachine.evaluateSchedule(
+                allowedInLauncher = true,
+                schedule = videoSchedule,
+                rawState = states[catKey]!!,
+                appBonusGraceUntilEpochSec = 0L,
+                sleepSchedule = noSleep,
+                sleepBypassUntilEpochSec = 0L,
+                nowEpochSec = t192546 + idleStep,
+                today = today,
+                minuteOfDay = 19 * 60 + 27,
+                isForegroundTick = false,
+                deltaSec = 0,
+                rawAppBonusState = states[xhsPkg]
+            )
+            assertTrue(homeEval.isAllowedNow)
+            assertEquals(848, homeEval.effectiveRemainingSec)
+        }
+
+        // 7. 继续前台使用完剩余 848 秒：耗尽瞬间必须立即触发 25 分钟强制休息，绝不能白送下一轮 15 分钟！
+        val tResume = t192546 + 200
+        var bonusWarned = false
+        for (step in 1..848) {
+            val eval = SessionStateMachine.evaluateSchedule(
+                allowedInLauncher = true,
+                schedule = videoSchedule,
+                rawState = states[catKey]!!,
+                appBonusGraceUntilEpochSec = 0L,
+                sleepSchedule = noSleep,
+                sleepBypassUntilEpochSec = 0L,
+                nowEpochSec = tResume + step,
+                today = today,
+                minuteOfDay = 19 * 60 + 40,
+                isForegroundTick = true,
+                deltaSec = 1,
+                rawAppBonusState = states[xhsPkg]
+            )
+            states[catKey] = eval.updatedState
+            states[xhsPkg] = eval.updatedAppBonusState!!
+            if (eval.shouldWarnHeadsUp) bonusWarned = true
+            if (step < 848) {
+                assertTrue(eval.isAllowedNow)
+                assertEquals(848 - step, eval.effectiveRemainingSec)
+            } else {
+                assertFalse(eval.isAllowedNow)
+                assertTrue(eval.justTriggeredFuse)
+                assertTrue(eval.blockReason is BlockReason.InCooldown)
+                assertEquals(1500, (eval.blockReason as BlockReason.InCooldown).remainingCooldownSec)
+                assertEquals(0, states[xhsPkg]!!.bonusRemainingSec)
+            }
+        }
+        assertTrue(bonusWarned)
+    }
+
+    @Test
+    fun runtimeStateMerger_neverResurrectsConsumedForegroundBonusSeconds() {
+        val today = "2026-11-22"
+        val prev = AppRuntimeState(
+            packageName = "com.xingin.xhs",
+            dateKey = today,
+            bonusRemainingSec = 850,
+            bonusGrantedTotalSec = 900,
+            bonusGrantEpochSec = 1000L,
+            bonusGraceUntilEpochSec = 9999L
+        )
+        val latestOtherFieldTouched = prev.copy(todayUsedSec = 10)
+        val nextTickConsumed = prev.copy(todayUsedSec = 11, bonusRemainingSec = 849)
+
+        val merged = RuntimeStateMerger.mergeTickChanges(
+            latestPersisted = mapOf("com.xingin.xhs" to latestOtherFieldTouched),
+            baseResetGeneration = 1L,
+            currentResetGeneration = 1L,
+            changedEntries = mapOf("com.xingin.xhs" to nextTickConsumed),
+            previousSnapshots = mapOf("com.xingin.xhs" to prev)
+        )
+        assertEquals(849, merged.mergedStates["com.xingin.xhs"]!!.bonusRemainingSec)
+    }
 }

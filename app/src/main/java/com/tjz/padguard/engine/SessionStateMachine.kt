@@ -29,7 +29,8 @@ data class AppEvaluation(
     val effectiveRemainingSec: Int? = null,
     val shouldWarnHeadsUp: Boolean = false,
     val justTriggeredFuse: Boolean = false,
-    val isUnlimitedAndFree: Boolean = false
+    val isUnlimitedAndFree: Boolean = false,
+    val updatedAppBonusState: AppRuntimeState? = null
 )
 
 object SessionStateMachine {
@@ -68,29 +69,23 @@ object SessionStateMachine {
         minuteOfDay: Int,
         isForegroundTick: Boolean,
         deltaSec: Int,
-        warningLeadSec: Int
+        warningLeadSec: Int,
+        rawAppBonusState: AppRuntimeState? = null,
+        todayStartEpochSec: Long? = null
     ): AppEvaluation {
-        val normalizedState = if (rawState.dateKey != today.toString()) {
-            rawState.copy(
-                dateKey = today.toString(),
-                todayUsedSec = 0,
-                currentSessionUsedSec = 0,
-                bonusGraceUntilEpochSec = TemporaryBonusPolicy.normalizeBonusAcrossDay(
-                    stateDateKey = rawState.dateKey,
-                    today = today,
-                    bonusUntilEpochSec = rawState.bonusGraceUntilEpochSec,
-                    nowEpochSec = nowEpochSec
-                ),
-                bonusExcludeSharedUntilEpochSec = TemporaryBonusPolicy.normalizeBonusAcrossDay(
-                    stateDateKey = rawState.dateKey,
-                    today = today,
-                    bonusUntilEpochSec = rawState.bonusExcludeSharedUntilEpochSec,
-                    nowEpochSec = nowEpochSec
-                ),
-                warnedInCurrentSession = false
+        val normalizedState = TemporaryBonusPolicy.normalizeBonusStateAcrossDay(
+            raw = rawState,
+            today = today,
+            nowEpochSec = nowEpochSec,
+            todayStartEpochSec = todayStartEpochSec
+        )
+        val normalizedAppBonus = rawAppBonusState?.let {
+            TemporaryBonusPolicy.normalizeBonusStateAcrossDay(
+                raw = it,
+                today = today,
+                nowEpochSec = nowEpochSec,
+                todayStartEpochSec = todayStartEpochSec
             )
-        } else {
-            rawState
         }
 
         // 1. 绝对最高优先级：整机停用锁（必须在 singleFocus 分支之前执行！）
@@ -98,7 +93,8 @@ object SessionStateMachine {
             val base = AppEvaluation(
                 updatedState = normalizedState,
                 isAllowedNow = false,
-                blockReason = BlockReason.DeviceFrozen
+                blockReason = BlockReason.DeviceFrozen,
+                updatedAppBonusState = normalizedAppBonus
             )
             return applyDeviceFreezeCap(
                 eval = base,
@@ -116,7 +112,8 @@ object SessionStateMachine {
                 effectiveRemainingSec = 0,
                 shouldWarnHeadsUp = false,
                 justTriggeredFuse = isForegroundTick,
-                isUnlimitedAndFree = false
+                isUnlimitedAndFree = false,
+                updatedAppBonusState = normalizedAppBonus
             )
         }
 
@@ -132,7 +129,8 @@ object SessionStateMachine {
                 effectiveRemainingSec = 0,
                 shouldWarnHeadsUp = false,
                 justTriggeredFuse = isForegroundTick,
-                isUnlimitedAndFree = false
+                isUnlimitedAndFree = false,
+                updatedAppBonusState = normalizedAppBonus
             )
         }
 
@@ -147,7 +145,8 @@ object SessionStateMachine {
                 effectiveRemainingSec = 0,
                 shouldWarnHeadsUp = false,
                 justTriggeredFuse = isForegroundTick,
-                isUnlimitedAndFree = false
+                isUnlimitedAndFree = false,
+                updatedAppBonusState = normalizedAppBonus
             )
         }
 
@@ -157,7 +156,8 @@ object SessionStateMachine {
                 return AppEvaluation(
                     updatedState = normalizedState,
                     isAllowedNow = false,
-                    blockReason = BlockReason.SingleAppFocusOnly(singleFocusLabel)
+                    blockReason = BlockReason.SingleAppFocusOnly(singleFocusLabel),
+                    updatedAppBonusState = normalizedAppBonus
                 )
             }
             val focusSchedule = if (singleFocusUnlimited) {
@@ -178,7 +178,9 @@ object SessionStateMachine {
                 minuteOfDay = minuteOfDay,
                 isForegroundTick = isForegroundTick,
                 deltaSec = deltaSec,
-                warningLeadSec = warningLeadSec
+                warningLeadSec = warningLeadSec,
+                rawAppBonusState = normalizedAppBonus,
+                todayStartEpochSec = todayStartEpochSec
             )
         }
 
@@ -196,11 +198,15 @@ object SessionStateMachine {
             minuteOfDay = minuteOfDay,
             isForegroundTick = isForegroundTick,
             deltaSec = deltaSec,
-            warningLeadSec = warningLeadSec
+            warningLeadSec = warningLeadSec,
+            rawAppBonusState = normalizedAppBonus,
+            todayStartEpochSec = todayStartEpochSec
         )
 
-        // 4. 叠加写作业专注模式（家长临时加时期间豁免）
-        val hasActiveBonus = maxOf(eval.updatedState.bonusGraceUntilEpochSec, appBonusGraceUntilEpochSec) > nowEpochSec
+        // 4. 叠加写作业专注模式（家长临时加时剩余额度 > 0 期间豁免）
+        val hasActiveBonus = eval.updatedState.hasActiveBonus(nowEpochSec) ||
+            (eval.updatedAppBonusState?.hasActiveBonus(nowEpochSec) == true) ||
+            (eval.updatedAppBonusState == null && eval.updatedState.bonusGrantEpochSec == 0L && appBonusGraceUntilEpochSec > nowEpochSec)
         if (eval.isAllowedNow && homeworkStudyOnlyEnabled) {
             eval = applyHomeworkStudyOnlyCap(
                 eval = eval,
@@ -354,38 +360,31 @@ object SessionStateMachine {
         isForegroundTick: Boolean,
         deltaSec: Int = 1,
         warningLeadSec: Int = 60,
-        appBonusExcludeSharedUntilEpochSec: Long = rawState.bonusExcludeSharedUntilEpochSec
+        appBonusExcludeSharedUntilEpochSec: Long = rawState.bonusExcludeSharedUntilEpochSec,
+        rawAppBonusState: AppRuntimeState? = null,
+        todayStartEpochSec: Long? = null
     ): AppEvaluation {
-        val todayKey = today.toString()
-
-        var state = if (rawState.dateKey != todayKey) {
-            rawState.copy(
-                dateKey = todayKey,
-                todayUsedSec = 0,
-                currentSessionUsedSec = 0,
-                bonusGraceUntilEpochSec = TemporaryBonusPolicy.normalizeBonusAcrossDay(
-                    stateDateKey = rawState.dateKey,
-                    today = today,
-                    bonusUntilEpochSec = rawState.bonusGraceUntilEpochSec,
-                    nowEpochSec = nowEpochSec
-                ),
-                bonusExcludeSharedUntilEpochSec = TemporaryBonusPolicy.normalizeBonusAcrossDay(
-                    stateDateKey = rawState.dateKey,
-                    today = today,
-                    bonusUntilEpochSec = rawState.bonusExcludeSharedUntilEpochSec,
-                    nowEpochSec = nowEpochSec
-                ),
-                warnedInCurrentSession = false
+        var state = TemporaryBonusPolicy.normalizeBonusStateAcrossDay(
+            raw = rawState,
+            today = today,
+            nowEpochSec = nowEpochSec,
+            todayStartEpochSec = todayStartEpochSec
+        )
+        val appBonus = rawAppBonusState?.let {
+            TemporaryBonusPolicy.normalizeBonusStateAcrossDay(
+                raw = it,
+                today = today,
+                nowEpochSec = nowEpochSec,
+                todayStartEpochSec = todayStartEpochSec
             )
-        } else {
-            rawState
         }
 
         if (!allowedInLauncher) {
             return AppEvaluation(
                 updatedState = state,
                 isAllowedNow = false,
-                blockReason = BlockReason.NotAllowlisted
+                blockReason = BlockReason.NotAllowlisted,
+                updatedAppBonusState = appBonus
             )
         }
 
@@ -400,32 +399,212 @@ object SessionStateMachine {
             }
         }
 
-        // 1. 最高优先级：临时加时/单次访问令牌（1 个口令或家长当面临时解锁即可同时绕过睡眠+冷却+日限额+开放时段）
-        val effectiveBonusUntil = maxOf(state.bonusGraceUntilEpochSec, appBonusGraceUntilEpochSec)
-        if (effectiveBonusUntil > nowEpochSec) {
-            val excludeSharedNow = maxOf(
-                state.bonusExcludeSharedUntilEpochSec,
-                appBonusExcludeSharedUntilEpochSec
-            ) > nowEpochSec
-            var graceRem = (effectiveBonusUntil - nowEpochSec).toInt()
-            var fireWarn = false
-            if (isForegroundTick && deltaSec > 0) {
+        val sleepActiveNow = sleepSchedule.isInSleepWindow(minuteOfDay) &&
+            sleepBypassUntilEpochSec <= nowEpochSec &&
+            (!schedule.isCompletelyUnlimited || sleepSchedule.applyToUnlimitedApps)
+
+        // 1. 最高优先级：临时加时/单次访问令牌
+        //    - 新版按前台实际使用秒数（bonusRemainingSec）净额扣减，退回主界面/息屏完全冻结不掉秒；
+        //    - 加时耗尽瞬间（nextBonusRem == 0）立即触发强制休息冷却或对应限制，绝不无缝白送下一轮常规单次时长！
+        val separateAppBonusRem = appBonus?.effectiveBonusRemainingSec(nowEpochSec) ?: 0
+        val selfBonusRem = state.effectiveBonusRemainingSec(nowEpochSec)
+        val hasManagedBonus = separateAppBonusRem > 0 || selfBonusRem > 0
+        val legacyParamBonusRem = if (!hasManagedBonus && appBonus == null && state.bonusGrantEpochSec == 0L && appBonusGraceUntilEpochSec > nowEpochSec) {
+            (appBonusGraceUntilEpochSec - nowEpochSec).toInt().coerceAtLeast(0)
+        } else {
+            0
+        }
+        val activeBonusRem = when {
+            separateAppBonusRem > 0 -> separateAppBonusRem
+            selfBonusRem > 0 -> selfBonusRem
+            else -> legacyParamBonusRem
+        }
+
+        if (activeBonusRem > 0) {
+            // 非前台查询（受控主桌面每秒刷新 / 息屏 / 策略同步）：100% 冻结剩余加时秒数，绝不在桌面空转倒计时！
+            if (!isForegroundTick || deltaSec <= 0) {
+                return AppEvaluation(
+                    updatedState = state,
+                    isAllowedNow = true,
+                    effectiveRemainingSec = activeBonusRem,
+                    shouldWarnHeadsUp = false,
+                    justTriggeredFuse = false,
+                    updatedAppBonusState = appBonus
+                )
+            }
+
+            // 兼容纯时间戳旧单测参数分支
+            if (!hasManagedBonus) {
+                val excludeLegacy = maxOf(
+                    state.bonusExcludeSharedUntilEpochSec,
+                    appBonusExcludeSharedUntilEpochSec
+                ) > nowEpochSec
                 state = state.copy(
-                    todayUsedSec = if (excludeSharedNow) state.todayUsedSec else state.todayUsedSec + deltaSec,
+                    todayUsedSec = if (excludeLegacy) state.todayUsedSec else state.todayUsedSec + deltaSec,
                     lastForegroundEpochSec = nowEpochSec
                 )
-                graceRem = (effectiveBonusUntil - nowEpochSec).toInt().coerceAtLeast(0)
-                if (graceRem in 1..warningLeadSec && !state.warnedInCurrentSession) {
+                var fireWarnLegacy = false
+                if (activeBonusRem in 1..warningLeadSec && !state.warnedInCurrentSession) {
+                    fireWarnLegacy = true
+                    state = state.copy(warnedInCurrentSession = true)
+                }
+                return AppEvaluation(
+                    updatedState = state,
+                    isAllowedNow = true,
+                    effectiveRemainingSec = activeBonusRem,
+                    shouldWarnHeadsUp = fireWarnLegacy,
+                    justTriggeredFuse = false,
+                    updatedAppBonusState = appBonus
+                )
+            }
+
+            // 前台真实使用扣减
+            val usingSeparateAppState = separateAppBonusRem > 0 && appBonus != null
+            val activeExcludeRem = if (usingSeparateAppState) {
+                appBonus!!.bonusExcludeSharedRemainingSec.coerceIn(0, activeBonusRem)
+            } else {
+                state.bonusExcludeSharedRemainingSec.coerceIn(0, activeBonusRem)
+            }
+            val consumed = minOf(deltaSec, activeBonusRem)
+            val nextBonusRem = (activeBonusRem - consumed).coerceAtLeast(0)
+            val excludedConsumed = minOf(consumed, activeExcludeRem)
+            val countedDelta = consumed - excludedConsumed
+            val newTodayUsed = state.todayUsedSec + countedDelta
+
+            if (nextBonusRem > 0) {
+                val nextExcludeRem = (activeExcludeRem - excludedConsumed).coerceAtLeast(0)
+                var nextAppBonus = appBonus
+                if (usingSeparateAppState) {
+                    nextAppBonus = appBonus!!.copy(
+                        bonusRemainingSec = nextBonusRem,
+                        bonusExcludeSharedRemainingSec = nextExcludeRem,
+                        bonusExcludeSharedUntilEpochSec = if (nextExcludeRem > 0) appBonus.bonusExcludeSharedUntilEpochSec else 0L
+                    )
+                    state = state.copy(
+                        todayUsedSec = newTodayUsed,
+                        lastForegroundEpochSec = nowEpochSec
+                    )
+                } else {
+                    state = state.copy(
+                        todayUsedSec = newTodayUsed,
+                        lastForegroundEpochSec = nowEpochSec,
+                        bonusRemainingSec = nextBonusRem,
+                        bonusExcludeSharedRemainingSec = nextExcludeRem,
+                        bonusExcludeSharedUntilEpochSec = if (nextExcludeRem > 0) state.bonusExcludeSharedUntilEpochSec else 0L
+                    )
+                }
+                var fireWarn = false
+                if (nextBonusRem in 1..warningLeadSec && !state.warnedInCurrentSession) {
                     fireWarn = true
                     state = state.copy(warnedInCurrentSession = true)
                 }
+                return AppEvaluation(
+                    updatedState = state,
+                    isAllowedNow = true,
+                    effectiveRemainingSec = nextBonusRem,
+                    shouldWarnHeadsUp = fireWarn,
+                    justTriggeredFuse = false,
+                    updatedAppBonusState = nextAppBonus
+                )
+            }
+
+            // nextBonusRem == 0：本次临时加时刚刚在前台耗尽！立即清零加时字段并强制切入休息冷却或对应拦截
+            var clearedAppBonus = appBonus
+            if (usingSeparateAppState) {
+                clearedAppBonus = appBonus!!.copy(
+                    bonusRemainingSec = 0,
+                    bonusGrantedTotalSec = 0,
+                    bonusExcludeSharedRemainingSec = 0,
+                    bonusGraceUntilEpochSec = 0L,
+                    bonusExcludeSharedUntilEpochSec = 0L,
+                    warnedInCurrentSession = false
+                )
+                state = state.copy(
+                    todayUsedSec = newTodayUsed,
+                    currentSessionUsedSec = 0,
+                    lastForegroundEpochSec = nowEpochSec,
+                    warnedInCurrentSession = false
+                )
+            } else {
+                state = state.copy(
+                    todayUsedSec = newTodayUsed,
+                    currentSessionUsedSec = 0,
+                    lastForegroundEpochSec = nowEpochSec,
+                    bonusRemainingSec = 0,
+                    bonusGrantedTotalSec = 0,
+                    bonusExcludeSharedRemainingSec = 0,
+                    bonusGraceUntilEpochSec = 0L,
+                    bonusExcludeSharedUntilEpochSec = 0L,
+                    warnedInCurrentSession = false
+                )
+            }
+
+            if (schedule.blocked) {
+                return AppEvaluation(
+                    updatedState = state,
+                    isAllowedNow = false,
+                    blockReason = BlockReason.ScheduleBlocked,
+                    effectiveRemainingSec = 0,
+                    justTriggeredFuse = true,
+                    updatedAppBonusState = clearedAppBonus
+                )
+            }
+            if (sleepActiveNow) {
+                return AppEvaluation(
+                    updatedState = state,
+                    isAllowedNow = false,
+                    blockReason = BlockReason.SleepTime(sleepSchedule.formatDisplay()),
+                    effectiveRemainingSec = 0,
+                    justTriggeredFuse = true,
+                    updatedAppBonusState = clearedAppBonus
+                )
+            }
+            val dailyQuotaAfterBonus = schedule.dailyQuotaSec
+            if (dailyQuotaAfterBonus > 0 && newTodayUsed >= dailyQuotaAfterBonus) {
+                return AppEvaluation(
+                    updatedState = state,
+                    isAllowedNow = false,
+                    blockReason = BlockReason.DailyQuotaExhausted(dailyQuotaAfterBonus),
+                    effectiveRemainingSec = 0,
+                    justTriggeredFuse = true,
+                    updatedAppBonusState = clearedAppBonus
+                )
+            }
+            if (schedule.allowedWindows.isNotEmpty() && schedule.allowedWindows.none { it.contains(minuteOfDay) }) {
+                return AppEvaluation(
+                    updatedState = state,
+                    isAllowedNow = false,
+                    blockReason = BlockReason.OutsideTimeWindow(schedule.formatWindowsInput()),
+                    effectiveRemainingSec = 0,
+                    justTriggeredFuse = true,
+                    updatedAppBonusState = clearedAppBonus
+                )
+            }
+            if (!schedule.isCompletelyUnlimited && (schedule.singleSessionLimitSec > 0 || schedule.cooldownSec > 0)) {
+                val cdDuration = if (schedule.cooldownSec > 0) schedule.cooldownSec else schedule.mergeWindowSec
+                val cdUntil = maxOf(state.cooldownUntilEpochSec, nowEpochSec + cdDuration)
+                val cooledState = state.copy(
+                    currentSessionUsedSec = 0,
+                    cooldownUntilEpochSec = cdUntil,
+                    warnedInCurrentSession = false
+                )
+                return AppEvaluation(
+                    updatedState = cooledState,
+                    isAllowedNow = false,
+                    blockReason = BlockReason.InCooldown((cdUntil - nowEpochSec).toInt()),
+                    effectiveRemainingSec = 0,
+                    justTriggeredFuse = true,
+                    updatedAppBonusState = clearedAppBonus
+                )
             }
             return AppEvaluation(
                 updatedState = state,
-                isAllowedNow = graceRem > 0,
-                effectiveRemainingSec = graceRem,
-                shouldWarnHeadsUp = fireWarn,
-                justTriggeredFuse = isForegroundTick && graceRem == 0
+                isAllowedNow = true,
+                effectiveRemainingSec = null,
+                shouldWarnHeadsUp = false,
+                justTriggeredFuse = false,
+                isUnlimitedAndFree = schedule.isCompletelyUnlimited,
+                updatedAppBonusState = clearedAppBonus
             )
         }
 
@@ -438,19 +617,20 @@ object SessionStateMachine {
                 effectiveRemainingSec = 0,
                 shouldWarnHeadsUp = false,
                 justTriggeredFuse = isForegroundTick,
-                isUnlimitedAndFree = false
+                isUnlimitedAndFree = false,
+                updatedAppBonusState = appBonus
             )
         }
 
         // 2. 全平板睡眠时段检查（可由家长临时关闭本次睡眠或单次口令绕过）
-        val sleepActiveNow = sleepSchedule.isInSleepWindow(minuteOfDay) &&
-            sleepBypassUntilEpochSec <= nowEpochSec &&
-            (!schedule.isCompletelyUnlimited || sleepSchedule.applyToUnlimitedApps)
         if (sleepActiveNow) {
             return AppEvaluation(
                 updatedState = state,
                 isAllowedNow = false,
-                blockReason = BlockReason.SleepTime(sleepSchedule.formatDisplay())
+                blockReason = BlockReason.SleepTime(sleepSchedule.formatDisplay()),
+                effectiveRemainingSec = 0,
+                justTriggeredFuse = isForegroundTick,
+                updatedAppBonusState = appBonus
             )
         }
 
@@ -471,7 +651,8 @@ object SessionStateMachine {
                 effectiveRemainingSec = null,
                 shouldWarnHeadsUp = false,
                 justTriggeredFuse = false,
-                isUnlimitedAndFree = true
+                isUnlimitedAndFree = true,
+                updatedAppBonusState = appBonus
             )
         }
 
@@ -481,7 +662,8 @@ object SessionStateMachine {
             return AppEvaluation(
                 updatedState = state,
                 isAllowedNow = false,
-                blockReason = BlockReason.InCooldown(cdRem)
+                blockReason = BlockReason.InCooldown(cdRem),
+                updatedAppBonusState = appBonus
             )
         } else if (state.cooldownUntilEpochSec != 0L) {
             state = state.copy(
@@ -497,7 +679,8 @@ object SessionStateMachine {
             return AppEvaluation(
                 updatedState = state,
                 isAllowedNow = false,
-                blockReason = BlockReason.DailyQuotaExhausted(dailyQuota)
+                blockReason = BlockReason.DailyQuotaExhausted(dailyQuota),
+                updatedAppBonusState = appBonus
             )
         }
 
@@ -506,7 +689,8 @@ object SessionStateMachine {
             return AppEvaluation(
                 updatedState = state,
                 isAllowedNow = false,
-                blockReason = BlockReason.OutsideTimeWindow(schedule.formatWindowsInput())
+                blockReason = BlockReason.OutsideTimeWindow(schedule.formatWindowsInput()),
+                updatedAppBonusState = appBonus
             )
         }
 
@@ -516,7 +700,8 @@ object SessionStateMachine {
             return AppEvaluation(
                 updatedState = state,
                 isAllowedNow = true,
-                effectiveRemainingSec = rem
+                effectiveRemainingSec = rem,
+                updatedAppBonusState = appBonus
             )
         }
 
@@ -551,7 +736,8 @@ object SessionStateMachine {
                 isAllowedNow = false,
                 blockReason = BlockReason.DailyQuotaExhausted(dailyQuota),
                 effectiveRemainingSec = 0,
-                justTriggeredFuse = true
+                justTriggeredFuse = true,
+                updatedAppBonusState = appBonus
             )
         }
 
@@ -570,7 +756,8 @@ object SessionStateMachine {
                 isAllowedNow = false,
                 blockReason = BlockReason.InCooldown((cdUntil - nowEpochSec).toInt()),
                 effectiveRemainingSec = 0,
-                justTriggeredFuse = true
+                justTriggeredFuse = true,
+                updatedAppBonusState = appBonus
             )
         }
 
@@ -586,7 +773,8 @@ object SessionStateMachine {
             isAllowedNow = true,
             effectiveRemainingSec = effectiveRem,
             shouldWarnHeadsUp = fireWarn,
-            justTriggeredFuse = false
+            justTriggeredFuse = false,
+            updatedAppBonusState = appBonus
         )
     }
 
