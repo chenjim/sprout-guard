@@ -247,6 +247,23 @@ function assert(cond, msg) {
   assert(core.makeQrSvg('a'.repeat(193)) === '', 'Oversized (>192 bytes) ASCII input to makeQrSvg must return empty string');
   assert(core.makeQrSvg('中'.repeat(65)) === '', 'Oversized (>192 bytes) UTF-8 input to makeQrSvg must return empty string');
 
+  // 9. 验证微信单次审批票据解析与不安全协议拦截
+  assert(typeof core.parseWxQuickTicket === 'function', 'parseWxQuickTicket not exported on __SPROUT_REMOTE_CORE__');
+  const validWxObj = {
+    v: 1,
+    w: '0',
+    t: '0123456789abcdef01234567',
+    r: 'req_0123456789abcdef01234567',
+    k: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+  };
+  const validB64 = Buffer.from(JSON.stringify(validWxObj), 'utf8').toString('base64url');
+  const parsedWx = core.parseWxQuickTicket('?wxreq=' + validB64);
+  assert(parsedWx && parsedWx.wss === 'wss://broker.emqx.io:8084/mqtt', 'parseWxQuickTicket preset 0 resolution failed');
+  assert(parsedWx.cmdTopic === 'st/v1/0123456789abcdef01234567/cmd', 'parseWxQuickTicket cmdTopic mismatch');
+  assert(parsedWx.requestId === 'req_0123456789abcdef01234567', 'parseWxQuickTicket requestId mismatch');
+  const insecureWxB64 = Buffer.from(JSON.stringify(Object.assign({}, validWxObj, { w: 'ws://evil.example.com:8083/mqtt' })), 'utf8').toString('base64url');
+  assert(core.parseWxQuickTicket('?wxreq=' + insecureWxB64) === null, 'Insecure ws:// broker in wxreq must be rejected');
+
   console.log('✅ [Gate 2/2] Kotlin ↔ Node.js Protocol v2 双向加密向量、防重放/防反射与 URL 沙箱校验全部通过');
 })().catch(err => {
   console.error(err);

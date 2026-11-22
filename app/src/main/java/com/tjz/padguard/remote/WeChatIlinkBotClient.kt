@@ -230,7 +230,7 @@ class WeChatIlinkBotClient(private val appContext: Context) {
         object Help : ParsedCommand()
         object Status : ParsedCommand()
         object LockNow : ParsedCommand()
-        object ApprovePending : ParsedCommand()
+        data class ApprovePending(val minutes: Int = 15) : ParsedCommand()
         object RejectPending : ParsedCommand()
         data class HomeworkMode(val enabled: Boolean) : ParsedCommand()
         data class DeviceFreeze(val enabled: Boolean) : ParsedCommand()
@@ -424,8 +424,13 @@ class WeChatIlinkBotClient(private val appContext: Context) {
             if (text == "锁屏" || text == "回桌面" || text == "锁定" || lower == "lock") {
                 return ParsedCommand.LockNow
             }
-            if (text == "同意" || text == "允许" || text == "批准" || text == "准了" || lower == "ok" || lower == "agree") {
-                return ParsedCommand.ApprovePending
+            val approveMatch = Regex(
+                "^(?:同意|允许|批准|准了|ok|agree)(?:\\s*\\+?\\s*(\\d{1,3})\\s*(?:分钟|分|m|min)?)?$",
+                RegexOption.IGNORE_CASE
+            ).matchEntire(text)
+            if (approveMatch != null) {
+                val mins = approveMatch.groupValues[1].toIntOrNull()?.coerceIn(5, 180) ?: 15
+                return ParsedCommand.ApprovePending(minutes = mins)
             }
             if (text == "拒绝" || text == "不同意" || text == "不准" || lower == "reject") {
                 return ParsedCommand.RejectPending
@@ -456,7 +461,7 @@ class WeChatIlinkBotClient(private val appContext: Context) {
             return when (val cmd = parseNaturalCommand(rawText)) {
                 is ParsedCommand.Help -> {
                     "🌱 青芽守护微信遥控指令：\n" +
-                        "• 同意 / 拒绝 — 一键审批孩子刚发起的加时申请\n" +
+                        "• 同意 [分钟] / 拒绝 — 审批孩子解锁申请（如「同意」默认 15 分，或「同意 30」）\n" +
                         "• 状态 — 查看今日总时长与受控应用\n" +
                         "• 加时 应用名 15 — 给指定应用临时放行 15 分钟\n" +
                         "• 写作业 / 退出写作业 — 一键仅留学习应用\n" +
@@ -491,8 +496,13 @@ class WeChatIlinkBotClient(private val appContext: Context) {
                     res.optString("message", res.optString("error", "已执行锁屏"))
                 }
                 is ParsedCommand.ApprovePending -> {
-                    val res = JSONObject(RemoteRpcEngine.execute(context, """{"action":"approve_bonus_request","excludeShared":true}"""))
-                    res.optString("message", res.optString("error", "暂无可审批的加时申请"))
+                    val res = JSONObject(
+                        RemoteRpcEngine.execute(
+                            context,
+                            """{"action":"approve_bonus_request","minutes":${cmd.minutes},"excludeShared":true}"""
+                        )
+                    )
+                    res.optString("message", res.optString("error", "暂无可审批的解锁申请"))
                 }
                 is ParsedCommand.RejectPending -> {
                     val res = JSONObject(RemoteRpcEngine.execute(context, """{"action":"reject_bonus_request"}"""))

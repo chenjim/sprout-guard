@@ -82,10 +82,7 @@ data class MqttRemoteConfig(
 
     fun effectiveChannelKey(): String = channelKey.ifBlank { "DEFAULTKEY000000" }
 
-    fun effectiveConsoleBaseUrl(): String {
-        val raw = consoleBaseUrl.trim().ifBlank { DEFAULT_CONSOLE_BASE_URL }
-        return if (raw.endsWith("/")) raw else "$raw/"
-    }
+    fun effectiveConsoleBaseUrl(): String = normalizeConsoleBaseUrl(consoleBaseUrl)
 
     fun hasHardenedPassphrase(): Boolean =
         passphraseSalt.isNotBlank() && e2eeKeyHex.length == 64
@@ -131,6 +128,52 @@ data class MqttRemoteConfig(
         const val DEFAULT_CONSOLE_BASE_URL = "https://altjz.gitlab.io/sprout-guard/remote/"
         const val DEFAULT_KDF_ITERATIONS = 150_000
         const val MIN_PASSPHRASE_LENGTH = 10
+
+        /**
+         * 将配置的控制台网址统一规范化至 `/remote/` 目录（带尾部斜杠免 301 重定向）：
+         * - 自动剥离误填的 `?query` / `#fragment`；
+         * - 若用户填的是官网根域名（如 `https://sprout.cqw.dpdns.org` 或 `https://altjz.gitlab.io/sprout-guard/`），
+         *   自动补齐 `/remote/`，避免微信卡片或切换按钮误跳进官网介绍页。
+         */
+        fun normalizeConsoleBaseUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+                .substringBefore('#')
+                .substringBefore('?')
+                .trim()
+            if (trimmed.isEmpty()) return DEFAULT_CONSOLE_BASE_URL
+            if (!trimmed.startsWith("https://", ignoreCase = true) &&
+                !trimmed.startsWith("http://", ignoreCase = true)
+            ) {
+                return DEFAULT_CONSOLE_BASE_URL
+            }
+            val replacedLegacy = trimmed
+                .replace("https://altjz.gitlab.io/pad-time-guard", "https://altjz.gitlab.io/sprout-guard", ignoreCase = true)
+                .replace("http://altjz.gitlab.io/pad-time-guard", "https://altjz.gitlab.io/sprout-guard", ignoreCase = true)
+
+            val schemeSep = replacedLegacy.indexOf("://")
+            if (schemeSep < 0) return DEFAULT_CONSOLE_BASE_URL
+            val pathStart = replacedLegacy.indexOf('/', schemeSep + 3)
+            val origin = if (pathStart < 0) replacedLegacy else replacedLegacy.substring(0, pathStart)
+            val host = origin.substring(schemeSep + 3).substringBefore(':').lowercase()
+            val rawPath = if (pathStart < 0) "" else replacedLegacy.substring(pathStart)
+            val cleanPath = rawPath.trimEnd('/')
+
+            return when {
+                host == "altjz.gitlab.io" && (cleanPath.isEmpty() || cleanPath.equals("/sprout-guard", ignoreCase = true)) ->
+                    "$origin/sprout-guard/remote/"
+                cleanPath.isEmpty() && host.startsWith("remote.") ->
+                    "$origin/"
+                cleanPath.isEmpty() ->
+                    "$origin/remote/"
+                cleanPath.equals("/sprout-guard", ignoreCase = true) ->
+                    "$origin/sprout-guard/remote/"
+                cleanPath.endsWith("/remote", ignoreCase = true) ->
+                    "$origin$cleanPath/"
+                cleanPath.endsWith(".html", ignoreCase = true) || cleanPath.endsWith(".htm", ignoreCase = true) ->
+                    "$origin$cleanPath"
+                else -> "$origin$cleanPath/"
+            }
+        }
 
         private const val STRONG_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
 

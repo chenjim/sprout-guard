@@ -56,8 +56,8 @@ object TempUnlockChoiceDialog {
         val inkPrimary = ContextCompat.getColor(activity, R.color.ink_primary)
         val inkMuted = ContextCompat.getColor(activity, R.color.ink_muted)
 
-        var selectedMinutes = 15
         var requestSentWaiting = false
+        var sentRequestId: String? = null
 
         val sheet = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -113,7 +113,7 @@ object TempUnlockChoiceDialog {
             setTextColor(inkPrimary)
         })
         titleCol.addView(TextView(activity).apply {
-            text = "默认向家长发送微信申请，点开即可一键同意"
+            text = "由家长控制放行时长，微信点开即可一键审批"
             textSize = 11.5f
             setTextColor(inkMuted)
             setPadding(0, dp(2), 0, 0)
@@ -254,32 +254,26 @@ object TempUnlockChoiceDialog {
             setPadding(dp(16), dp(14), dp(16), dp(16))
         }
 
+        var btnSendRef: TextView? = null
+        var tvFeedbackRef: TextView? = null
+
         val canRequestWeChat = WeChatOfficialPushClient.canChildRequestBonus(activity)
         if (canRequestWeChat) {
             wxCard.addView(TextView(activity).apply {
-                text = "选择申请时长"
-                textSize = 12.5f
+                text = "向家长发送解锁申请"
+                textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(inkPrimary)
             })
             wxCard.addView(TextView(activity).apply {
-                text = "家长收到微信提醒后点击同意，本机将自动解锁"
+                text = "放行分钟数完全由家长在手机审批页决定；家长点击同意后本机将自动打开应用"
                 textSize = 11.5f
                 setTextColor(inkMuted)
-                setPadding(0, dp(2), 0, dp(10))
+                setPadding(0, dp(3), 0, dp(12))
             })
 
-            val chipRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(12) }
-            }
-
-            val minuteOptions = listOf(10, 15, 30)
-            val chipViews = linkedMapOf<Int, TextView>()
             val btnSend = TextView(activity).apply {
+                text = "💬 发送微信申请"
                 gravity = Gravity.CENTER
                 textSize = 14.5f
                 typeface = Typeface.DEFAULT_BOLD
@@ -299,43 +293,8 @@ object TempUnlockChoiceDialog {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(10) }
             }
-
-            fun refreshDurationUi() {
-                chipViews.forEach { (min, tv) ->
-                    val active = min == selectedMinutes
-                    tv.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                    tv.setTextColor(if (active) Color.WHITE else inkPrimary)
-                    tv.background = GradientDrawable().apply {
-                        cornerRadius = dp(11).toFloat()
-                        setColor(if (active) brandBlue else Color.parseColor("#EFEFF4"))
-                    }
-                }
-                if (!requestSentWaiting) {
-                    btnSend.text = "发送微信申请（+${selectedMinutes} 分钟）"
-                }
-            }
-
-            minuteOptions.forEachIndexed { idx, min ->
-                val chip = TextView(activity).apply {
-                    text = "${min} 分钟"
-                    textSize = 13f
-                    gravity = Gravity.CENTER
-                    setPadding(dp(8), dp(9), dp(8), dp(9))
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        if (idx > 0) marginStart = dp(8)
-                    }
-                    setOnClickListener {
-                        if (!requestSentWaiting) {
-                            selectedMinutes = min
-                            refreshDurationUi()
-                        }
-                    }
-                }
-                chipViews[min] = chip
-                chipRow.addView(chip)
-            }
-            wxCard.addView(chipRow)
-            refreshDurationUi()
+            btnSendRef = btnSend
+            tvFeedbackRef = tvFeedback
 
             btnSend.setOnClickListener {
                 if (requestSentWaiting) return@setOnClickListener
@@ -350,15 +309,16 @@ object TempUnlockChoiceDialog {
                     context = activity,
                     appLabel = appLabel,
                     packageName = packageName,
-                    requestedMinutes = selectedMinutes,
                     todayUsedMinutes = todayUsedSec / 60
                 ) { res ->
                     if (activity.isFinishing || activity.isDestroyed) return@requestBonusFromChildAsync
-                    if (res.isSuccess) {
+                    val createdReq = res.getOrNull()
+                    if (createdReq != null) {
                         requestSentWaiting = true
-                        btnSend.text = "已发送，等待家长点击同意..."
+                        sentRequestId = createdReq.requestId
+                        btnSend.text = "⏳ 已发送，等待家长审批..."
                         tvFeedback.visibility = View.VISIBLE
-                        tvFeedback.text = "已通过微信通知家长申请 +${selectedMinutes} 分钟，家长点「同意」后将自动为您打开应用。"
+                        tvFeedback.text = "已通知家长，家长在微信卡片中选择放行时长并点「同意」后将自动为您打开应用。"
                         tvFeedback.setTextColor(Color.parseColor("#1D7A36"))
                         tvFeedback.background = GradientDrawable().apply {
                             cornerRadius = dp(10).toFloat()
@@ -367,7 +327,7 @@ object TempUnlockChoiceDialog {
                     } else {
                         btnSend.isEnabled = true
                         btnSend.alpha = 1.0f
-                        refreshDurationUi()
+                        btnSend.text = "💬 发送微信申请"
                         tvFeedback.visibility = View.VISIBLE
                         tvFeedback.text = res.exceptionOrNull()?.message ?: "发送失败，请检查网络连接"
                         tvFeedback.setTextColor(ContextCompat.getColor(activity, R.color.apple_red))
@@ -436,6 +396,30 @@ object TempUnlockChoiceDialog {
                     dialog.dismiss()
                     Toast.makeText(activity, "家长已同意放行「$appLabel」", Toast.LENGTH_LONG).show()
                     onRemoteApproved?.invoke()
+                } else {
+                    val waitingId = sentRequestId
+                    if (requestSentWaiting && !waitingId.isNullOrBlank()) {
+                        val stillPending = store.getPendingBonusRequests(nowEpoch)
+                            .any { it.requestId == waitingId }
+                        if (!stillPending) {
+                            requestSentWaiting = false
+                            sentRequestId = null
+                            btnSendRef?.apply {
+                                isEnabled = true
+                                alpha = 1.0f
+                                text = "💬 重新发送微信申请"
+                            }
+                            tvFeedbackRef?.apply {
+                                visibility = View.VISIBLE
+                                text = "家长未同意本次解锁申请（或申请已超时失效）。"
+                                setTextColor(ContextCompat.getColor(activity, R.color.apple_red))
+                                background = GradientDrawable().apply {
+                                    cornerRadius = dp(10).toFloat()
+                                    setColor(Color.parseColor("#FDECEB"))
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

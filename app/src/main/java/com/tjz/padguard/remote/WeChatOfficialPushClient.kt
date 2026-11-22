@@ -43,6 +43,8 @@ object WeChatOfficialPushClient {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 12_000
     private const val MAX_URL_LENGTH = 380
+    private const val MAX_APPROVAL_URL_LENGTH = 560
+    private val SAFE_WX_TICKET_REGEX = Regex("^[A-Za-z0-9_-]{32,360}$")
 
     private val ioExecutor by lazy {
         Executors.newSingleThreadExecutor { r ->
@@ -116,7 +118,22 @@ object WeChatOfficialPushClient {
         ) {
             return ""
         }
-        return if (noQuery.length <= MAX_URL_LENGTH) noQuery else ""
+        val normalized = MqttRemoteConfig.normalizeConsoleBaseUrl(noQuery)
+        return if (normalized.length <= MAX_URL_LENGTH) normalized else ""
+    }
+
+    /**
+     * 生成孩子微信解锁申请专属跳转链接：
+     * - 先经 sanitizeConsoleUrl 强制归一到 `/remote/` 并剥离任何 `#cfg=` 残留；
+     * - 再挂载仅限本单 15 分钟有效、不含包名与主密钥的单次审批票据 `?wxreq=`（兼容微信内置浏览器与安全跳转页）。
+     */
+    fun buildBonusApprovalJumpUrl(rawConsoleUrl: String, wxTicketToken: String): String {
+        val safeBase = sanitizeConsoleUrl(rawConsoleUrl)
+        if (safeBase.isEmpty()) return ""
+        val cleanTicket = wxTicketToken.trim()
+        if (!SAFE_WX_TICKET_REGEX.matches(cleanTicket)) return safeBase
+        val full = "$safeBase?wxreq=$cleanTicket"
+        return if (full.length <= MAX_APPROVAL_URL_LENGTH) full else safeBase
     }
 
     internal fun escapeJson(s: String): String = buildString(s.length + 16) {
@@ -191,9 +208,14 @@ object WeChatOfficialPushClient {
         toUserOpenId: String,
         templateId: String,
         consoleUrl: String,
-        fields: Map<String, String>
+        fields: Map<String, String>,
+        wxQuickTicket: String = ""
     ): String {
-        val safeUrl = sanitizeConsoleUrl(consoleUrl)
+        val safeUrl = if (wxQuickTicket.isNotBlank()) {
+            buildBonusApprovalJumpUrl(consoleUrl, wxQuickTicket)
+        } else {
+            sanitizeConsoleUrl(consoleUrl)
+        }
         return buildString {
             append('{')
             append("\"touser\":\"").append(escapeJson(toUserOpenId.trim())).append("\",")
@@ -492,7 +514,8 @@ object WeChatOfficialPushClient {
         detail: String,
         consoleBaseUrl: String,
         builtInAppId: String = WeChatPushConfig.builtInAppId(),
-        builtInSecret: String = WeChatPushConfig.builtInAppSecret()
+        builtInSecret: String = WeChatPushConfig.builtInAppSecret(),
+        wxQuickTicket: String = ""
     ): Result<Int> = runCatching {
         val appId = cfg.effectiveAppId(builtInAppId)
         val appSecret = cfg.effectiveAppSecret(builtInSecret)
@@ -512,7 +535,13 @@ object WeChatOfficialPushClient {
         var successCount = 0
         var lastError = ""
         for (parent in cfg.parents) {
-            val payload = buildTemplateSendPayloadJson(parent.openId, template.templateId, consoleBaseUrl, fields)
+            val payload = buildTemplateSendPayloadJson(
+                toUserOpenId = parent.openId,
+                templateId = template.templateId,
+                consoleUrl = consoleBaseUrl,
+                fields = fields,
+                wxQuickTicket = wxQuickTicket
+            )
             val resp = httpPostJson("$API_TEMPLATE_SEND?access_token=$encoded", payload)
             val errCode = extractJsonInt(resp, "errcode") ?: 0
             if (errCode == 0) {
@@ -535,13 +564,20 @@ object WeChatOfficialPushClient {
         cfg: WeChatPushConfig,
         title: String,
         detail: String,
-        consoleBaseUrl: String
+        consoleBaseUrl: String,
+        wxQuickTicket: String = ""
     ): Result<String> {
         val results = mutableListOf<String>()
         val errors = mutableListOf<String>()
 
         if (cfg.hasOfficialCredentials() && cfg.parents.isNotEmpty()) {
-            val rA = sendOfficialTemplateSync(cfg, title, detail, consoleBaseUrl)
+            val rA = sendOfficialTemplateSync(
+                cfg = cfg,
+                title = title,
+                detail = detail,
+                consoleBaseUrl = consoleBaseUrl,
+                wxQuickTicket = wxQuickTicket
+            )
             if (rA.isSuccess) {
                 results.add("官方测试号(${rA.getOrNull()}人)")
             } else {
@@ -551,13 +587,17 @@ object WeChatOfficialPushClient {
 
         if (cfg.ilinkBot.isActive()) {
             val device = deviceModelLabel()
-            val cleanUrl = sanitizeConsoleUrl(consoleBaseUrl)
+            val cleanUrl = if (wxQuickTicket.isNotBlank()) {
+                buildBonusApprovalJumpUrl(consoleBaseUrl, wxQuickTicket)
+            } else {
+                sanitizeConsoleUrl(consoleBaseUrl)
+            }
             val textMsg = buildString {
                 append("【青芽守护】").append(title).append("\n")
                 append("设备：").append(device).append("\n")
                 append(detail)
                 if (cleanUrl.isNotBlank()) {
-                    append("\n远程控制台：").append(cleanUrl)
+                    append("\n点此选择时长并审批：").append(cleanUrl)
                 }
             }
             val rB = WeChatIlinkBotClient.sendTextToBoundParentSync(context, cfg.ilinkBot, textMsg)
@@ -617,9 +657,8 @@ object WeChatOfficialPushClient {
         context: Context,
         appLabel: String,
         packageName: String,
-        requestedMinutes: Int,
         todayUsedMinutes: Int,
-        onResult: (Result<String>) -> Unit
+        onResult: (Result<PendingBonusRequest>) -> Unit
     ) {
         val appCtx = context.applicationContext
         val store = PolicyStore.get(appCtx)
@@ -653,28 +692,37 @@ object WeChatOfficialPushClient {
         val pendingReq = store.createPendingBonusRequest(
             packageName = verifiedRule.packageName,
             appLabel = verifiedLabel,
-            requestedMinutes = requestedMinutes,
+            requestedMinutes = 15,
             todayUsedMinutes = todayUsedMinutes,
             nowEpochSec = nowSec
         )
-        val consoleUrl = sanitizeConsoleUrl(store.getMqttRemoteConfig().effectiveConsoleBaseUrl())
+        // 立即确保后台 MQTT 通道在线订阅，哪怕家长此前未手动打开远程控制总开关也能秒收家长审批回执
+        com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(appCtx)
+        val mqttCfg = store.getMqttRemoteConfig()
+        val consoleUrl = sanitizeConsoleUrl(mqttCfg.effectiveConsoleBaseUrl())
+        val wxTicket = WxQuickApprovalTicket.encodeToken(mqttCfg, pendingReq)
         ioExecutor.execute {
             val res = dispatchNotificationSync(
                 context = appCtx,
                 cfg = cfg,
-                title = "孩子申请「$verifiedLabel」+${pendingReq.requestedMinutes}分",
-                detail = "今日已用 ${pendingReq.todayUsedMinutes} 分钟 · 点卡片打开远程控制台直接点「同意」即可一键放行（15 分钟有效；iLink 也可直接回复「同意」）。",
-                consoleBaseUrl = consoleUrl
+                title = "孩子申请临时解锁「$verifiedLabel」",
+                detail = "今日已用 ${pendingReq.todayUsedMinutes} 分钟 · 点本卡片即可选择放行时长并一键同意（15 分钟有效；iLink 也可回复「同意 15」或「拒绝」）。",
+                consoleBaseUrl = consoleUrl,
+                wxQuickTicket = wxTicket
             )
             if (res.isSuccess) {
                 AuditLogStore.get(appCtx).logEvent(
                     AuditEventType.POLICY_CHANGE,
-                    "孩子微信申请加时「$verifiedLabel」+${pendingReq.requestedMinutes}分",
-                    "已生成 15 分钟有效待批单并通知家长",
+                    "孩子发起微信解锁申请「$verifiedLabel」",
+                    "已生成 15 分钟有效单次待批单并通知家长选择放行时长",
                     verifiedRule.packageName
                 )
+                mainHandler.post { onResult(Result.success(pendingReq)) }
+            } else {
+                mainHandler.post {
+                    onResult(Result.failure(res.exceptionOrNull() ?: IllegalStateException("发送微信通知失败")))
+                }
             }
-            mainHandler.post { onResult(res) }
         }
     }
 

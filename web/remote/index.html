@@ -6,6 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="青芽远程">
+<meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss: ws: https: http:; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'">
 <title>青芽守护 · 在线远程控制台</title>
 <style>
@@ -25,6 +26,9 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,Bl
 .btn-gray{background:#EFEFF4;color:var(--ink)}
 .btn-red{background:#FDECEB;color:var(--red)}
 .req-card{background:#F0FDF4;border:1.5px solid var(--green);border-radius:18px;padding:15px;margin-bottom:12px}
+.dur-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:8px 0 10px}
+.dur-chip{border:1.5px solid var(--line);border-radius:12px;padding:10px 4px;font-size:13.5px;font-weight:600;background:#FAFAFC;color:var(--ink);cursor:pointer;text-align:center}
+.dur-chip.active{border-color:var(--blue);background:#EEF5FF;color:var(--blue);font-weight:700}
 .row{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;text-align:center;gap:6px}
 .kpi-l{font-size:11.5px;color:var(--sub)}
@@ -77,6 +81,19 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
   </div>
 
   <div id="verWarnBanner" class="warn-banner hide"></div>
+
+  <div id="wxQuickBox" class="card hide">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+      <div style="font-size:17px;font-weight:700">💬 临时解锁审批</div>
+      <span class="pill" id="wxQuickBadge" style="background:#E8F8ED;color:#1D7A36">单次加密通道</span>
+    </div>
+    <div class="sub" id="wxQuickSub" style="margin-bottom:14px">正在连接孩子设备核验申请单...</div>
+    <div id="wxQuickBody"></div>
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center">
+      <span class="sub" style="font-size:11.5px">本单点完即焚 · 无需输入 12 位远程口令</span>
+      <button type="button" class="link-btn" id="btnExitWxQuick">进入完整控制台 ▸</button>
+    </div>
+  </div>
 
   <div id="pairBox" class="card hide">
     <div style="font-size:16px;font-weight:700;margin-bottom:4px">绑定孩子设备（Split-Secret 零长期密钥落盘）</div>
@@ -169,8 +186,8 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
 <div class="toast" id="toast"></div>
 
 <script>
-const CONSOLE_VERSION = '3.27.0';
-const CONSOLE_VER_CODE = 252;
+const CONSOLE_VERSION = '3.27.1';
+const CONSOLE_VER_CODE = 253;
 const STORAGE_KEY_V2 = 'sprout_remote_devices_v2';
 const SESSION_AUTH_KEY = 'sprout_remote_ephemeral_v2';
 const DEFAULT_PAIR_HOST = 'broker.emqx.io';
@@ -218,7 +235,7 @@ function deriveDirMacKey(rk,dir){return hmac(rk,'Sprout-v2-'+dir+'-mac')}
 function buildAadV2(dir,ctxId,reqId,seq,ivHex,ctHex){
   return 'v2|'+dir+'|'+ctxId+'|'+reqId+'|'+seq+'|'+ivHex+'|'+ctHex;
 }
-function encryptV2(rk,dir,ctxId,reqId,seq,plainObjOrStr,grantId,fixedIvHex){
+function encryptV2(rk,dir,ctxId,reqId,seq,plainObjOrStr,grantId,fixedIvHex,wxReqId){
   const iv=(fixedIvHex||randHex(12)).toLowerCase();
   const encK=deriveDirEncKey(rk,dir),macK=deriveDirMacKey(rk,dir);
   const pktK=hmac(encK,'pkt:'+iv+':'+seq+':'+reqId);
@@ -228,6 +245,7 @@ function encryptV2(rk,dir,ctxId,reqId,seq,plainObjOrStr,grantId,fixedIvHex){
   const mac=toHex(hmac(macK,aad));
   const out={v:2,reqId:reqId,iv:iv,seq:seq,ct:ct,mac:mac};
   if(grantId)out.gid=grantId;
+  if(wxReqId)out.rid=wxReqId;
   return out;
 }
 function decryptV2Text(rk,expDir,expCtxId,env,expReqId,expSeq){
@@ -362,14 +380,6 @@ const makeQrSvg=(()=>{
   };
 })();
 
-if(typeof globalThis!=='undefined'){
-  globalThis.__SPROUT_REMOTE_CORE__={
-    SHA256,toHex,fromHex,hmac,pbkdf2Sha256,deriveDeviceE2eeKey,
-    deriveDirEncKey,deriveDirMacKey,encryptV2,decryptV2,decryptV2Text,
-    isSafeHttpLanUrl,sanitizeCfgForPersistentStorage,makeQrSvg
-  };
-}
-
 function b64UrlDecodeUtf8(str){
   let s=str.replace(/-/g,'+').replace(/_/g,'/');
   while(s.length%4)s+='=';
@@ -377,6 +387,48 @@ function b64UrlDecodeUtf8(str){
   const bytes=new Uint8Array(bin.length);
   for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
   return dec.decode(bytes);
+}
+
+function parseWxQuickTicket(raw){
+  if(typeof raw!=='string'||!raw.trim())return null;
+  let token=raw.trim();
+  const idx=token.indexOf('wxreq=');
+  if(idx>=0)token=token.slice(idx+6);
+  token=token.split('&')[0].split('#')[0].trim();
+  if(!token||token.length>360||!/^[A-Za-z0-9_-]+$/.test(token))return null;
+  try{
+    const obj=JSON.parse(b64UrlDecodeUtf8(token));
+    if(!obj||obj.v!==1)return null;
+    const wRaw=String(obj.w||'').trim();
+    let wss='';
+    if(wRaw==='0')wss='wss://broker.emqx.io:8084/mqtt';
+    else if(wRaw==='1')wss='wss://broker.hivemq.com:8884/mqtt';
+    else if(/^wss:\/\/[^\s"'<>]+$/i.test(wRaw))wss=wRaw;
+    else return null;
+    const t=String(obj.t||'').trim().toLowerCase();
+    const r=String(obj.r||'').trim().toLowerCase();
+    const k=String(obj.k||'').trim().toLowerCase();
+    if(!/^[0-9a-f]{24}$/.test(t))return null;
+    if(!/^req_[0-9a-f]{16,32}$/.test(r))return null;
+    if(!/^[0-9a-f]{64}$/.test(k))return null;
+    return{
+      wss:wss,
+      cmdTopic:'st/v1/'+t+'/cmd',
+      respTopic:'st/v1/'+t+'/resp',
+      requestId:r,
+      approvalKeyHex:k,
+      user:String(obj.u||''),
+      pass:String(obj.p||'')
+    };
+  }catch(_){return null}
+}
+
+if(typeof globalThis!=='undefined'){
+  globalThis.__SPROUT_REMOTE_CORE__={
+    SHA256,toHex,fromHex,hmac,pbkdf2Sha256,deriveDeviceE2eeKey,
+    deriveDirEncKey,deriveDirMacKey,encryptV2,decryptV2,decryptV2Text,
+    isSafeHttpLanUrl,sanitizeCfgForPersistentStorage,makeQrSvg,parseWxQuickTicket
+  };
 }
 
 function parseCfgFromHashOrText(raw){
@@ -417,6 +469,7 @@ function mountStaticSvg(container,svgText){
 
 let DEVICES=[],ACTIVE_IDX=0,CFG=null,ws=null,e2eeKey=null,activeGrantId='',lastPin='',pending=new Map(),pingTimer=null,homeworkOn=false,deviceFrozen=false,connecting=false;
 let pairWs=null,pairTimer=null,pairKeyBytes=null;
+let wxQuickWs=null,wxQuickPending=new Map();
 const ephemeralAuthMap=new Map();
 
 function loadSessionAuthMap(){
@@ -744,6 +797,241 @@ function sendRpc(payload,silent){
   });
 }
 
+function closeWxQuickFlow(){
+  if(wxQuickWs){try{wxQuickWs.close()}catch(_){}wxQuickWs=null}
+  wxQuickPending.clear();
+  const box=document.getElementById('wxQuickBox');
+  if(box)box.classList.add('hide');
+}
+
+function exitWxQuickToFullConsole(){
+  closeWxQuickFlow();
+  if(DEVICES.length){
+    applyConfig(DEVICES[ACTIVE_IDX],false);
+  }else{
+    openPairBox();
+  }
+}
+
+function sendWxQuickRpc(ticket,keyBytes,payload){
+  return new Promise(resolve=>{
+    if(!wxQuickWs||wxQuickWs.readyState!==1){resolve({ok:false,error:'审批通道尚未连通，请点击重试'});return}
+    const reqId=randHex(6),seq=Date.now();
+    const env=encryptV2(keyBytes,'c2s',ticket.cmdTopic,reqId,seq,payload,'','',ticket.requestId);
+    const timer=setTimeout(()=>{
+      if(wxQuickPending.has(reqId)){
+        wxQuickPending.delete(reqId);
+        resolve({ok:false,error:'连接孩子设备超时（请确认孩子设备已联网）'});
+      }
+    },8500);
+    wxQuickPending.set(reqId,{
+      expectedSeq:seq,
+      resolve:data=>{
+        clearTimeout(timer);
+        resolve(data||{ok:false,error:'无效响应'});
+      }
+    });
+    wxQuickWs.send(mqttPubPkt(ticket.cmdTopic,JSON.stringify(env)));
+  });
+}
+
+function startWxQuickApprovalFlow(ticket){
+  closeWxQuickFlow();
+  stopReverseQrLogin();
+  if(ws)try{ws.close()}catch(_){}
+  document.getElementById('devTabs').classList.add('hide');
+  document.getElementById('pairBox').classList.add('hide');
+  document.getElementById('loginBox').classList.add('hide');
+  document.getElementById('dashBox').classList.add('hide');
+  document.getElementById('btnRefresh').classList.add('hide');
+  document.getElementById('btnLogout').classList.add('hide');
+
+  const box=document.getElementById('wxQuickBox');
+  const sub=document.getElementById('wxQuickSub');
+  const badge=document.getElementById('wxQuickBadge');
+  const body=document.getElementById('wxQuickBody');
+  box.classList.remove('hide');
+  badge.textContent='单次加密通道';
+  badge.style.background='#E8F8ED';
+  badge.style.color='#1D7A36';
+  sub.textContent='正在通过端到端加密通道读取孩子的解锁申请...';
+  clearEl(body);
+
+  const keyBytes=fromHex(ticket.approvalKeyHex);
+  if(!keyBytes){
+    sub.textContent='审批凭证无效';
+    return;
+  }
+
+  function showRetryState(errMsg){
+    clearEl(body);
+    sub.textContent=errMsg||'未能读取申请单';
+    const retryBtn=el('button','btn btn-soft','重新连接设备');
+    retryBtn.type='button';
+    retryBtn.addEventListener('click',()=>startWxQuickApprovalFlow(ticket));
+    body.appendChild(retryBtn);
+  }
+
+  wxQuickWs=new WebSocket(ticket.wss,'mqtt');
+  wxQuickWs.binaryType='arraybuffer';
+  wxQuickWs.onopen=()=>{
+    wxQuickWs.send(mqttConnectPkt('st_wxq_'+randHex(4),ticket.user||'',ticket.pass||''));
+  };
+  wxQuickWs.onmessage=async ev=>{
+    const buf=new Uint8Array(ev.data);
+    let pos=0;
+    while(pos<buf.length){
+      const hdr=buf[pos++];const type=hdr>>4;
+      let mul=1,rl=0;while(pos<buf.length){const d=buf[pos++];rl+=(d&127)*mul;mul*=128;if((d&128)===0)break}
+      const pktBody=buf.slice(pos,pos+rl);pos+=rl;
+      if(type===2){
+        if(pktBody[1]!==0){showRetryState('MQTT 节点拒绝连接');return}
+        wxQuickWs.send(mqttSubPkt(1,ticket.respTopic));
+      }else if(type===9){
+        const info=await sendWxQuickRpc(ticket,keyBytes,{action:'get_wx_bonus_request',requestId:ticket.requestId});
+        if(!info||!info.ok){
+          badge.textContent='已失效';
+          badge.style.background='#EFEFF4';
+          badge.style.color='var(--sub)';
+          showRetryState((info&&info.error)||'该解锁申请已处理或已超过 15 分钟有效期');
+          return;
+        }
+        renderWxQuickCard(ticket,keyBytes,info);
+      }else if(type===3){
+        const tlen=(pktBody[0]<<8)|pktBody[1];let p=2+tlen;
+        if(((hdr>>1)&3)>0)p+=2;
+        try{
+          const env=JSON.parse(dec.decode(pktBody.slice(p)));
+          if(!env||!env.reqId)continue;
+          const waiter=wxQuickPending.get(env.reqId);
+          if(!waiter)continue;
+          const data=decryptV2(keyBytes,'s2c',ticket.cmdTopic,env,env.reqId,waiter.expectedSeq);
+          if(!data)continue;
+          wxQuickPending.delete(env.reqId);
+          waiter.resolve(data);
+        }catch(_){}
+      }
+    }
+  };
+  wxQuickWs.onerror=()=>showRetryState('网络连接异常，请检查手机网络后点下方重试');
+}
+
+function renderWxQuickCard(ticket,keyBytes,info){
+  const sub=document.getElementById('wxQuickSub');
+  const badge=document.getElementById('wxQuickBadge');
+  const body=document.getElementById('wxQuickBody');
+  clearEl(body);
+  sub.textContent=(info.deviceModel||'青芽设备')+' · 申请剩余 '+(Number(info.remainValidMin)||1)+' 分钟有效';
+
+  const summary=el('div');
+  summary.style.background='#F2F8FF';
+  summary.style.borderRadius='14px';
+  summary.style.padding='13px 14px';
+  summary.style.marginBottom='12px';
+  summary.appendChild(el('div','app-name','孩子申请解锁「'+(info.label||'应用')+'」'));
+  summary.appendChild(el('div','app-meta','今日该应用已使用 '+(Number(info.todayUsedMin)||0)+' 分钟'));
+  body.appendChild(summary);
+
+  body.appendChild(el('div','sub','由家长选择本次放行时长'));
+
+  let selectedMin=Number(info.defaultMinutes)||15;
+  const presets=[10,15,30,60];
+  const grid=el('div','dur-grid');
+  const chipNodes=[];
+  const customInput=el('input');
+  customInput.type='number';
+  customInput.min='5';
+  customInput.max='180';
+  customInput.placeholder='或输入自定义分钟数（5-180，可选）';
+  customInput.style.marginBottom='8px';
+
+  const chkLabel=el('label','chk');
+  const chkBox=el('input');
+  chkBox.type='checkbox';
+  chkBox.checked=true;
+  chkLabel.appendChild(chkBox);
+  chkLabel.appendChild(document.createTextNode(' 本次放行不计入分类/共享总时长池'));
+
+  const btnApprove=el('button','btn btn-green','同意放行 '+selectedMin+' 分钟');
+  btnApprove.type='button';
+  btnApprove.style.flex='1';
+  const btnReject=el('button','btn btn-red','拒绝');
+  btnReject.type='button';
+  btnReject.style.width='auto';
+  btnReject.style.padding='11px 20px';
+
+  function syncDurSelection(){
+    const customVal=parseInt(customInput.value,10);
+    if(!Number.isNaN(customVal)&&customVal>0){
+      selectedMin=Math.min(180,Math.max(5,customVal));
+      chipNodes.forEach(c=>c.node.className='dur-chip');
+    }else{
+      chipNodes.forEach(c=>{c.node.className='dur-chip'+(c.min===selectedMin?' active':'')});
+    }
+    btnApprove.textContent='同意放行 '+selectedMin+' 分钟';
+  }
+
+  presets.forEach(m=>{
+    const c=el('button','dur-chip'+(m===selectedMin?' active':''),m+' 分钟');
+    c.type='button';
+    c.addEventListener('click',()=>{
+      selectedMin=m;
+      customInput.value='';
+      syncDurSelection();
+    });
+    chipNodes.push({min:m,node:c});
+    grid.appendChild(c);
+  });
+  customInput.addEventListener('input',syncDurSelection);
+
+  body.appendChild(grid);
+  body.appendChild(customInput);
+  body.appendChild(chkLabel);
+
+  const actRow=el('div','row');
+  actRow.style.marginTop='6px';
+  actRow.appendChild(btnApprove);
+  actRow.appendChild(btnReject);
+  body.appendChild(actRow);
+
+  async function submitDecision(approve){
+    syncDurSelection();
+    btnApprove.disabled=true;
+    btnReject.disabled=true;
+    btnApprove.textContent=approve?'正在下发同意放行...':'正在处理...';
+    const payload=approve
+      ?{action:'approve_bonus_request',requestId:ticket.requestId,minutes:selectedMin,excludeShared:chkBox.checked}
+      :{action:'reject_bonus_request',requestId:ticket.requestId};
+    const res=await sendWxQuickRpc(ticket,keyBytes,payload);
+    if(wxQuickWs){try{wxQuickWs.close()}catch(_){}wxQuickWs=null}
+    clearEl(body);
+    if(res&&res.ok){
+      badge.textContent=approve?'已同意':'已拒绝';
+      badge.style.background=approve?'#E8F8ED':'#FDECEB';
+      badge.style.color=approve?'#1D7A36':'var(--red)';
+      sub.textContent='审批已完成';
+      const doneCard=el('div');
+      doneCard.style.background=approve?'#F0FDF4':'#FDECEB';
+      doneCard.style.color=approve?'#1D7A36':'var(--red)';
+      doneCard.style.borderRadius='14px';
+      doneCard.style.padding='14px';
+      doneCard.style.fontWeight='600';
+      doneCard.textContent=approve
+        ?('✅ '+(res.message||('已放行 '+selectedMin+' 分钟'))+'，孩子平板已自动解锁并打开应用！')
+        :(res.message||'已拒绝本次解锁申请，平板端已同步提示孩子。');
+      body.appendChild(doneCard);
+    }else{
+      btnApprove.disabled=false;
+      btnReject.disabled=false;
+      showToast((res&&res.error)||'操作未成功');
+      sub.textContent=(res&&res.error)||'操作未成功，请重试';
+    }
+  }
+
+  btnApprove.addEventListener('click',()=>submitDecision(true));
+  btnReject.addEventListener('click',()=>submitDecision(false));
+}
+
 function renderPendingRequests(reqs){
   const box=document.getElementById('pendingReqBox');
   if(!box)return;
@@ -755,28 +1043,20 @@ function renderPendingRequests(reqs){
   box.classList.remove('hide');
   reqs.forEach(r=>{
     const card=el('div','req-card');
-    const reqMin=Number(r.minutes)||15;
     const reqId=String(r.requestId||'');
-    card.appendChild(el('div','app-name','💬 孩子申请解锁「'+(r.label||r.packageName||'')+'」 +'+reqMin+' 分钟'));
-    card.appendChild(el('div','app-meta','今日已用 '+(Number(r.todayUsedMin)||0)+' 分钟 · 剩余 '+(Number(r.remainValidMin)||1)+' 分钟有效'));
+    card.appendChild(el('div','app-name','💬 孩子申请临时解锁「'+(r.label||r.packageName||'')+'」'));
+    card.appendChild(el('div','app-meta','今日已用 '+(Number(r.todayUsedMin)||0)+' 分钟 · 剩余 '+(Number(r.remainValidMin)||1)+' 分钟有效 · 请选择放行时长：'));
     const actions=el('div','row');
     actions.style.marginTop='10px';
     actions.style.flexWrap='wrap';
     actions.style.justifyContent='flex-start';
-    const btnOk=el('button','btn btn-green','同意 (+'+reqMin+'分)');
-    btnOk.type='button';
-    btnOk.style.width='auto';
-    btnOk.style.flex='1';
-    btnOk.addEventListener('click',()=>approvePendingReq(reqId,reqMin));
-    actions.appendChild(btnOk);
-    [10,30].forEach(altMin=>{
-      if(altMin!==reqMin){
-        const bAlt=el('button','btn btn-soft','+'+altMin+'分');
-        bAlt.type='button';
-        bAlt.style.width='auto';
-        bAlt.addEventListener('click',()=>approvePendingReq(reqId,altMin));
-        actions.appendChild(bAlt);
-      }
+    [10,15,30,60].forEach(m=>{
+      const b=el('button',m===15?'btn btn-green':'btn btn-soft',m===15?('同意 +'+m+'分'):('+'+m+'分'));
+      b.type='button';
+      b.style.width='auto';
+      if(m===15)b.style.flex='1';
+      b.addEventListener('click',()=>approvePendingReq(reqId,m));
+      actions.appendChild(b);
     });
     const btnNo=el('button','btn btn-red','拒绝');
     btnNo.type='button';
@@ -924,6 +1204,7 @@ function switchScenario(){sendRpc({action:'switch_scenario',scenarioId:document.
 
 if(typeof document!=='undefined'){
   document.getElementById('btnSwitchLan').addEventListener('click',switchToLan);
+  document.getElementById('btnExitWxQuick').addEventListener('click',exitWxQuickToFullConsole);
   document.getElementById('btnRefresh').addEventListener('click',refreshStatus);
   document.getElementById('btnLogout').addEventListener('click',logoutDevice);
   document.getElementById('btnReloadConsole').addEventListener('click',()=>location.replace(location.pathname+'?v='+Date.now()));
@@ -955,6 +1236,13 @@ if(typeof document!=='undefined'){
         }
       }
     }catch(_){}
+
+    const wxTicket=parseWxQuickTicket(location.search||location.hash);
+    if(wxTicket){
+      try{history.replaceState(null,'',location.pathname)}catch(_){}
+      startWxQuickApprovalFlow(wxTicket);
+      return;
+    }
 
     if(location.hash&&location.hash.includes('cfg=')){
       try{

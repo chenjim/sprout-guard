@@ -238,19 +238,20 @@ function renderPendingRequests(reqs){
   box.classList.remove('hide');
   reqs.forEach(r=>{
     const card=el('div','req-card');
-    const reqMin=Number(r.minutes)||15;
     const reqId=String(r.requestId||'');
-    card.appendChild(el('div','app-name','💬 孩子申请解锁「'+(r.label||r.packageName||'')+'」 +'+reqMin+' 分钟'));
-    card.appendChild(el('div','app-meta','今日已用 '+(Number(r.todayUsedMin)||0)+' 分钟 · 剩余 '+(Number(r.remainValidMin)||1)+' 分钟有效'));
+    card.appendChild(el('div','app-name','💬 孩子申请临时解锁「'+(r.label||r.packageName||'')+'」'));
+    card.appendChild(el('div','app-meta','今日已用 '+(Number(r.todayUsedMin)||0)+' 分钟 · 剩余 '+(Number(r.remainValidMin)||1)+' 分钟有效 · 请选择放行时长：'));
     const actions=el('div','row');
     actions.style.marginTop='10px';
     actions.style.flexWrap='wrap';
-    const btnOk=el('button','btn btn-green','同意 (+'+reqMin+'分)');
-    btnOk.type='button';
-    btnOk.style.width='auto';
-    btnOk.style.flex='1';
-    btnOk.addEventListener('click',()=>rpc({action:'approve_bonus_request',requestId:reqId,minutes:reqMin,excludeShared:document.getElementById('chkExcludeShared').checked}));
-    actions.appendChild(btnOk);
+    [10,15,30,60].forEach(m=>{
+      const b=el('button',m===15?'btn btn-green':'btn btn-soft',m===15?('同意 +'+m+'分'):('+'+m+'分'));
+      b.type='button';
+      b.style.width='auto';
+      if(m===15)b.style.flex='1';
+      b.addEventListener('click',()=>rpc({action:'approve_bonus_request',requestId:reqId,minutes:m,excludeShared:document.getElementById('chkExcludeShared').checked}));
+      actions.appendChild(b);
+    });
     const btnNo=el('button','btn btn-red','拒绝');
     btnNo.type='button';
     btnNo.style.width='auto';
