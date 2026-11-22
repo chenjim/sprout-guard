@@ -5,7 +5,8 @@ package com.tjz.padguard.remote
  * - 纯 JS 实现 SHA-256 / HMAC-SHA256 / Protocol v2 方向密钥隔离 + 完整上下文 AAD 端到端加密；
  * - 强制使用 window.crypto.getRandomValues 安全随机源（彻底移除 Math.random）；
  * - 全面使用 createElement / textContent / addEventListener 与 CSP，零 innerHTML、零内联事件拼接；
- * - 严格校验 isSafeHttpLanUrl（仅允许 RFC1918 私网 / Tailscale 100.64-127.x.x / .local 且端口 1024..65535）。
+ * - 严格校验 isSafeHttpLanUrl（仅允许 RFC1918 私网 / Tailscale 100.64-127.x.x / .local 且端口 1024..65535）；
+ * - 支持多孩子独立计时状态切换、息屏下预览各孩子专属剩余额度、定向加时与一键结束当前孩子使用（单人模式零展示）。
  */
 object LanRemoteWebHtml {
 
@@ -76,6 +77,7 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
 
   <div id="dashBox" class="hide">
     <div id="pendingReqBox" class="hide"></div>
+    <div id="multiChildBox" class="card hide"></div>
     <div class="card grid3">
       <div><div class="kpi-l">今日使用</div><div class="kpi-v" id="kUsage" style="color:var(--blue)">-</div></div>
       <div><div class="kpi-l">启动 · 拦截</div><div class="kpi-v" id="kCount">-</div></div>
@@ -189,7 +191,7 @@ function el(tag,cls,txt){
 }
 function clearEl(node){while(node&&node.firstChild)node.removeChild(node.firstChild)}
 
-let sessionId='',sessionKey=null,seqNo=1,homeworkOn=false,deviceFrozen=false;
+let sessionId='',sessionKey=null,seqNo=1,homeworkOn=false,deviceFrozen=false,selectedChildView='AUTO',lastStatusSnapshot=null;
 function showToast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2200)}
 (()=>{const m=location.hash.match(/k=([A-Za-z0-9]+)/);if(m)document.getElementById('inSecret').value=m[1]})();
 
@@ -208,6 +210,8 @@ async function doLogin(){
     sessionId=res.sessionId;
     sessionKey=SHA256.digest(enc.encode('SproutTime-Session-v2:'+pinHash+':'+ch.nonce+':'+secret));
     seqNo=1;
+    selectedChildView='AUTO';
+    lastStatusSnapshot=null;
     document.getElementById('loginBox').classList.add('hide');
     document.getElementById('dashBox').classList.remove('hide');
     document.getElementById('btnRefresh').classList.remove('hide');
@@ -262,10 +266,90 @@ function renderPendingRequests(reqs){
   });
 }
 
-async function refreshStatus(){
-  const d=await rpc({action:'get_status'},true);
-  if(!d)return;
+function resolveSelectedChildObj(d){
+  if(!d||!d.multiChildActive||!Array.isArray(d.children)||!d.children.length)return null;
+  if(selectedChildView==='ALL')return null;
+  if(selectedChildView&&selectedChildView!=='AUTO'){
+    const found=d.children.find(c=>c&&c.id===selectedChildView);
+    if(found)return found;
+  }
+  if(d.activeChildId){
+    const act=d.children.find(c=>c&&c.id===d.activeChildId);
+    if(act)return act;
+  }
+  return d.children.length===1?d.children[0]:null;
+}
+
+function renderMultiChildBox(d,activeChildObj){
+  const box=document.getElementById('multiChildBox');
+  if(!box)return;
+  clearEl(box);
+  if(!d||!d.multiChildActive||!Array.isArray(d.children)||!d.children.length){
+    box.classList.add('hide');
+    return;
+  }
+  box.classList.remove('hide');
+  const hdr=el('div','row');
+  hdr.style.marginBottom='10px';
+  const curTxt=d.activeChildName
+    ?(d.childRenewalRequired?('👦 当前使用：'+d.activeChildName+'（待眨眼复核）'):('👦 当前使用：'+d.activeChildName))
+    :'👦 多孩子模式 · 当前息屏/待刷脸认领';
+  const titleEl=el('div','app-name',curTxt);
+  titleEl.style.fontSize='14px';
+  hdr.appendChild(titleEl);
+  if(d.activeChildId){
+    const btnEnd=el('button','mini-btn','结束当前使用');
+    btnEnd.type='button';
+    btnEnd.style.background='#FDECEB';
+    btnEnd.style.color='var(--red)';
+    btnEnd.addEventListener('click',()=>rpc({action:'clear_active_child'}));
+    hdr.appendChild(btnEnd);
+  }
+  box.appendChild(hdr);
+
+  const tabs=el('div','row');
+  tabs.style.justifyContent='flex-start';
+  tabs.style.flexWrap='wrap';
+  tabs.style.gap='6px';
+  const isAll=!activeChildObj;
+  const allBtn=el('button','mini-btn','全部汇总');
+  allBtn.type='button';
+  if(isAll){allBtn.style.background='var(--blue)';allBtn.style.color='#fff'}
+  else{allBtn.style.background='#EFEFF4';allBtn.style.color='var(--ink)'}
+  allBtn.addEventListener('click',()=>{selectedChildView='ALL';if(lastStatusSnapshot)applyDashboardData(lastStatusSnapshot)});
+  tabs.appendChild(allBtn);
+
+  d.children.forEach(c=>{
+    if(!c||!c.id)return;
+    const sel=activeChildObj&&activeChildObj.id===c.id;
+    const lbl=(c.isActive?'● ':'')+(c.name||'小朋友')+' · '+(Number(c.todayUsedMin)||0)+'分';
+    const b=el('button','mini-btn',lbl);
+    b.type='button';
+    if(sel){b.style.background='var(--blue)';b.style.color='#fff'}
+    else{b.style.background='#EFEFF4';b.style.color='var(--ink)'}
+    b.addEventListener('click',()=>{selectedChildView=String(c.id);if(lastStatusSnapshot)applyDashboardData(lastStatusSnapshot)});
+    tabs.appendChild(b);
+  });
+  box.appendChild(tabs);
+
+  const hint=el('div','app-meta');
+  hint.style.marginTop='8px';
+  if(activeChildObj){
+    const pNote=activeChildObj.policyNote?String(activeChildObj.policyNote):'配额跟随全局规则';
+    hint.textContent='当前查看「'+activeChildObj.name+'」独立账本 · '+pNote+' · 下方加时定向作用于该孩子';
+  }else{
+    hint.textContent=d.activeChildName
+      ?'当前展示整机汇总 · 点击上方孩子名字可查看独立剩余时长并定向加时'
+      :'当前展示整机汇总 · 平板待刷脸认领，点击上方孩子名字可查看其专属剩余额度并提前加时';
+  }
+  box.appendChild(hint);
+}
+
+function applyDashboardData(d){
+  lastStatusSnapshot=d;
   renderPendingRequests(d.pendingBonusRequests||[]);
+  const childObj=resolveSelectedChildObj(d);
+  renderMultiChildBox(d,childObj);
   document.getElementById('devSub').textContent=(d.deviceModel||'')+' · '+(d.appVersion||'')+' · 局域网直连';
   if(d.onlineConsoleUrl){
     try{
@@ -277,8 +361,10 @@ async function refreshStatus(){
       }
     }catch(_){}
   }
-  document.getElementById('kUsage').textContent=d.todayUsageText||'-';
-  document.getElementById('kCount').textContent=(d.todayLaunches||0)+' / '+(d.todayBlocks||0);
+  document.getElementById('kUsage').textContent=childObj?(childObj.todayUsageText||'0秒'):(d.todayUsageText||'-');
+  document.getElementById('kCount').textContent=childObj
+    ?((childObj.todayLaunches||0)+' / '+(childObj.todayBlocks||0))
+    :((d.todayLaunches||0)+' / '+(d.todayBlocks||0));
   const kt=document.getElementById('kTier');
   kt.textContent=d.protectionTier==='ENTERPRISE_STRONG'?'强力锁定':(d.protectionTier==='LIGHTWEIGHT_ACCESSIBILITY'?'轻量辅助':'未就绪');
   kt.style.color=d.protectionTier==='ENTERPRISE_STRONG'?'var(--green)':(d.protectionTier==='LIGHTWEIGHT_ACCESSIBILITY'?'var(--orange)':'var(--red)');
@@ -336,7 +422,9 @@ async function refreshStatus(){
 
   const al=document.getElementById('appList');
   clearEl(al);
-  (d.apps||[]).forEach(a=>{
+  const appsToRender=(childObj&&Array.isArray(childObj.apps))?childObj.apps:(d.apps||[]);
+  const targetCid=childObj?String(childObj.id||''):String(d.activeChildId||'');
+  appsToRender.forEach(a=>{
     const row=el('div','app-row');
     const rem=a.remainMin>=0?('剩 '+a.remainMin+'分'):'不限时';
     const left=el('div');
@@ -347,7 +435,7 @@ async function refreshStatus(){
     const bonusMin=Number(a.defaultBonusMin)||15;
     const btnBonus=el('button','mini-btn','+'+bonusMin+'分');
     btnBonus.type='button';
-    btnBonus.addEventListener('click',()=>bonusApp(String(a.packageName||''),bonusMin));
+    btnBonus.addEventListener('click',()=>bonusApp(String(a.packageName||''),bonusMin,targetCid));
     const btnFocus=el('button','mini-btn','专注');
     btnFocus.type='button';
     btnFocus.style.background='#EFEFF4';
@@ -362,7 +450,8 @@ async function refreshStatus(){
 
   const ll=document.getElementById('logList');
   clearEl(ll);
-  const logs=d.recentLogs||[];
+  const rawLogs=d.recentLogs||[];
+  const logs=childObj?rawLogs.filter(l=>!l.childId||l.childId===childObj.id):rawLogs;
   if(!logs.length){
     ll.textContent='暂无日志';
   }else{
@@ -376,9 +465,22 @@ async function refreshStatus(){
   }
 }
 
+async function refreshStatus(){
+  const d=await rpc({action:'get_status'},true);
+  if(!d)return;
+  applyDashboardData(d);
+}
+
 function toggleFreeze(){rpc({action:'set_device_freeze',enabled:!deviceFrozen})}
 function toggleHomework(){rpc({action:'set_homework_mode',enabled:!homeworkOn})}
-function bonusApp(pkg,min){const ex=document.getElementById('chkExcludeShared').checked;rpc({action:'grant_bonus',packageName:pkg,minutes:min,excludeShared:ex})}
+function bonusApp(pkg,min,targetChildId){
+  if(lastStatusSnapshot&&lastStatusSnapshot.multiChildActive&&!targetChildId&&Array.isArray(lastStatusSnapshot.children)&&lastStatusSnapshot.children.length>1){
+    showToast('平板当前未刷脸认领，请先在上方点击选择要加时的孩子');
+    return;
+  }
+  const ex=document.getElementById('chkExcludeShared').checked;
+  rpc({action:'grant_bonus',packageName:pkg,minutes:min,excludeShared:ex,targetChildId:targetChildId||''});
+}
 function focusApp(pkg){rpc({action:'set_single_focus',packageName:pkg,unlimited:true})}
 function switchScenario(){rpc({action:'switch_scenario',scenarioId:document.getElementById('selScenario').value})}
 

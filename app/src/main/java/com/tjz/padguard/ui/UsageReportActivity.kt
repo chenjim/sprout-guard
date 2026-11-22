@@ -22,7 +22,10 @@ import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEvent
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.audit.DailyUsageReport
+import com.tjz.padguard.security.ChildFaceStore
 import com.tjz.padguard.kiosk.OemCompatibility
+import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.security.ParentSessionGuard
 import java.io.File
 import java.time.LocalDate
@@ -32,6 +35,8 @@ class UsageReportActivity : AppCompatActivity() {
     private lateinit var auditStore: AuditLogStore
     private lateinit var sessionGuard: ParentSessionGuard
     private lateinit var btnPickDate: Button
+    private var hsvChildFilterBar: View? = null
+    private var llChildFilterChips: LinearLayout? = null
     private lateinit var tvSummaryMetrics: TextView
     private lateinit var llCategoryBreakdown: LinearLayout
     private lateinit var llAppBreakdown: LinearLayout
@@ -43,6 +48,7 @@ class UsageReportActivity : AppCompatActivity() {
     private lateinit var eventAdapter: AuditEventAdapter
 
     private var currentDate: LocalDate = LocalDate.now()
+    private var selectedChildId: String = "ALL"
     private var selectedFilterGroup: String = "ALL"
     private var allDayEvents: List<AuditEvent> = emptyList()
 
@@ -53,6 +59,11 @@ class UsageReportActivity : AppCompatActivity() {
         findViewById<View?>(R.id.llUsageReportRoot)?.let { root ->
             OemCompatibility.applyPageWindowPolicy(this, root, applyBottomInset = true)
         }
+
+        selectedChildId = intent.getStringExtra(EXTRA_INITIAL_CHILD_ID)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "ALL"
 
         // 手机端 iOS 分段控制器（使用统计 | 安全审计日志）；平板端无此控件，保持双栏并排
         val segBar = findViewById<View?>(R.id.llReportSegmentBar)
@@ -87,6 +98,8 @@ class UsageReportActivity : AppCompatActivity() {
         sessionGuard = ParentSessionGuard(this).also { it.onCreate() }
 
         btnPickDate = findViewById(R.id.btnPickDate)
+        hsvChildFilterBar = findViewById(R.id.hsvChildFilterBar)
+        llChildFilterChips = findViewById(R.id.llChildFilterChips)
         tvSummaryMetrics = findViewById(R.id.tvSummaryMetrics)
         llCategoryBreakdown = findViewById(R.id.llCategoryBreakdown)
         llAppBreakdown = findViewById(R.id.llAppBreakdown)
@@ -162,6 +175,71 @@ class UsageReportActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun resolveChildOptions(fullReport: DailyUsageReport): List<Pair<String, String>> {
+        val ordered = LinkedHashMap<String, String>()
+        ChildFaceStore.get(this).getProfiles().forEach { p ->
+            ordered[p.id] = p.name
+        }
+        fullReport.childNames.forEach { (cid, cname) ->
+            if (cid.isNotBlank() && cname.isNotBlank() && !ordered.containsKey(cid)) {
+                ordered[cid] = cname
+            }
+        }
+        fullReport.childApps.keys.forEach { cid ->
+            if (cid.isNotBlank() && !ordered.containsKey(cid)) {
+                ordered[cid] = cid
+            }
+        }
+        return ordered.entries.map { it.key to it.value }
+    }
+
+    private fun rebuildChildFilterBar(fullReport: DailyUsageReport, childOptions: List<Pair<String, String>>) {
+        val bar = hsvChildFilterBar ?: return
+        val container = llChildFilterChips ?: return
+        val showBar = (PolicyStore.get(this).isMultiChildEffective() || fullReport.hasMultiChildData()) &&
+            childOptions.isNotEmpty()
+        if (!showBar) {
+            bar.visibility = View.GONE
+            selectedChildId = "ALL"
+            return
+        }
+        if (selectedChildId != "ALL" && childOptions.none { it.first == selectedChildId }) {
+            selectedChildId = "ALL"
+        }
+        bar.visibility = View.VISIBLE
+        container.removeAllViews()
+
+        val allPills = buildList {
+            add("ALL" to "全部汇总")
+            childOptions.forEach { (cid, cname) -> add(cid to "🧒 $cname") }
+        }
+        allPills.forEach { (cid, label) ->
+            val active = selectedChildId == cid
+            val pill = TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTypeface(null, if (active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                setPadding(28, 12, 28, 12)
+                setTextColor(if (active) Color.WHITE else Color.parseColor("#334155"))
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(if (active) Color.parseColor("#007AFF") else Color.parseColor("#E2E8F0"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = 10 }
+                setOnClickListener {
+                    if (selectedChildId != cid) {
+                        selectedChildId = cid
+                        loadDate(currentDate)
+                    }
+                }
+            }
+            container.addView(pill)
+        }
+    }
+
     private fun rebuildFilterChips() {
         llLogFilterChips.removeAllViews()
         val filters = listOf(
@@ -201,7 +279,11 @@ class UsageReportActivity : AppCompatActivity() {
         val todayStr = LocalDate.now().toString()
         btnPickDate.text = if (dateKey == todayStr) "$dateKey（今天）" else dateKey
 
-        val report = auditStore.getDailyReport(dateKey)
+        val fullReport = auditStore.getDailyReport(dateKey)
+        val childOptions = resolveChildOptions(fullReport)
+        rebuildChildFilterBar(fullReport, childOptions)
+
+        val report = if (selectedChildId == "ALL") fullReport else fullReport.filterByChild(selectedChildId)
         allDayEvents = auditStore.getEventsForDate(dateKey).reversed()
 
         val pinFails = allDayEvents.count { it.type == AuditEventType.PIN_FAIL }
@@ -209,11 +291,30 @@ class UsageReportActivity : AppCompatActivity() {
         val totpOk = allDayEvents.count { it.type == AuditEventType.TOTP_SUCCESS }
         val unlocks = allDayEvents.count { it.type == AuditEventType.UNLOCK_MODE }
 
-        tvSummaryMetrics.text = buildString {
-            append("• 总计使用时长：").append(auditStore.formatDurationDetail(report.totalUsageSec)).append("\n")
-            append("• 应用启动次数：").append(report.totalLaunches).append(" 次    |    拦截/休息：").append(report.totalBlocks).append(" 次\n")
-            append("• 密码输错：").append(pinFails).append(" 次    |    口令失败：").append(totpFails).append(" 次    |    口令通过：").append(totpOk).append(" 次\n")
-            append("• 桌面解锁/重锁操作：").append(unlocks).append(" 次    |    当日日志总计：").append(allDayEvents.size).append(" 条")
+        tvSummaryMetrics.text = if (selectedChildId == "ALL") {
+            val perChild = if (PolicyStore.get(this).isMultiChildEffective() || fullReport.hasMultiChildData()) {
+                fullReport.perChildTotals(childOptions)
+            } else emptyList()
+            buildString {
+                append("• 总计使用时长：").append(auditStore.formatDurationDetail(report.totalUsageSec)).append("\n")
+                if (perChild.isNotEmpty()) {
+                    append("• 各孩子独立用时：")
+                        .append(perChild.joinToString("    |    ") { "${it.childName} ${auditStore.formatDurationDetail(it.totalUsageSec)}" })
+                        .append("\n")
+                }
+                append("• 应用启动次数：").append(report.totalLaunches).append(" 次    |    拦截/休息：").append(report.totalBlocks).append(" 次\n")
+                append("• 密码输错：").append(pinFails).append(" 次    |    口令失败：").append(totpFails).append(" 次    |    口令通过：").append(totpOk).append(" 次\n")
+                append("• 桌面解锁/重锁操作：").append(unlocks).append(" 次    |    当日日志总计：").append(allDayEvents.size).append(" 条")
+            }
+        } else {
+            val childName = childOptions.firstOrNull { it.first == selectedChildId }?.second ?: "该孩子"
+            val childEventsCount = allDayEvents.count { it.childId == selectedChildId }
+            buildString {
+                append("• 当前筛选孩子：").append(childName).append("（独立账本统计）\n")
+                append("• 今日独立用时：").append(auditStore.formatDurationDetail(report.totalUsageSec)).append("\n")
+                append("• 应用启动次数：").append(report.totalLaunches).append(" 次    |    拦截/休息：").append(report.totalBlocks).append(" 次\n")
+                append("• 该孩子关联日志：").append(childEventsCount).append(" 条")
+            }
         }
 
         // 分类占比分布
@@ -272,8 +373,9 @@ class UsageReportActivity : AppCompatActivity() {
             sessions.take(100).forEach { s ->
                 val startStr = auditStore.formatClock(s.startEpochSec)
                 val endStr = auditStore.formatClock(s.endEpochSec)
+                val childTag = if (selectedChildId == "ALL" && s.childName.isNotBlank()) "[${s.childName}] " else ""
                 val tv = TextView(this).apply {
-                    text = "$startStr - $endStr   ${s.appLabel}（${auditStore.formatDurationDetail(s.durationSec)}）"
+                    text = "$startStr - $endStr   $childTag${s.appLabel}（${auditStore.formatDurationDetail(s.durationSec)}）"
                     textSize = 12.5f
                     setTextColor(Color.parseColor("#475569"))
                     setPadding(0, 3, 0, 3)
@@ -286,10 +388,18 @@ class UsageReportActivity : AppCompatActivity() {
     }
 
     private fun applyLogFilter() {
-        val filtered = if (selectedFilterGroup == "ALL") {
+        val byChild = if (selectedChildId == "ALL") {
             allDayEvents
         } else {
-            allDayEvents.filter { it.type.filterGroup == selectedFilterGroup }
+            allDayEvents.filter { ev ->
+                ev.childId == selectedChildId ||
+                    (selectedFilterGroup in setOf("AUTH", "SYSTEM") && ev.childId.isEmpty())
+            }
+        }
+        val filtered = if (selectedFilterGroup == "ALL") {
+            byChild
+        } else {
+            byChild.filter { it.type.filterGroup == selectedFilterGroup }
         }
         tvLogSectionTitle.text = "完整操作与安全审计日志（共 ${filtered.size} 条）"
         eventAdapter.submitList(filtered)
@@ -299,14 +409,20 @@ class UsageReportActivity : AppCompatActivity() {
 
     private fun exportCurrentDayReport() {
         val dateKey = currentDate.toString()
-        val content = auditStore.buildPlainTextExport(dateKey)
+        val enrolled = ChildFaceStore.get(this).getProfiles().map { it.id to it.name }
+        val content = auditStore.buildPlainTextExport(
+            dateKey = dateKey,
+            filterChildId = selectedChildId,
+            enrolledProfiles = enrolled
+        )
         val cm = getSystemService(ClipboardManager::class.java)
         cm?.setPrimaryClip(ClipData.newPlainText("PadTimeGuardReport_$dateKey", content))
 
         val savedPath = runCatching {
             val dir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: filesDir
             dir.mkdirs()
-            val outFile = File(dir, "PadTimeGuard_Report_$dateKey.txt")
+            val suffix = if (selectedChildId != "ALL") "_$selectedChildId" else ""
+            val outFile = File(dir, "PadTimeGuard_Report_${dateKey}${suffix}.txt")
             outFile.writeText(content, Charsets.UTF_8)
             outFile.absolutePath
         }.getOrNull()
@@ -385,5 +501,9 @@ class UsageReportActivity : AppCompatActivity() {
             val tvEventTitle: TextView = v.findViewById(R.id.tvEventTitle)
             val tvEventDetail: TextView = v.findViewById(R.id.tvEventDetail)
         }
+    }
+
+    companion object {
+        const val EXTRA_INITIAL_CHILD_ID = "extra_initial_child_id"
     }
 }

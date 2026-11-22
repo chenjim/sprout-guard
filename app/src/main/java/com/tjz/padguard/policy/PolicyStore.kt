@@ -1394,6 +1394,132 @@ class PolicyStore private constructor(appContext: Context) {
         getAllStatesLocked()
     }
 
+    /** 读取指定孩子的独立运行时账本（供远程控制台与统计面板在息屏无活跃人时准确预览各孩子剩余时长） */
+    fun getStatesForChild(childId: String): Map<String, AppRuntimeState> = synchronized(lock) {
+        val clean = childId.trim()
+        if (clean.isEmpty()) return emptyMap()
+        getStatesByStorageKeyLocked(MultiChildSessionPolicy.childStateStorageKey(clean))
+    }
+
+    /** 只读评估指定孩子在当前时刻对某款应用的有效规则与剩余时长（不依赖当前亮屏认领状态） */
+    fun evaluateAppForChildPreview(
+        childProfile: ChildFaceProfile,
+        rule: AppRule,
+        category: CategoryConfig?,
+        childStates: Map<String, AppRuntimeState>,
+        nowEpochSec: Long,
+        today: LocalDate,
+        minuteOfDay: Int
+    ): Pair<ScheduleRule, AppEvaluation> {
+        val activeScenario = resolveEffectiveScenarioId(today)
+        val rewardOv = getTodayRewardQuotaOverrideSec(today)
+        val childOverride = getChildPolicyOverride(childProfile.id)
+        val baseSchedule = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
+        val effectiveSchedule = MultiChildSessionPolicy.resolveEffectiveScheduleForChild(
+            baseSchedule = baseSchedule,
+            categoryId = rule.categoryId,
+            packageName = rule.packageName,
+            override = childOverride,
+            hasGlobalTodayRewardOverride = rewardOv != null
+        )
+        val effectiveSleep = MultiChildSessionPolicy.resolveEffectiveSleepForChild(
+            globalSleep = getSleepSchedule(),
+            override = childOverride
+        )
+        val singleFocus = getSingleAppFocus()
+        val stateKey = stateKeyFor(rule, category)
+        val targetState = childStates[stateKey] ?: AppRuntimeState(stateKey, today.toString())
+        val todayStartEpochSec = today.atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond()
+        val appOwnState = childStates[rule.packageName]
+        val appOwnBonus = if (appOwnState != null) {
+            com.tjz.padguard.engine.TemporaryBonusPolicy.normalizeBonusAcrossDay(
+                stateDateKey = appOwnState.dateKey,
+                today = today,
+                bonusUntilEpochSec = appOwnState.bonusGraceUntilEpochSec,
+                nowEpochSec = nowEpochSec,
+                todayStartEpochSec = todayStartEpochSec
+            )
+        } else 0L
+        val appOwnExcludeShared = if (appOwnState != null) {
+            com.tjz.padguard.engine.TemporaryBonusPolicy.normalizeBonusAcrossDay(
+                stateDateKey = appOwnState.dateKey,
+                today = today,
+                bonusUntilEpochSec = appOwnState.bonusExcludeSharedUntilEpochSec,
+                nowEpochSec = nowEpochSec,
+                todayStartEpochSec = todayStartEpochSec
+            )
+        } else 0L
+        val frozenNow = isDeviceFrozenEffective(nowEpochSec)
+        val blockedForChild = MultiChildSessionPolicy.isPackageBlockedForChild(childOverride, rule.packageName)
+
+        var eval = SessionStateMachine.evaluateWithOverrides(
+            packageName = rule.packageName,
+            allowedInLauncher = rule.allowedInLauncher,
+            effectiveSchedule = effectiveSchedule,
+            rawState = targetState,
+            appBonusGraceUntilEpochSec = appOwnBonus,
+            appBonusExcludeSharedUntilEpochSec = appOwnExcludeShared,
+            sleepSchedule = effectiveSleep,
+            sleepBypassUntilEpochSec = sleepBypassUntilEpochSec,
+            deviceFrozen = frozenNow,
+            childIdentityMissing = false,
+            childRenewalRequired = false,
+            activeChildName = childProfile.name,
+            childRenewalMinutes = multiChildRenewalMinutes,
+            blockedForActiveChild = blockedForChild,
+            singleFocusActive = singleFocus.active,
+            singleFocusPackage = singleFocus.packageName,
+            singleFocusLabel = singleFocus.appLabel,
+            singleFocusUnlimited = singleFocus.unlimitedDuringFocus,
+            homeworkStudyOnlyEnabled = homeworkStudyOnlyEnabled,
+            isStudyCategory = rule.categoryId == CategoryConfig.ID_STUDY,
+            nowEpochSec = nowEpochSec,
+            today = today,
+            minuteOfDay = minuteOfDay,
+            isForegroundTick = false,
+            deltaSec = 0,
+            warningLeadSec = warningLeadSec
+        )
+        if (!eval.isAllowedNow || (singleFocus.active && singleFocus.packageName.isNotBlank())) {
+            return effectiveSchedule to eval
+        }
+        val hasActiveBonus = maxOf(eval.updatedState.bonusGraceUntilEpochSec, appOwnBonus) > nowEpochSec
+        if (!hasActiveBonus) {
+            val matchingPools = buildList {
+                addAll(getQuotaPools().filter { it.enabled && rule.categoryId in it.categoryIds && it.dailyLimitSec > 0 })
+                if (childOverride != null) {
+                    MultiChildSessionPolicy.buildChildEntertainmentPool(
+                        childId = childProfile.id,
+                        childName = childProfile.name,
+                        override = childOverride,
+                        allCategoryIds = getCategories().map { it.id }
+                    )?.takeIf { rule.categoryId in it.categoryIds }?.let(::add)
+                }
+            }
+            val todayKey = today.toString()
+            for (pool in matchingPools) {
+                val poolUsed = computeQuotaPoolUsedSec(
+                    pool = pool,
+                    states = childStates,
+                    todayKey = todayKey,
+                    overrideKey = stateKey,
+                    overrideState = eval.updatedState
+                )
+                eval = SessionStateMachine.applySharedPoolCap(
+                    eval = eval,
+                    poolName = pool.name,
+                    poolDailyLimitSec = pool.dailyLimitSec,
+                    poolUsedSec = poolUsed,
+                    hasActiveBonusGrace = false,
+                    isForegroundTick = false,
+                    warningLeadSec = warningLeadSec
+                )
+                if (!eval.isAllowedNow) break
+            }
+        }
+        return effectiveSchedule to eval
+    }
+
     var multiChildModeEnabled: Boolean
         get() = synchronized(lock) { prefs.getBoolean(KEY_MULTI_CHILD_MODE_ENABLED, false) }
         set(value) = synchronized(lock) {

@@ -65,11 +65,13 @@ class UsageMonitorService : Service() {
     private var lastEnforcedBlockElapsedMs: Long = 0L
     private val updateCheckInFlight = AtomicBoolean(false)
 
-    // 详尽会话追踪状态（用于每日报表与时间轴审计）
+    // 详尽会话追踪状态（用于每日报表与时间轴审计，支持多孩子精准分片）
     private var trackedSessionPkg: String? = null
     private var trackedSessionLabel: String = ""
     private var trackedSessionCatId: String = ""
     private var trackedSessionCatName: String = "未分类"
+    private var trackedSessionChildId: String = ""
+    private var trackedSessionChildName: String = ""
     private var trackedSessionStartEpochSec: Long = 0L
     private var trackedSessionDurationSec: Int = 0
     private var lastBlockedLogKey: String = ""
@@ -253,7 +255,9 @@ class UsageMonitorService : Service() {
     private fun onOneSecondTick(deltaSec: Int, nowElapsedMs: Long, isInteractive: Boolean) {
         val store = PolicyStore.get(this)
         val nowMs = System.currentTimeMillis()
+        val nowEpochSec = nowMs / 1000L
         if (store.checkMultiChildLeaseTick(nowElapsedMs, isInteractive)) {
+            flushTrackedSession(nowEpochSec)
             KioskController.syncEnforcementPolicies(this)
             sendBroadcast(Intent(ACTION_RUNTIME_STATE_TICK).setPackage(packageName))
         }
@@ -265,7 +269,6 @@ class UsageMonitorService : Service() {
                 Toast.LENGTH_LONG
             ).show()
         }
-        val nowEpochSec = nowMs / 1000L
 
         // VULN-13：轻量辅助模式/非锁死场景下的系统时钟人为跳变（调表）检测
         val clockDriftSec = store.checkSystemClockTamper(nowMs, nowElapsedMs)
@@ -678,11 +681,24 @@ class UsageMonitorService : Service() {
                 "该应用当前未开放使用"
         }
 
-        val dedupKey = "$pkg:${reason?.javaClass?.simpleName}"
+        val store = PolicyStore.get(this)
+        val activeChild = if (store.isMultiChildEffective() && !store.isChildFaceCheckInRequired()) {
+            store.getActiveChildProfile()
+        } else null
+        val dedupKey = "${activeChild?.id.orEmpty()}:$pkg:${reason?.javaClass?.simpleName}"
         if (dedupKey != lastBlockedLogKey || (nowEpoch - lastBlockedLogEpochSec) >= 5L) {
             lastBlockedLogKey = dedupKey
             lastBlockedLogEpochSec = nowEpoch
-            AuditLogStore.get(this).recordAppBlocked(pkg, appLabel, categoryId, categoryName, reasonText, nowEpoch)
+            AuditLogStore.get(this).recordAppBlocked(
+                packageName = pkg,
+                appLabel = appLabel,
+                categoryId = categoryId,
+                categoryName = categoryName,
+                reasonDesc = reasonText,
+                nowEpochSec = nowEpoch,
+                childId = activeChild?.id.orEmpty(),
+                childName = activeChild?.name.orEmpty()
+            )
         }
 
         KioskController.launchKidsLauncherMaskFromBackground(
@@ -700,6 +716,16 @@ class UsageMonitorService : Service() {
         nowEpochSec: Long,
         deltaSec: Int
     ) {
+        val store = PolicyStore.get(this)
+        // 多孩子模式下处于待刷脸认领或待眨眼复核遮罩期间，不计入任何孩子的有效使用时长
+        if (store.isAnyChildFaceActionRequired()) {
+            flushTrackedSession(nowEpochSec)
+            return
+        }
+        val activeChild = if (store.isMultiChildEffective()) store.getActiveChildProfile() else null
+        val curChildId = activeChild?.id.orEmpty()
+        val curChildName = activeChild?.name.orEmpty()
+
         val isTrackableApp = fgPkg != null &&
             fgPkg != packageName &&
             !OemCompatibility.isSystemHomePackage(this, fgPkg) &&
@@ -710,14 +736,17 @@ class UsageMonitorService : Service() {
             return
         }
 
-        if (fgPkg == trackedSessionPkg) {
+        if (fgPkg == trackedSessionPkg && curChildId == trackedSessionChildId) {
             if (deltaSec > 0) {
                 trackedSessionDurationSec += deltaSec
+                if (curChildName.isNotBlank()) {
+                    trackedSessionChildName = curChildName
+                }
             }
             return
         }
 
-        // 前台应用切换：先结算上一段，再记录新应用启动
+        // 前台应用切换或中途刷脸切换孩子：先结算上一段归属分片，再开启新归属分片
         flushTrackedSession(nowEpochSec)
         val pkg = fgPkg!!
         val label = resolveAppLabel(pkg, rules)
@@ -728,10 +757,20 @@ class UsageMonitorService : Service() {
         trackedSessionLabel = label
         trackedSessionCatId = catId
         trackedSessionCatName = catName
+        trackedSessionChildId = curChildId
+        trackedSessionChildName = curChildName
         trackedSessionStartEpochSec = nowEpochSec
         trackedSessionDurationSec = deltaSec.coerceAtLeast(1)
 
-        AuditLogStore.get(this).recordAppLaunch(pkg, label, catId, catName, nowEpochSec)
+        AuditLogStore.get(this).recordAppLaunch(
+            packageName = pkg,
+            appLabel = label,
+            categoryId = catId,
+            categoryName = catName,
+            nowEpochSec = nowEpochSec,
+            childId = curChildId,
+            childName = curChildName
+        )
     }
 
     private fun flushTrackedSession(endEpochSec: Long) {
@@ -741,10 +780,14 @@ class UsageMonitorService : Service() {
         val label = trackedSessionLabel
         val catId = trackedSessionCatId
         val catName = trackedSessionCatName
+        val childId = trackedSessionChildId
+        val childName = trackedSessionChildName
 
         trackedSessionPkg = null
         trackedSessionDurationSec = 0
         trackedSessionStartEpochSec = 0L
+        trackedSessionChildId = ""
+        trackedSessionChildName = ""
 
         if (dur > 0) {
             AuditLogStore.get(this).recordAppSessionEnd(
@@ -754,7 +797,9 @@ class UsageMonitorService : Service() {
                 categoryName = catName,
                 startEpochSec = start,
                 endEpochSec = maxOf(endEpochSec, start + dur),
-                durationSec = dur
+                durationSec = dur,
+                childId = childId,
+                childName = childName
             )
         }
     }

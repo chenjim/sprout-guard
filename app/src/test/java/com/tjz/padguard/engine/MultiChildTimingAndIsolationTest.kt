@@ -390,4 +390,53 @@ class MultiChildTimingAndIsolationTest {
         assertEquals("child_sister", consumedSister!!.childId)
         assertEquals("妹妹", consumedSister.childName)
     }
+
+    @Test
+    fun dailyUsageReportSeparatesPerChildSessionsFiltersAndFormatsWeChatSummary() {
+        val enrolled = listOf("child_brother" to "大宝", "child_sister" to "二宝", "child_third" to "三宝")
+        var report = com.tjz.padguard.audit.DailyUsageReport(dateKey = "2026-11-22")
+
+        // 大宝使用编程猫 20 分钟 + B 站 15 分钟并触发 1 次拦截
+        report = report
+            .recordLaunch("com.codemao.nemo", "编程猫", CategoryConfig.ID_STUDY, "学习", "child_brother", "大宝")
+            .recordSessionEnd("com.codemao.nemo", "编程猫", CategoryConfig.ID_STUDY, "学习", 1_000L, 2_200L, 1200, "child_brother", "大宝")
+            .recordLaunch("tv.danmaku.bili", "哔哩哔哩", CategoryConfig.ID_REWARD, "视频", "child_brother", "大宝")
+            .recordSessionEnd("tv.danmaku.bili", "哔哩哔哩", CategoryConfig.ID_REWARD, "视频", 2_300L, 3_200L, 900, "child_brother", "大宝")
+            .recordBlocked("tv.danmaku.bili", "哔哩哔哩", CategoryConfig.ID_REWARD, "视频", "child_brother", "大宝")
+
+        // 二宝使用宝宝巴士 18 分钟
+        report = report
+            .recordLaunch("com.sinyee.babybus", "宝宝巴士", CategoryConfig.ID_REWARD, "视频", "child_sister", "二宝")
+            .recordSessionEnd("com.sinyee.babybus", "宝宝巴士", CategoryConfig.ID_REWARD, "视频", 4_000L, 5_080L, 1080, "child_sister", "二宝")
+
+        // MiniJson 序列化与反序列化完整保留总账与分孩账本
+        val rawJson = report.toJsonString()
+        val restored = com.tjz.padguard.audit.DailyUsageReport.fromJsonString(rawJson)
+        assertNotNull(restored)
+        assertEquals(3180, restored!!.totalUsageSec)
+        assertEquals(3, restored.totalLaunches)
+        assertEquals(1, restored.totalBlocks)
+        assertTrue(restored.hasMultiChildData())
+
+        // 按大宝筛选：仅含大宝的 35 分钟、2 段会话与 1 次拦截
+        val brotherView = restored.filterByChild("child_brother")
+        assertEquals(2100, brotherView.totalUsageSec)
+        assertEquals(2, brotherView.totalLaunches)
+        assertEquals(1, brotherView.totalBlocks)
+        assertEquals(2, brotherView.sessions.size)
+
+        // 按二宝筛选：仅含二宝的 18 分钟、1 段会话与 0 次拦截
+        val sisterView = restored.filterByChild("child_sister")
+        assertEquals(1080, sisterView.totalUsageSec)
+        assertEquals(1, sisterView.totalLaunches)
+        assertEquals(0, sisterView.totalBlocks)
+        assertEquals(1, sisterView.sessions.size)
+
+        // 晚间微信分孩日报包含大宝、二宝明细与三宝「今日未用」
+        val wxText = restored.formatWeChatReportDetail(multiChildEffective = true, enrolledProfiles = enrolled)
+        assertTrue(wxText.contains("合计 53分0秒"))
+        assertTrue(wxText.contains("大宝 35分0秒"))
+        assertTrue(wxText.contains("二宝 18分0秒"))
+        assertTrue(wxText.contains("三宝 今日未用"))
+    }
 }

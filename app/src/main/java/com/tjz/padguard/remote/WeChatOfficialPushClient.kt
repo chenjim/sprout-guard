@@ -767,14 +767,13 @@ object WeChatOfficialPushClient {
         if (!manual && (!cfg.isAnyPushChannelActive() || !cfg.notifyDailyReport)) return
         val audit = AuditLogStore.get(appCtx)
         val report = audit.getDailyReport(dateKey)
-        val totalText = audit.formatDurationDetail(report.totalUsageSec)
-        val topSummary = report.apps.values
-            .filter { it.totalSec > 0 }
-            .sortedByDescending { it.totalSec }
-            .take(3)
-            .joinToString(" / ") { "${it.appLabel} ${audit.formatDurationDetail(it.totalSec)}" }
-            .ifBlank { "当日无使用记录" }
-        val detail = "总计 $totalText（启动 ${report.totalLaunches} 次、拦截 ${report.totalBlocks} 次）｜Top：$topSummary"
+        val enrolledPairs = com.tjz.padguard.security.ChildFaceStore.get(appCtx)
+            .getProfiles()
+            .map { it.id to it.name }
+        val detail = report.formatWeChatReportDetail(
+            multiChildEffective = store.isMultiChildEffective(),
+            enrolledProfiles = enrolledPairs
+        )
         val consoleUrl = store.getMqttRemoteConfig().effectiveConsoleBaseUrl()
 
         ioExecutor.execute {

@@ -34,6 +34,7 @@ object RemoteRpcEngine {
                 "grant_bonus" -> handleGrantBonus(context, req)
                 "approve_bonus_request" -> handleApproveBonusRequest(context, req)
                 "reject_bonus_request" -> handleRejectBonusRequest(context, req)
+                "clear_active_child" -> handleClearActiveChild(context)
                 "switch_scenario" -> handleSwitchScenario(context, req)
                 "set_single_focus" -> handleSetSingleFocus(context, req)
                 "clear_single_focus" -> handleClearSingleFocus(context)
@@ -114,7 +115,65 @@ object RemoteRpcEngine {
                 put("time", auditStore.formatClock(ev.timestampEpochSec))
                 put("title", ev.title)
                 put("detail", ev.detail)
+                if (ev.childId.isNotBlank()) {
+                    put("childId", ev.childId)
+                }
             })
+        }
+
+        val multiChildActive = store.isMultiChildEffective()
+        val activeChild = if (multiChildActive) store.getActiveChildProfile() else null
+        val childrenArr = JSONArray()
+        if (multiChildActive) {
+            val profiles = com.tjz.padguard.security.ChildFaceStore.get(context).getProfiles()
+            val perChildMap = report.perChildTotals(profiles.map { it.id to it.name }).associateBy { it.childId }
+            val allAllowedRules = store.getAllRules().values
+                .filter { it.allowedInLauncher && it.packageName != context.packageName }
+                .sortedWith(compareBy({ catMap[it.categoryId]?.sortOrder ?: 99 }, { it.sortOrder }, { it.appLabel }))
+            profiles.forEach { profile ->
+                val summary = perChildMap[profile.id]
+                val childStates = store.getStatesForChild(profile.id)
+                val policyNote = store.getChildPolicyOverride(profile.id)
+                    ?.describeShort { cid -> catMap[cid]?.name }
+                    .orEmpty()
+                val childAppsArr = JSONArray()
+                allAllowedRules.forEach { r ->
+                    if (!store.isPackageBlockedForChild(profile.id, r.packageName)) {
+                        val cat = catMap[r.categoryId]
+                        val (eff, eval) = store.evaluateAppForChildPreview(
+                            childProfile = profile,
+                            rule = r,
+                            category = cat,
+                            childStates = childStates,
+                            nowEpochSec = nowEpoch,
+                            today = today,
+                            minuteOfDay = minuteOfDay
+                        )
+                        childAppsArr.put(JSONObject().apply {
+                            put("packageName", r.packageName)
+                            put("label", r.appLabel)
+                            put("categoryName", cat?.name ?: "未分类")
+                            put("allowedNow", eval.isAllowedNow)
+                            put("todayUsedMin", eval.updatedState.todayUsedSec / 60)
+                            put("remainMin", eval.effectiveRemainingSec?.let { (it + 59) / 60 } ?: -1)
+                            put("defaultBonusMin", (eff.singleSessionLimitSec / 60).takeIf { it > 0 } ?: 15)
+                            put("dailyQuotaMin", eff.dailyQuotaSec / 60)
+                        })
+                    }
+                }
+                childrenArr.put(JSONObject().apply {
+                    put("id", profile.id)
+                    put("name", profile.name)
+                    put("isActive", activeChild?.id == profile.id)
+                    put("renewalRequired", activeChild?.id == profile.id && store.isChildFaceRenewalRequired())
+                    put("todayUsageText", auditStore.formatDurationDetail(summary?.totalUsageSec ?: 0))
+                    put("todayUsedMin", (summary?.totalUsageSec ?: 0) / 60)
+                    put("todayLaunches", summary?.totalLaunches ?: 0)
+                    put("todayBlocks", summary?.totalBlocks ?: 0)
+                    put("policyNote", policyNote)
+                    put("apps", childAppsArr)
+                })
+            }
         }
 
         return JSONObject().apply {
@@ -122,7 +181,7 @@ object RemoteRpcEngine {
             put("deviceModel", "${Build.BRAND} ${Build.MODEL}".trim())
             put("appVersion", "v$verName")
             put("appVersionCode", verCode)
-            put("capabilities", JSONArray(listOf("homework_mode", "device_freeze", "single_focus", "exclude_shared_bonus", "lan_peers", "pending_bonus_approval", "multi_child_quotas")))
+            put("capabilities", JSONArray(listOf("homework_mode", "device_freeze", "single_focus", "exclude_shared_bonus", "lan_peers", "pending_bonus_approval", "multi_child_quotas", "multi_child_reports", "clear_active_child")))
             put("protectionTier", tier.name)
             put("protectionLabel", when (tier) {
                 KioskController.ProtectionTier.ENTERPRISE_STRONG -> "企业级强力锁定"
@@ -131,9 +190,11 @@ object RemoteRpcEngine {
             })
             put("guardMode", store.guardMode.name)
             put("activeScenarioDesc", store.describeActiveScenario(today))
-            put("multiChildActive", store.isMultiChildEffective())
-            put("activeChildName", store.getActiveChildProfile()?.name.orEmpty())
+            put("multiChildActive", multiChildActive)
+            put("activeChildId", activeChild?.id.orEmpty())
+            put("activeChildName", activeChild?.name.orEmpty())
             put("childRenewalRequired", store.isChildFaceRenewalRequired())
+            put("children", childrenArr)
             put("singleFocusActive", singleFocus.active)
             put("singleFocusLabel", singleFocus.appLabel)
             put("homeworkStudyOnly", store.homeworkStudyOnlyEnabled)
@@ -184,6 +245,7 @@ object RemoteRpcEngine {
         val pkg = req.optString("packageName", "").trim()
         val minutes = req.optInt("minutes", 15).coerceIn(5, 180)
         val excludeShared = req.optBoolean("excludeShared", false)
+        val rawTargetChildId = req.optString("targetChildId", "").trim()
         val store = PolicyStore.get(context)
         val now = System.currentTimeMillis() / 1000L
         val targetCheck = RemoteAccessPolicy.validateRemoteTargetApp(
@@ -197,28 +259,51 @@ object RemoteRpcEngine {
             is RemoteAccessPolicy.TargetValidation.Allowed -> targetCheck.rule
             is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
         }
-        val activeChild = store.getActiveChildProfile()
-        if (activeChild != null && store.isPackageBlockedForChild(activeChild.id, pkg)) {
-            return errorJson("该应用已对「${activeChild.name}」设为专属禁用，请先在家长设置调整该孩子的专属配额")
+        val effectiveChild = if (store.isMultiChildEffective()) {
+            val profiles = com.tjz.padguard.security.ChildFaceStore.get(context).getProfiles()
+            if (rawTargetChildId.isNotEmpty()) {
+                profiles.firstOrNull { it.id == rawTargetChildId }
+                    ?: return errorJson("未找到指定的孩子档案，请刷新控制台后重试")
+            } else {
+                store.getActiveChildProfile()
+                    ?: profiles.singleOrNull()
+                    ?: return errorJson("平板当前未刷脸认领使用人，请先在控制台上方点击选择要加时的孩子")
+            }
+        } else null
+        if (effectiveChild != null && store.isPackageBlockedForChild(effectiveChild.id, pkg)) {
+            return errorJson("该应用已对「${effectiveChild.name}」设为专属禁用，请先在家长设置调整该孩子的专属配额")
         }
         val label = rule.appLabel.ifBlank { pkg }
-        store.grantTemporaryBonus(pkg, minutes, now, LocalDate.now(), excludeFromShared = excludeShared)
+        store.grantTemporaryBonus(
+            packageName = pkg,
+            minutes = minutes,
+            nowEpochSec = now,
+            today = LocalDate.now(),
+            excludeFromShared = excludeShared,
+            targetChildId = effectiveChild?.id
+        )
         // 若存在该应用的待批单，放行后顺带清理，避免控制台重复显示
         store.getPendingBonusRequests(now)
-            .firstOrNull { it.packageName == pkg }
+            .firstOrNull {
+                it.packageName == pkg &&
+                    (effectiveChild == null || it.childId.isBlank() || it.childId == effectiveChild.id)
+            }
             ?.let { store.consumePendingBonusRequest(it.requestId, now) }
 
+        val childTag = if (effectiveChild != null) "（${effectiveChild.name}）" else ""
         AuditLogStore.get(context).logEvent(
-            AuditEventType.POLICY_CHANGE,
-            "远程临时加时「$label」+${minutes}分",
-            if (excludeShared) "通过远程控制台放行（不计入共享时间）" else "通过远程控制台放行",
-            pkg
+            type = AuditEventType.POLICY_CHANGE,
+            title = "远程临时加时$childTag「$label」+${minutes}分",
+            detail = if (excludeShared) "通过远程控制台放行（不计入共享时间）" else "通过远程控制台放行",
+            packageName = pkg,
+            childId = effectiveChild?.id.orEmpty(),
+            childName = effectiveChild?.name.orEmpty()
         )
         KioskController.syncEnforcementPolicies(context)
         notifyRuntimeTick(context)
         return JSONObject().apply {
             put("ok", true)
-            put("message", "已为「$label」临时放行 $minutes 分钟" + if (excludeShared) "（不计入共享时间）" else "")
+            put("message", "已为$childTag「$label」临时放行 $minutes 分钟" + if (excludeShared) "（不计入共享时间）" else "")
         }
     }
 
@@ -303,10 +388,12 @@ object RemoteRpcEngine {
             targetChildId = matched.childId.takeIf { it.isNotBlank() }
         )
         AuditLogStore.get(context).logEvent(
-            AuditEventType.POLICY_CHANGE,
-            "家长同意申请$childPrefix「$rawLabel」+${finalMinutes}分",
-            if (excludeShared) "通过远程审批放行（不计入共享时间）" else "通过远程审批放行",
-            matched.packageName
+            type = AuditEventType.POLICY_CHANGE,
+            title = "家长同意申请$childPrefix「$rawLabel」+${finalMinutes}分",
+            detail = if (excludeShared) "通过远程审批放行（不计入共享时间）" else "通过远程审批放行",
+            packageName = matched.packageName,
+            childId = matched.childId,
+            childName = matched.childName
         )
         KioskController.syncEnforcementPolicies(context)
         notifyRuntimeTick(context)
@@ -324,16 +411,47 @@ object RemoteRpcEngine {
         val now = System.currentTimeMillis() / 1000L
         val removed = store.consumePendingBonusRequest(requestId, now)
             ?: return errorJson("该申请已处理或已过期")
+        val childPrefix = if (removed.childName.isNotBlank()) "（${removed.childName}）" else ""
         AuditLogStore.get(context).logEvent(
-            AuditEventType.POLICY_CHANGE,
-            "家长拒绝解锁申请「${removed.appLabel}」",
-            "家长未同意本次微信临时解锁申请",
-            removed.packageName
+            type = AuditEventType.POLICY_CHANGE,
+            title = "家长拒绝解锁申请$childPrefix「${removed.appLabel}」",
+            detail = "家长未同意本次微信临时解锁申请",
+            packageName = removed.packageName,
+            childId = removed.childId,
+            childName = removed.childName
         )
         notifyRuntimeTick(context)
         return JSONObject().apply {
             put("ok", true)
-            put("message", "已拒绝「${removed.appLabel}」的解锁申请")
+            put("message", "已拒绝$childPrefix「${removed.appLabel}」的解锁申请")
+        }
+    }
+
+    private fun handleClearActiveChild(context: Context): JSONObject {
+        val store = PolicyStore.get(context)
+        if (!store.isMultiChildEffective()) {
+            return errorJson("当前未开启多孩子独立计时模式")
+        }
+        val prev = store.getActiveChildProfile()
+        store.setActiveChild(null)
+        AuditLogStore.get(context).logEvent(
+            type = AuditEventType.UNLOCK_MODE,
+            title = if (prev != null) "远程结束「${prev.name}」本次使用" else "远程重置刷脸认领状态",
+            detail = "通过远程控制台强制重锁，下次使用需重新刷脸识别",
+            childId = prev?.id.orEmpty(),
+            childName = prev?.name.orEmpty()
+        )
+        KioskController.syncEnforcementPolicies(context)
+        if (store.isKioskLockedMode) {
+            KioskController.launchKidsLauncherFromBackground(context)
+        }
+        notifyRuntimeTick(context)
+        return JSONObject().apply {
+            put("ok", true)
+            put(
+                "message",
+                if (prev != null) "已结束「${prev.name}」本次使用，平板已重锁等待刷脸" else "平板已处于待刷脸认领状态"
+            )
         }
     }
 
