@@ -3368,6 +3368,18 @@ class ParentDashboardActivity : AppCompatActivity() {
             text = "允许后台播放（超时仅拦前台不冻结，适合 QQ 音乐/听书）"
             isChecked = workingRule.allowedInLauncher && workingRule.allowBackgroundAudio
             textSize = 13.5f
+            setPadding(0, 2, 0, 4)
+            setOnCheckedChangeListener { _, isChecked ->
+                if (isChecked && !cbAllow.isChecked) {
+                    cbAllow.isChecked = true
+                }
+            }
+        }
+        val cbRequireApproval = CheckBox(ctx).apply {
+            text = "默认锁定（需家长审批后使用，适合豆包/浏览器）"
+            isChecked = workingRule.allowedInLauncher && workingRule.requireParentApproval
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
             setPadding(0, 2, 0, 8)
             setOnCheckedChangeListener { _, isChecked ->
                 if (isChecked && !cbAllow.isChecked) {
@@ -3379,10 +3391,12 @@ class ParentDashboardActivity : AppCompatActivity() {
             if (!isChecked) {
                 cbHiddenFromLauncher.isChecked = false
                 cbAllowBgAudio.isChecked = false
+                cbRequireApproval.isChecked = false
             }
         }
         rootLayout.addView(cbHiddenFromLauncher)
         rootLayout.addView(cbAllowBgAudio)
+        rootLayout.addView(cbRequireApproval)
 
         rootLayout.addView(Button(ctx).apply {
             text = "仅锁定在这 1 个应用（单应用专注）"
@@ -3546,7 +3560,8 @@ class ParentDashboardActivity : AppCompatActivity() {
                     weekendDailyQuotaSec = (etWeekendMin.text.toString().toIntOrNull() ?: 0).coerceAtLeast(0) * 60,
                     allowedWindows = TimeWindow.parseList(etWindows.text.toString()),
                     weekdayBlocked = cbWeekdayBlocked.isChecked,
-                    weekendBlocked = false
+                    weekendBlocked = workingRule.weekendBlocked,
+                    requireParentApproval = cbAllow.isChecked && cbRequireApproval.isChecked
                 )
                 store.saveRule(workingRule)
                 AuditLogStore.get(ctx).logEvent(
