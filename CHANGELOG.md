@@ -2,6 +2,10 @@
 
 本文件由 CI 在发版时自动解析并同步到下载门户的 `history.json` 与 `version.json`。新增版本时按 `## [x.y.z] - YYYY-MM-DD` 格式追加在顶部即可；若未手动编写，CI 将自动提取非 Merge 提交标题作为更新摘要。
 
+## [3.26.3] - 2026-11-22
+- 修复家长刷脸验证通过后自动闪回受控桌面的问题：`KidsLauncherActivity` 将刷脸结果回调延迟至 `onResume()` 执行完 `revokeParentSession()` 之后，避免刚签发的家长会话被自身 `onResume()` 立刻吊销导致 `ParentDashboardActivity` / `GuardModeGuideActivity` 被守卫踢回桌面
+- 防御性修复 `FaceAuthActivity.onPause()` 在刷脸锁定期提前结束时访问未初始化 `livenessVerifier` 的潜在崩溃风险
+
 ## [v3.26.2] - 2026-11-22
 - 全面完成二次安全审查问题修复与门禁加固：
   - **反向扫码登录页修复**：修正 `web/remote/index.html` 中 `makeQrSvg` 对齐矩阵循环边界（`c <= 2`）与字节上限保护，消除浏览器生成配对二维码卡死问题，并纳入自动化互操作测试
