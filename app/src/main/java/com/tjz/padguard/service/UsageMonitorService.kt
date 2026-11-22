@@ -257,6 +257,14 @@ class UsageMonitorService : Service() {
             KioskController.syncEnforcementPolicies(this)
             sendBroadcast(Intent(ACTION_RUNTIME_STATE_TICK).setPackage(packageName))
         }
+        store.consumePreRenewalWarningSec(nowElapsedMs, isInteractive)?.let { remSec ->
+            val childName = store.getActiveChildProfile()?.name ?: "小朋友"
+            Toast.makeText(
+                this,
+                "「$childName」约 ${remSec} 秒后将进行眨眼身份复核，请留意保存进度",
+                Toast.LENGTH_LONG
+            ).show()
+        }
         val nowEpochSec = nowMs / 1000L
 
         // VULN-13：轻量辅助模式/非锁死场景下的系统时钟人为跳变（调表）检测
@@ -646,6 +654,10 @@ class UsageMonitorService : Service() {
                 "设备已开启「整机停用锁」，所有应用（含学习）已暂停，仅保留紧急呼叫，需家长手动解开"
             is BlockReason.ChildFaceRequired ->
                 "已开启多孩子独立计时，请先在青芽桌面刷脸识别当前是哪位小朋友"
+            is BlockReason.ChildFaceRenewalRequired ->
+                "「${reason.childName}」已连续使用满 ${reason.renewalMinutes} 分钟，请眨眼复核身份以继续使用"
+            is BlockReason.ChildAppRestricted ->
+                "家长已将此应用对「${reason.childName}」设为禁用；如换其他孩子使用请刷脸切换"
             is BlockReason.ScheduleBlocked ->
                 "当前日期已禁止使用此分类（如工作日不许玩），需家长临时放行"
             is BlockReason.HomeworkStudyOnly ->

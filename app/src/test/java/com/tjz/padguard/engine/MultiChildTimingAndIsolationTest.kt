@@ -1,6 +1,7 @@
 package com.tjz.padguard.engine
 
 import com.tjz.padguard.policy.AppRuntimeState
+import com.tjz.padguard.policy.CategoryConfig
 import com.tjz.padguard.policy.ScheduleRule
 import com.tjz.padguard.policy.SleepScheduleConfig
 import com.tjz.padguard.remote.PendingBonusRequestLedger
@@ -55,7 +56,7 @@ class MultiChildTimingAndIsolationTest {
         val tracker = MultiChildSessionPolicy.ChildSessionLeaseTracker(screenOffExpireMs = 15_000L)
         val enrolled = linkedSetOf("child_brother", "child_sister")
 
-        assertTrue(tracker.setActiveChild("child_brother"))
+        assertTrue(tracker.setActiveChild("child_brother", nowElapsedMs = 1_000L))
         assertEquals("child_brother", tracker.currentRawActiveChildId())
         assertEquals(
             "app_states_json__child_child_brother",
@@ -76,19 +77,87 @@ class MultiChildTimingAndIsolationTest {
         assertNull(MultiChildSessionPolicy.resolveStateStorageKey(true, enrolled, tracker.currentRawActiveChildId()))
 
         // 切换为妹妹后，若家长在后台删除了妹妹档案，下一拍立即失效清空
-        tracker.setActiveChild("child_sister")
+        tracker.setActiveChild("child_sister", nowElapsedMs = 36_000L)
         enrolled.remove("child_sister")
         assertTrue(tracker.checkTick(40_000L, isInteractive = true, multiChildEffective = true, enrolledChildIds = enrolled))
         assertNull(tracker.currentRawActiveChildId())
     }
 
     @Test
-    fun childIdentityMissingBlocksUnlimitedAndBonusAppsWhileDeviceFrozenStaysHighestPriority() {
+    fun continuousUsage20MinTriggersRenewalAndShortScreenOffCannotResetTimer() {
+        val tracker = MultiChildSessionPolicy.ChildSessionLeaseTracker(screenOffExpireMs = 15_000L)
+        val enrolled = linkedSetOf("child_brother", "child_sister")
+        val renewalIntervalMs = 20 * 60 * 1_000L // 20 分钟
+
+        // t = 1_000ms 哥哥刷脸认领
+        assertTrue(tracker.setActiveChild("child_brother", nowElapsedMs = 1_000L))
+        assertFalse(tracker.isRenewalRequired())
+        assertEquals(1200, tracker.remainingRenewalSec(1_000L, renewalIntervalMs))
+
+        // t = 19m 05s (1_146_000ms)：剩余 55 秒，触发且仅触发一次提前 60 秒温和提醒
+        val warnSec = tracker.consumePreRenewalWarningSec(
+            nowElapsedMs = 1_146_000L,
+            isInteractive = true,
+            continuousRenewalMs = renewalIntervalMs
+        )
+        assertEquals(55, warnSec)
+        assertNull(
+            tracker.consumePreRenewalWarningSec(
+                nowElapsedMs = 1_150_000L,
+                isInteractive = true,
+                continuousRenewalMs = renewalIntervalMs
+            )
+        )
+
+        // 防绕过测试：孩子在 19m 50s 短按电源键息屏 5 秒再亮屏（试图白嫖重置 20 分钟计时器）
+        tracker.onScreenOff(1_191_000L)
+        assertFalse(tracker.onScreenOn(1_196_000L, continuousRenewalMs = renewalIntervalMs))
+        assertEquals("child_brother", tracker.currentRawActiveChildId())
+        assertFalse(tracker.isRenewalRequired())
+
+        // 到 t = 20m 00s (1_201_000ms)：单调时钟照常满 20 分钟，立即触发 renewalRequired 并冻结存储桶
+        assertTrue(
+            tracker.checkTick(
+                nowElapsedMs = 1_201_000L,
+                isInteractive = true,
+                multiChildEffective = true,
+                enrolledChildIds = enrolled,
+                continuousRenewalMs = renewalIntervalMs
+            )
+        )
+        assertTrue(tracker.isRenewalRequired())
+        assertEquals(0, tracker.remainingRenewalSec(1_201_000L, renewalIntervalMs))
+        assertNull(
+            MultiChildSessionPolicy.resolveStateStorageKey(
+                multiChildEnabled = true,
+                enrolledChildIds = enrolled,
+                rawActiveChildId = tracker.currentRawActiveChildId(),
+                renewalRequired = tracker.isRenewalRequired()
+            )
+        )
+
+        // 哥哥眨眼复核通过：清除 renewalRequired，恢复存储桶并开启新一轮 20 分钟租约
+        assertTrue(tracker.setActiveChild("child_brother", nowElapsedMs = 1_205_000L))
+        assertFalse(tracker.isRenewalRequired())
+        assertEquals(
+            "app_states_json__child_child_brother",
+            MultiChildSessionPolicy.resolveStateStorageKey(
+                multiChildEnabled = true,
+                enrolledChildIds = enrolled,
+                rawActiveChildId = tracker.currentRawActiveChildId(),
+                renewalRequired = tracker.isRenewalRequired()
+            )
+        )
+        assertEquals(1200, tracker.remainingRenewalSec(1_205_000L, renewalIntervalMs))
+    }
+
+    @Test
+    fun childIdentityAndRenewalAndChildRestrictionPriorityOrderInStateMachine() {
         val today = LocalDate.of(2026, 11, 22)
         val nowEpoch = 1_763_800_000L
         val rawState = AppRuntimeState("com.study.app", today.toString())
 
-        // 1. 未刷脸认人时，即使是不限时网课或带有临时加时豁免，也必须拦截要求刷脸（ChildFaceRequired）
+        // 1. 未刷脸认人时拦截（ChildFaceRequired）
         val missingEval = SessionStateMachine.evaluateWithOverrides(
             packageName = "com.study.app",
             allowedInLauncher = true,
@@ -117,7 +186,69 @@ class MultiChildTimingAndIsolationTest {
         assertEquals(BlockReason.ChildFaceRequired, missingEval.blockReason)
         assertTrue(missingEval.justTriggeredFuse)
 
-        // 2. 整机停用锁（DeviceFrozen）仍为绝对最高优先级，高于 ChildFaceRequired
+        // 2. 连续使用满 20 分钟待眨眼复核：高于单应用专注、不限时与临时加时
+        val renewalEval = SessionStateMachine.evaluateWithOverrides(
+            packageName = "com.study.app",
+            allowedInLauncher = true,
+            effectiveSchedule = ScheduleRule.unlimited(),
+            rawState = rawState,
+            appBonusGraceUntilEpochSec = nowEpoch + 1800L,
+            appBonusExcludeSharedUntilEpochSec = nowEpoch + 1800L,
+            sleepSchedule = SleepScheduleConfig(enabled = false),
+            sleepBypassUntilEpochSec = 0L,
+            deviceFrozen = false,
+            childIdentityMissing = false,
+            childRenewalRequired = true,
+            activeChildName = "大宝",
+            childRenewalMinutes = 20,
+            singleFocusActive = true,
+            singleFocusPackage = "com.study.app",
+            singleFocusLabel = "网课",
+            singleFocusUnlimited = true,
+            homeworkStudyOnlyEnabled = false,
+            isStudyCategory = true,
+            nowEpochSec = nowEpoch,
+            today = today,
+            minuteOfDay = 12 * 60,
+            isForegroundTick = true,
+            deltaSec = 1,
+            warningLeadSec = 60
+        )
+        assertFalse(renewalEval.isAllowedNow)
+        assertEquals(BlockReason.ChildFaceRenewalRequired("大宝", 20), renewalEval.blockReason)
+
+        // 3. 对当前孩子单独隐藏禁用的应用：高于单应用专注与临时加时，防止低龄孩子越权打开
+        val restrictedEval = SessionStateMachine.evaluateWithOverrides(
+            packageName = "tv.danmaku.bili",
+            allowedInLauncher = true,
+            effectiveSchedule = ScheduleRule.unlimited(),
+            rawState = rawState,
+            appBonusGraceUntilEpochSec = nowEpoch + 1800L,
+            appBonusExcludeSharedUntilEpochSec = 0L,
+            sleepSchedule = SleepScheduleConfig(enabled = false),
+            sleepBypassUntilEpochSec = 0L,
+            deviceFrozen = false,
+            childIdentityMissing = false,
+            childRenewalRequired = false,
+            activeChildName = "二宝",
+            blockedForActiveChild = true,
+            singleFocusActive = true,
+            singleFocusPackage = "tv.danmaku.bili",
+            singleFocusLabel = "哔哩哔哩",
+            singleFocusUnlimited = true,
+            homeworkStudyOnlyEnabled = false,
+            isStudyCategory = false,
+            nowEpochSec = nowEpoch,
+            today = today,
+            minuteOfDay = 12 * 60,
+            isForegroundTick = true,
+            deltaSec = 1,
+            warningLeadSec = 60
+        )
+        assertFalse(restrictedEval.isAllowedNow)
+        assertEquals(BlockReason.ChildAppRestricted("二宝"), restrictedEval.blockReason)
+
+        // 4. 整机停用锁（DeviceFrozen）仍为绝对最高优先级
         val frozenEval = SessionStateMachine.evaluateWithOverrides(
             packageName = "com.study.app",
             allowedInLauncher = true,
@@ -129,6 +260,8 @@ class MultiChildTimingAndIsolationTest {
             sleepBypassUntilEpochSec = 0L,
             deviceFrozen = true,
             childIdentityMissing = true,
+            childRenewalRequired = true,
+            blockedForActiveChild = true,
             singleFocusActive = false,
             singleFocusPackage = "",
             singleFocusLabel = "",
@@ -144,6 +277,81 @@ class MultiChildTimingAndIsolationTest {
         )
         assertFalse(frozenEval.isAllowedNow)
         assertEquals(BlockReason.DeviceFrozen, frozenEval.blockReason)
+    }
+
+    @Test
+    fun perChildPolicyOverrideSynthesizesQuotasSleepBlockedAppsAndJsonRoundTrip() {
+        val youngerOverride = MultiChildSessionPolicy.ChildPolicyOverride(
+            childId = "child_younger",
+            dailyEntertainmentQuotaMin = 25,
+            sleepOverride = SleepScheduleConfig(
+                enabled = true,
+                startMinuteOfDay = 20 * 60 + 30,
+                endMinuteOfDay = 7 * 60,
+                applyToUnlimitedApps = true
+            ),
+            categoryDailyQuotaMinOverrides = linkedMapOf(
+                CategoryConfig.ID_GAMES to MultiChildSessionPolicy.CHILD_CATEGORY_BLOCKED,
+                CategoryConfig.ID_REWARD to 15
+            ),
+            blockedPackages = linkedSetOf("tv.danmaku.bili", "com.codemao.nemo")
+        )
+
+        val encoded = MultiChildSessionPolicy.encodeOverridesMap(mapOf("child_younger" to youngerOverride))
+        val decodedMap = MultiChildSessionPolicy.decodeOverridesMap(encoded)
+        val restored = decodedMap["child_younger"]
+        assertNotNull(restored)
+        assertEquals(25, restored!!.dailyEntertainmentQuotaMin)
+        assertEquals("20:30-07:00", restored.sleepOverride?.formatDisplay())
+        assertEquals(MultiChildSessionPolicy.CHILD_CATEGORY_BLOCKED, restored.categoryDailyQuotaMinOverrides[CategoryConfig.ID_GAMES])
+        assertEquals(15, restored.categoryDailyQuotaMinOverrides[CategoryConfig.ID_REWARD])
+        assertTrue(MultiChildSessionPolicy.isPackageBlockedForChild(restored, "tv.danmaku.bili"))
+        assertFalse(MultiChildSessionPolicy.isPackageBlockedForChild(restored, "com.babybus.story"))
+
+        // 1. 分类设为禁玩 (-1) 时合成 blocked = true
+        val globalGameSchedule = ScheduleRule(20 * 60, 20 * 60, 300, 40 * 60)
+        val youngerGameSchedule = MultiChildSessionPolicy.resolveEffectiveScheduleForChild(
+            baseSchedule = globalGameSchedule,
+            categoryId = CategoryConfig.ID_GAMES,
+            packageName = "com.some.game",
+            override = restored
+        )
+        assertTrue(youngerGameSchedule.blocked)
+
+        // 2. 视频分类对二宝单独缩减至每日 15 分钟（单次与冷却继承全局）
+        val globalVideoSchedule = ScheduleRule(20 * 60, 20 * 60, 300, 60 * 60)
+        val youngerVideoSchedule = MultiChildSessionPolicy.resolveEffectiveScheduleForChild(
+            baseSchedule = globalVideoSchedule,
+            categoryId = CategoryConfig.ID_REWARD,
+            packageName = "com.some.video",
+            override = restored
+        )
+        assertEquals(15 * 60, youngerVideoSchedule.dailyQuotaSec)
+        assertEquals(20 * 60, youngerVideoSchedule.singleSessionLimitSec)
+
+        // 3. 专属睡眠时段覆盖全局睡眠时段
+        val globalSleep = SleepScheduleConfig(enabled = true, startMinuteOfDay = 22 * 60 + 30, endMinuteOfDay = 7 * 60)
+        val effSleep = MultiChildSessionPolicy.resolveEffectiveSleepForChild(globalSleep, restored)
+        assertEquals("20:30-07:00", effSleep.formatDisplay())
+        assertTrue(effSleep.isInSleepWindow(21 * 60))
+        assertFalse(globalSleep.isInSleepWindow(21 * 60))
+
+        // 4. 专属娱乐总上限池仅纳入非学习、非音频分类
+        val entPool = MultiChildSessionPolicy.buildChildEntertainmentPool(
+            childId = "child_younger",
+            childName = "二宝",
+            override = restored,
+            allCategoryIds = listOf(
+                CategoryConfig.ID_STUDY,
+                CategoryConfig.ID_AUDIO,
+                CategoryConfig.ID_REWARD,
+                CategoryConfig.ID_GAMES,
+                CategoryConfig.ID_TOOLS
+            )
+        )
+        assertNotNull(entPool)
+        assertEquals(25 * 60, entPool!!.dailyLimitSec)
+        assertEquals(listOf(CategoryConfig.ID_REWARD, CategoryConfig.ID_GAMES, CategoryConfig.ID_TOOLS), entPool.categoryIds)
     }
 
     @Test
@@ -167,7 +375,6 @@ class MultiChildTimingAndIsolationTest {
             childId = "child_sister",
             childName = "妹妹"
         )
-        // 不同孩子对同一应用的待批单互不覆盖，JSON 持久化完整保留 childId / childName
         assertEquals(2, list2.size)
         val json = PendingBonusRequestLedger.toJsonArrayString(list2)
         val restored = PendingBonusRequestLedger.fromJsonArrayString(json, now + 20)

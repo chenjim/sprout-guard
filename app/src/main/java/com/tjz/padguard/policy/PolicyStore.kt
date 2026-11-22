@@ -1158,6 +1158,11 @@ class PolicyStore private constructor(appContext: Context) {
             put("clockAppEnabled", clockAppEnabled)
             put("clockAppPackageName", clockAppPackageName)
             put("strictAntiBypassEnabled", strictAntiBypassEnabled)
+            put("multiChildRenewalMinutes", multiChildRenewalMinutes)
+            val childOvMap = getAllChildPolicyOverrides()
+            if (childOvMap.isNotEmpty()) {
+                put("childPolicyOverridesRaw", MultiChildSessionPolicy.encodeOverridesMap(childOvMap))
+            }
         }
         root.toString(2)
     }
@@ -1304,6 +1309,21 @@ class PolicyStore private constructor(appContext: Context) {
             if (root.has("strictAntiBypassEnabled")) {
                 strictAntiBypassEnabled = root.optBoolean("strictAntiBypassEnabled", false)
             }
+            if (root.has("multiChildRenewalMinutes")) {
+                multiChildRenewalMinutes = root.optInt(
+                    "multiChildRenewalMinutes",
+                    MultiChildSessionPolicy.DEFAULT_CONTINUOUS_RENEWAL_MINUTES
+                ).coerceIn(0, 120)
+            }
+            if (root.has("childPolicyOverridesRaw")) {
+                val parsedOv = MultiChildSessionPolicy.decodeOverridesMap(
+                    root.optString("childPolicyOverridesRaw", "")
+                )
+                prefs.edit()
+                    .putString(KEY_CHILD_POLICY_OVERRIDES_JSON, MultiChildSessionPolicy.encodeOverridesMap(parsedOv))
+                    .apply()
+                stateResetGeneration += 1L
+            }
 
             preview.getOrThrow()
         }
@@ -1382,6 +1402,111 @@ class PolicyStore private constructor(appContext: Context) {
             stateResetGeneration += 1L
         }
 
+    /** 多孩子连续使用自动眨眼复核间隔（分钟，默认 20 分钟；0 表示仅息屏满 15 秒重刷） */
+    var multiChildRenewalMinutes: Int
+        get() = synchronized(lock) {
+            prefs.getInt(
+                KEY_MULTI_CHILD_RENEWAL_MINUTES,
+                MultiChildSessionPolicy.DEFAULT_CONTINUOUS_RENEWAL_MINUTES
+            ).coerceIn(0, 120)
+        }
+        set(value) = synchronized(lock) {
+            val safe = value.coerceIn(0, 120)
+            prefs.edit().putInt(KEY_MULTI_CHILD_RENEWAL_MINUTES, safe).apply()
+            val changed = childLeaseTracker.onRenewalSettingChanged(
+                android.os.SystemClock.elapsedRealtime(),
+                safe * 60_000L
+            )
+            if (changed) {
+                stateResetGeneration += 1L
+            }
+        }
+
+    fun getAllChildPolicyOverrides(): Map<String, MultiChildSessionPolicy.ChildPolicyOverride> = synchronized(lock) {
+        MultiChildSessionPolicy.decodeOverridesMap(prefs.getString(KEY_CHILD_POLICY_OVERRIDES_JSON, null))
+    }
+
+    fun getChildPolicyOverride(childId: String?): MultiChildSessionPolicy.ChildPolicyOverride? = synchronized(lock) {
+        val clean = childId?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        getAllChildPolicyOverrides()[clean]
+    }
+
+    fun saveChildPolicyOverride(override: MultiChildSessionPolicy.ChildPolicyOverride) = synchronized(lock) {
+        val clean = override.childId.trim()
+        if (clean.isEmpty()) return@synchronized
+        val current = getAllChildPolicyOverrides().toMutableMap()
+        if (override.hasAnyOverride()) {
+            current[clean] = override.copy(childId = clean)
+        } else {
+            current.remove(clean)
+        }
+        prefs.edit()
+            .putString(KEY_CHILD_POLICY_OVERRIDES_JSON, MultiChildSessionPolicy.encodeOverridesMap(current))
+            .apply()
+        stateResetGeneration += 1L
+    }
+
+    fun clearChildPolicyOverride(childId: String) = synchronized(lock) {
+        val clean = childId.trim()
+        if (clean.isEmpty()) return@synchronized
+        val current = getAllChildPolicyOverrides().toMutableMap()
+        if (current.remove(clean) != null) {
+            prefs.edit()
+                .putString(KEY_CHILD_POLICY_OVERRIDES_JSON, MultiChildSessionPolicy.encodeOverridesMap(current))
+                .apply()
+            stateResetGeneration += 1L
+        }
+    }
+
+    fun deleteChildAllData(childId: String) = synchronized(lock) {
+        val clean = childId.trim()
+        if (clean.isEmpty()) return@synchronized
+        val current = getAllChildPolicyOverrides().toMutableMap()
+        current.remove(clean)
+        stateResetGeneration += 1L
+        prefs.edit()
+            .remove(MultiChildSessionPolicy.childStateStorageKey(clean))
+            .putString(KEY_CHILD_POLICY_OVERRIDES_JSON, MultiChildSessionPolicy.encodeOverridesMap(current))
+            .apply()
+    }
+
+    fun isPackageBlockedForChild(childId: String?, packageName: String): Boolean = synchronized(lock) {
+        val ov = getChildPolicyOverride(childId)
+        MultiChildSessionPolicy.isPackageBlockedForChild(ov, packageName)
+    }
+
+    fun isPackageBlockedForActiveChild(packageName: String): Boolean = synchronized(lock) {
+        if (!isMultiChildEffective() || isChildFaceCheckInRequired()) return false
+        val active = getActiveChildProfile() ?: return false
+        isPackageBlockedForChild(active.id, packageName)
+    }
+
+    fun resolveEffectiveSleepScheduleForActiveChild(): SleepScheduleConfig = synchronized(lock) {
+        val base = getSleepSchedule()
+        val active = getActiveChildProfile() ?: return base
+        MultiChildSessionPolicy.resolveEffectiveSleepForChild(base, getChildPolicyOverride(active.id))
+    }
+
+    fun resolveEffectiveAppRuleForActiveChild(
+        rule: AppRule,
+        category: CategoryConfig?,
+        activeScenarioId: String,
+        today: LocalDate,
+        todayRewardQuotaOverrideSec: Int? = null
+    ): ScheduleRule = synchronized(lock) {
+        val base = rule.resolveEffectiveRule(category, activeScenarioId, today, todayRewardQuotaOverrideSec)
+        val active = getActiveChildProfile() ?: return base
+        val ov = getChildPolicyOverride(active.id) ?: return base
+        MultiChildSessionPolicy.resolveEffectiveScheduleForChild(
+            baseSchedule = base,
+            categoryId = rule.categoryId,
+            packageName = rule.packageName,
+            override = ov,
+            hasGlobalTodayRewardOverride = todayRewardQuotaOverrideSec != null
+        )
+    }
+
     fun isMultiChildEffective(): Boolean = synchronized(lock) {
         prefs.getBoolean(KEY_MULTI_CHILD_MODE_ENABLED, false) &&
             ChildFaceStore.get(storageContext).hasEnrolledChild()
@@ -1412,11 +1537,40 @@ class PolicyStore private constructor(appContext: Context) {
         )
     }
 
-    fun setActiveChild(childId: String?): Boolean = synchronized(lock) {
+    fun isChildFaceRenewalRequired(): Boolean = synchronized(lock) {
+        if (!isMultiChildEffective()) return false
+        if (isChildFaceCheckInRequired()) return false
+        childLeaseTracker.isRenewalRequired()
+    }
+
+    fun isAnyChildFaceActionRequired(): Boolean = synchronized(lock) {
+        isChildFaceCheckInRequired() || isChildFaceRenewalRequired()
+    }
+
+    fun getRemainingChildRenewalSec(
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+    ): Int? = synchronized(lock) {
+        if (!isMultiChildEffective()) return null
+        childLeaseTracker.remainingRenewalSec(nowElapsedMs, multiChildRenewalMinutes * 60_000L)
+    }
+
+    fun consumePreRenewalWarningSec(nowElapsedMs: Long, isInteractive: Boolean): Int? = synchronized(lock) {
+        if (!isMultiChildEffective()) return null
+        childLeaseTracker.consumePreRenewalWarningSec(
+            nowElapsedMs = nowElapsedMs,
+            isInteractive = isInteractive,
+            continuousRenewalMs = multiChildRenewalMinutes * 60_000L
+        )
+    }
+
+    fun setActiveChild(
+        childId: String?,
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+    ): Boolean = synchronized(lock) {
         val validId = childId?.trim()?.takeIf {
             it.isNotEmpty() && it in ChildFaceStore.get(storageContext).enrolledChildIds()
         }
-        val changed = childLeaseTracker.setActiveChild(validId)
+        val changed = childLeaseTracker.setActiveChild(validId, nowElapsedMs)
         if (changed) {
             stateResetGeneration += 1L
         }
@@ -1435,7 +1589,8 @@ class PolicyStore private constructor(appContext: Context) {
             nowElapsedMs = nowElapsedMs,
             isInteractive = isInteractive,
             multiChildEffective = effective,
-            enrolledChildIds = ids
+            enrolledChildIds = ids,
+            continuousRenewalMs = multiChildRenewalMinutes * 60_000L
         )
         if (expiredOrCleared) {
             stateResetGeneration += 1L
@@ -1450,7 +1605,8 @@ class PolicyStore private constructor(appContext: Context) {
         return MultiChildSessionPolicy.resolveStateStorageKey(
             multiChildEnabled = true,
             enrolledChildIds = ids,
-            rawActiveChildId = childLeaseTracker.currentRawActiveChildId()
+            rawActiveChildId = childLeaseTracker.currentRawActiveChildId(),
+            renewalRequired = childLeaseTracker.isRenewalRequired()
         )
     }
 
@@ -1577,9 +1733,15 @@ class PolicyStore private constructor(appContext: Context) {
                 todayStartEpochSec = todayStartEpochSec
             )
         } else 0L
-        val effectiveSchedule = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
+        val activeChild = getActiveChildProfile()
+        val childOverride = activeChild?.let { getChildPolicyOverride(it.id) }
+        val effectiveSchedule = resolveEffectiveAppRuleForActiveChild(rule, category, activeScenario, today, rewardOv)
+        val effectiveSleep = resolveEffectiveSleepScheduleForActiveChild()
         val frozenNow = isDeviceFrozenEffective(nowEpochSec)
         val childMissing = isChildFaceCheckInRequired()
+        val childRenewalDue = isChildFaceRenewalRequired()
+        val blockedForChild = !childMissing && !childRenewalDue &&
+            MultiChildSessionPolicy.isPackageBlockedForChild(childOverride, rule.packageName)
 
         var eval = SessionStateMachine.evaluateWithOverrides(
             packageName = rule.packageName,
@@ -1588,10 +1750,14 @@ class PolicyStore private constructor(appContext: Context) {
             rawState = targetState,
             appBonusGraceUntilEpochSec = appOwnBonus,
             appBonusExcludeSharedUntilEpochSec = appOwnExcludeShared,
-            sleepSchedule = getSleepSchedule(),
+            sleepSchedule = effectiveSleep,
             sleepBypassUntilEpochSec = sleepBypassUntilEpochSec,
             deviceFrozen = frozenNow,
             childIdentityMissing = childMissing,
+            childRenewalRequired = childRenewalDue,
+            activeChildName = activeChild?.name.orEmpty(),
+            childRenewalMinutes = multiChildRenewalMinutes,
+            blockedForActiveChild = blockedForChild,
             singleFocusActive = singleFocus.active,
             singleFocusPackage = singleFocus.packageName,
             singleFocusLabel = singleFocus.appLabel,
@@ -1610,10 +1776,20 @@ class PolicyStore private constructor(appContext: Context) {
             return stateKey to eval
         }
 
-        // 叠加可选的「跨分类总时长上限池」约束（口令临时加时期间豁免）
+        // 叠加可选的「跨分类总时长上限池」与「当前孩子专属每日娱乐总上限池」约束（口令临时加时期间豁免）
         val hasActiveBonus = maxOf(eval.updatedState.bonusGraceUntilEpochSec, appOwnBonus) > nowEpochSec
         if (!hasActiveBonus) {
-            val matchingPools = getQuotaPools().filter { it.enabled && rule.categoryId in it.categoryIds && it.dailyLimitSec > 0 }
+            val matchingPools = buildList {
+                addAll(getQuotaPools().filter { it.enabled && rule.categoryId in it.categoryIds && it.dailyLimitSec > 0 })
+                if (activeChild != null && childOverride != null) {
+                    MultiChildSessionPolicy.buildChildEntertainmentPool(
+                        childId = activeChild.id,
+                        childName = activeChild.name,
+                        override = childOverride,
+                        allCategoryIds = getCategories().map { it.id }
+                    )?.takeIf { rule.categoryId in it.categoryIds }?.let(::add)
+                }
+            }
             val todayKey = today.toString()
             for (pool in matchingPools) {
                 val poolUsed = computeQuotaPoolUsedSec(
@@ -1655,6 +1831,7 @@ class PolicyStore private constructor(appContext: Context) {
                     enrolledChildIds = ids,
                     rawActiveChildId = childLeaseTracker.currentRawActiveChildId()
                 ) ?: return@synchronized
+            if (isPackageBlockedForChild(chosenChildId, packageName)) return@synchronized
             MultiChildSessionPolicy.childStateStorageKey(chosenChildId)
         } else {
             KEY_STATES_JSON
@@ -1769,7 +1946,7 @@ class PolicyStore private constructor(appContext: Context) {
         val category = getCategoryMap()[rule.categoryId]
         val activeScenario = resolveEffectiveScenarioId(today)
         val rewardOv = getTodayRewardQuotaOverrideSec(today)
-        val eff = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
+        val eff = resolveEffectiveAppRuleForActiveChild(rule, category, activeScenario, today, rewardOv)
 
         val todayKey = today.toString()
         val stateKey = stateKeyFor(rule, category)
@@ -1919,6 +2096,8 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_RULES_JSON = "app_rules_json"
         private const val KEY_STATES_JSON = "app_states_json"
         private const val KEY_MULTI_CHILD_MODE_ENABLED = "multi_child_mode_enabled"
+        private const val KEY_MULTI_CHILD_RENEWAL_MINUTES = "multi_child_renewal_minutes"
+        private const val KEY_CHILD_POLICY_OVERRIDES_JSON = "child_policy_overrides_v1_json"
         private const val KEY_SIMULATION_BACKUP_JSON = "debug_simulation_backup_states_json"
         private const val KEY_SIMULATION_BACKUP_DATE = "debug_simulation_backup_date"
         private const val KEY_CLOCK_APP_ENABLED = "clock_app_launch_enabled"

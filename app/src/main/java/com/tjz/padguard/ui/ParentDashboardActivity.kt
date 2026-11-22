@@ -1696,15 +1696,20 @@ class ParentDashboardActivity : AppCompatActivity() {
         val childFaceStore = com.tjz.padguard.security.ChildFaceStore.get(this)
         val childProfiles = childFaceStore.getProfiles()
         val multiChildOn = store.multiChildModeEnabled
+        val renMin = store.multiChildRenewalMinutes
+        val catLookup = store.getCategoryMap()
         addSectionHeader("多孩子独立计时（共用设备）")
         val childCard = createGroupedCard()
         addCardSwitchRow(
             childCard,
             title = "开启多孩子人脸独立计时",
             subtitle = when {
-                !multiChildOn -> "默认关闭（单孩零打扰）；开启后每次使用刷脸区分孩子，各算各的时长与冷却"
+                !multiChildOn -> "默认关闭（单孩零打扰）；开启后每次使用刷脸区分孩子，独立计时与专属配额"
                 childProfiles.isEmpty() -> "已开启 · 请点击下方录入至少 1 位孩子人脸后正式生效（未录入前暂按单人运行）"
-                else -> "运行中（共 ${childProfiles.size} 位孩子）· 息屏满 15 秒自动重刷防代用"
+                else -> {
+                    val renLabel = if (renMin <= 0) "息屏 15 秒重刷" else "每 ${renMin} 分钟眨眼复核 + 息屏 15 秒重刷"
+                    "运行中（共 ${childProfiles.size} 位孩子）· $renLabel"
+                }
             },
             checked = multiChildOn
         ) { checked ->
@@ -1736,18 +1741,39 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
         if (multiChildOn || childProfiles.isNotEmpty()) {
+            addCardActionRow(
+                childCard,
+                title = "连续使用自动复核",
+                subtitle = "防中途不锁屏递给其他孩子代玩（短按电源键息屏不会重置复核计时）",
+                trailingText = if (renMin <= 0) "仅息屏重刷" else "每 ${renMin} 分钟",
+                addTopDivider = true
+            ) {
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                    "修改连续使用复核间隔"
+                ) {
+                    showMultiChildRenewalPickerDialog()
+                }
+            }
             val activeChildId = store.getActiveChildProfile()?.id
             childProfiles.forEach { cp ->
+                val ovDesc = store.getChildPolicyOverride(cp.id)
+                    ?.describeShort { catLookup[it]?.name }
+                    .orEmpty()
                 addCardActionRow(
                     childCard,
                     title = if (cp.id == activeChildId) "🧒 ${cp.name}（当前使用中）" else "🧒 ${cp.name}",
-                    subtitle = "已录 ${cp.templates.size} 帧离线特征 · 点击可改名、清空今日用时或重录",
-                    trailingText = "管理",
+                    subtitle = if (ovDesc.isNotBlank()) {
+                        "$ovDesc · 已录 ${cp.templates.size} 帧"
+                    } else {
+                        "默认跟随全局配额 · 已录 ${cp.templates.size} 帧特征（点击可设专属配额）"
+                    },
+                    trailingText = if (ovDesc.isNotBlank()) "专属配额" else "管理",
                     addTopDivider = true
                 ) {
                     requireHighRiskStepUp(
                         ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                        "管理孩子人脸档案（${cp.name}）"
+                        "管理孩子档案与专属配额（${cp.name}）"
                     ) {
                         showManageChildFaceProfileDialog(cp)
                     }
@@ -3630,8 +3656,345 @@ class ParentDashboardActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showMultiChildRenewalPickerDialog() {
+        val options = arrayOf(
+            "每 15 分钟眨眼复核一次",
+            "每 20 分钟眨眼复核一次（推荐 · 防中途递平板代玩）",
+            "每 30 分钟眨眼复核一次",
+            "关闭连续复核（仅息屏满 15 秒重刷）"
+        )
+        val values = intArrayOf(15, 20, 30, 0)
+        val cur = store.multiChildRenewalMinutes
+        val checkedIdx = values.indexOf(cur).takeIf { it >= 0 } ?: 1
+        AlertDialog.Builder(this)
+            .setTitle("连续使用自动人脸复核")
+            .setSingleChoiceItems(options, checkedIdx) { dialog, which ->
+                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                    dialog.dismiss()
+                    return@setSingleChoiceItems
+                }
+                val chosenMin = values[which]
+                store.multiChildRenewalMinutes = chosenMin
+                KioskController.syncEnforcementPolicies(this)
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "调整多孩子连续使用复核周期",
+                    if (chosenMin <= 0) "已关闭连续复核（仅息屏满 15 秒重刷）" else "每连续使用 $chosenMin 分钟眨眼复核"
+                )
+                dialog.dismiss()
+                renderCurrentSection()
+                Toast.makeText(
+                    this,
+                    if (chosenMin <= 0) "已设为仅息屏满 15 秒重刷" else "已设为每连续使用 $chosenMin 分钟复核",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showEditChildPolicyOverrideDialog(profile: com.tjz.padguard.security.ChildFaceProfile) {
+        val ctx = this
+        val existing = store.getChildPolicyOverride(profile.id)
+        val categories = store.getCategories()
+        val openApps = store.getAllRules().values
+            .filter { it.allowedInLauncher && it.packageName != packageName }
+            .sortedBy { it.appLabel }
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(16), dp(22), dp(8))
+        }
+        root.addView(TextView(ctx).apply {
+            text = "未勾选的项目默认 100% 跟随全局策略，仅需开启「${profile.name}」与全局不同的项目："
+            textSize = 12.5f
+            setTextColor(ContextCompat.getColor(ctx, R.color.ink_secondary))
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        // 1. 专属每日娱乐合计上限
+        val cbEntCap = CheckBox(ctx).apply {
+            text = "单独限制每日娱乐合计总上限（视频/游戏/工具合计）"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            isChecked = (existing?.dailyEntertainmentQuotaMin ?: 0) > 0
+        }
+        root.addView(cbEntCap)
+        val entBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), 0, dp(8))
+        }
+        val etEntMin = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            hint = "输入每日娱乐总分钟（如 30）"
+            setText((existing?.dailyEntertainmentQuotaMin ?: 30).toString())
+        }
+        val entQuickRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(20, 30, 45, 60).forEach { m ->
+            entQuickRow.addView(Button(ctx).apply {
+                text = "${m}分"
+                textSize = 12f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
+                setOnClickListener { etEntMin.setText(m.toString()) }
+            })
+        }
+        entBox.addView(entQuickRow)
+        entBox.addView(etEntMin)
+        entBox.visibility = if (cbEntCap.isChecked) View.VISIBLE else View.GONE
+        cbEntCap.setOnCheckedChangeListener { _, checked ->
+            entBox.visibility = if (checked) View.VISIBLE else View.GONE
+        }
+        root.addView(entBox)
+
+        // 2. 专属睡眠休息时段
+        val cbSleep = CheckBox(ctx).apply {
+            text = "单独设置「${profile.name}」睡眠休息时段"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            isChecked = existing?.sleepOverride != null
+            setPadding(0, dp(6), 0, 0)
+        }
+        root.addView(cbSleep)
+        val sleepBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), 0, dp(8))
+        }
+        val etSleepWindow = EditText(ctx).apply {
+            hint = "如 20:30-07:00"
+            setText(existing?.sleepOverride?.formatDisplay() ?: "21:00-07:00")
+        }
+        sleepBox.addView(TextView(ctx).apply {
+            text = "睡眠起止时间（格式 20:30-07:00）："
+            textSize = 12.5f
+        })
+        sleepBox.addView(etSleepWindow)
+        sleepBox.visibility = if (cbSleep.isChecked) View.VISIBLE else View.GONE
+        cbSleep.setOnCheckedChangeListener { _, checked ->
+            sleepBox.visibility = if (checked) View.VISIBLE else View.GONE
+        }
+        root.addView(sleepBox)
+
+        // 3. 折叠区：按分类单独限额或禁玩
+        val workingCatOverrides = LinkedHashMap<String, Int>().apply {
+            existing?.categoryDailyQuotaMinOverrides?.let { putAll(it) }
+        }
+        fun formatCatOvLabel(v: Int?): String = when {
+            v == null -> "跟随全局"
+            v == com.tjz.padguard.engine.MultiChildSessionPolicy.CHILD_CATEGORY_BLOCKED -> "全天禁玩"
+            v == 0 -> "不限日总长"
+            else -> "日限 ${v} 分钟"
+        }
+
+        var catExpanded = workingCatOverrides.isNotEmpty()
+        val tvCatToggle = TextView(ctx).apply {
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(ctx, R.color.brand_primary))
+            setPadding(0, dp(12), 0, dp(6))
+        }
+        val catBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (catExpanded) View.VISIBLE else View.GONE
+        }
+        fun refreshCatToggleText() {
+            val prefix = if (catExpanded) "▾" else "▸"
+            val suffix = if (workingCatOverrides.isEmpty()) "（跟随全局）" else "（已设 ${workingCatOverrides.size} 项）"
+            tvCatToggle.text = "$prefix 按分类单独限额或禁玩$suffix"
+        }
+        refreshCatToggleText()
+        tvCatToggle.setOnClickListener {
+            catExpanded = !catExpanded
+            catBox.visibility = if (catExpanded) View.VISIBLE else View.GONE
+            refreshCatToggleText()
+        }
+        categories.forEach { cat ->
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(6), dp(8), dp(4), dp(8))
+            }
+            row.addView(TextView(ctx).apply {
+                text = cat.name
+                textSize = 14f
+                setTextColor(ContextCompat.getColor(ctx, R.color.ink_primary))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            val tvVal = TextView(ctx).apply {
+                text = formatCatOvLabel(workingCatOverrides[cat.id])
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(ctx, R.color.brand_primary))
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(ContextCompat.getColor(ctx, R.color.brand_primary_soft))
+                }
+            }
+            row.setOnClickListener {
+                val labels = arrayOf(
+                    "跟随全局设置（默认）",
+                    "对此孩子全天禁止使用",
+                    "每日上限 15 分钟",
+                    "每日上限 30 分钟",
+                    "每日上限 45 分钟",
+                    "每日上限 60 分钟",
+                    "每日上限 90 分钟",
+                    "不限每日总时长（仅保留单次休息）"
+                )
+                val mappedValues: Array<Int?> = arrayOf(
+                    null,
+                    com.tjz.padguard.engine.MultiChildSessionPolicy.CHILD_CATEGORY_BLOCKED,
+                    15,
+                    30,
+                    45,
+                    60,
+                    90,
+                    0
+                )
+                AlertDialog.Builder(ctx)
+                    .setTitle("「${profile.name}」· ${cat.name}分类配额")
+                    .setItems(labels) { _, idx ->
+                        val v = mappedValues[idx]
+                        if (v == null) workingCatOverrides.remove(cat.id) else workingCatOverrides[cat.id] = v
+                        tvVal.text = formatCatOvLabel(v)
+                        refreshCatToggleText()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+            row.addView(tvVal)
+            catBox.addView(row)
+        }
+        root.addView(tvCatToggle)
+        root.addView(catBox)
+
+        // 4. 折叠区：对该孩子单独隐藏并禁用的应用
+        val blockedCheckMap = LinkedHashMap<String, CheckBox>()
+        val initialBlocked = existing?.blockedPackages ?: emptySet()
+        var appExpanded = initialBlocked.isNotEmpty()
+        val tvAppToggle = TextView(ctx).apply {
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(ctx, R.color.brand_primary))
+            setPadding(0, dp(12), 0, dp(6))
+        }
+        val appBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (appExpanded) View.VISIBLE else View.GONE
+        }
+        fun refreshAppToggleText() {
+            val count = blockedCheckMap.values.count { it.isChecked }
+            val prefix = if (appExpanded) "▾" else "▸"
+            val suffix = if (count == 0) "（未隐藏）" else "（已隐藏 $count 款）"
+            tvAppToggle.text = "$prefix 对「${profile.name}」单独隐藏禁用的应用$suffix"
+        }
+        if (openApps.isEmpty()) {
+            appBox.addView(TextView(ctx).apply {
+                text = "当前桌面暂无已开放应用"
+                textSize = 12.5f
+                setTextColor(ContextCompat.getColor(ctx, R.color.ink_muted))
+                setPadding(dp(6), dp(4), 0, dp(4))
+            })
+        } else {
+            openApps.forEach { appRule ->
+                val cb = CheckBox(ctx).apply {
+                    text = "${appRule.appLabel}（勾选后对${profile.name}隐藏并禁用）"
+                    textSize = 13.5f
+                    isChecked = appRule.packageName in initialBlocked
+                    setOnCheckedChangeListener { _, _ -> refreshAppToggleText() }
+                }
+                blockedCheckMap[appRule.packageName] = cb
+                appBox.addView(cb)
+            }
+        }
+        refreshAppToggleText()
+        tvAppToggle.setOnClickListener {
+            appExpanded = !appExpanded
+            appBox.visibility = if (appExpanded) View.VISIBLE else View.GONE
+            refreshAppToggleText()
+        }
+        root.addView(tvAppToggle)
+        root.addView(appBox)
+
+        val builder = AlertDialog.Builder(ctx)
+            .setTitle("「${profile.name}」专属配额与禁用应用")
+            .setView(ScrollView(ctx).apply { addView(root) })
+            .setPositiveButton("保存专属配置", null)
+            .setNegativeButton("取消", null)
+
+        if (existing?.hasAnyOverride() == true) {
+            builder.setNeutralButton("全部恢复跟随全局") { _, _ ->
+                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                    return@setNeutralButton
+                }
+                store.clearChildPolicyOverride(profile.id)
+                KioskController.syncEnforcementPolicies(ctx)
+                AuditLogStore.get(ctx).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "清除孩子专属差异化配额（${profile.name}）",
+                    "已恢复全部跟随全局时间与应用策略"
+                )
+                renderCurrentSection()
+                Toast.makeText(ctx, "「${profile.name}」已恢复跟随全局策略", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val dialog = builder.create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val entMin = if (cbEntCap.isChecked) {
+                    val v = etEntMin.text?.toString()?.trim()?.toIntOrNull() ?: 0
+                    if (v <= 0) {
+                        Toast.makeText(ctx, "每日娱乐总上限请填写大于 0 的分钟数", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    v.coerceIn(1, 1440)
+                } else null
+
+                val sleepOv = if (cbSleep.isChecked) {
+                    val parsed = TimeWindow.parseSingle(etSleepWindow.text?.toString().orEmpty())
+                    if (parsed == null) {
+                        Toast.makeText(ctx, "睡眠时段格式不正确，请按 20:30-07:00 填写", Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
+                    SleepScheduleConfig(
+                        enabled = true,
+                        startMinuteOfDay = parsed.startMinuteOfDay,
+                        endMinuteOfDay = parsed.endMinuteOfDay,
+                        applyToUnlimitedApps = true
+                    )
+                } else null
+
+                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                    dialog.dismiss()
+                    return@setOnClickListener
+                }
+
+                val blockedPkgs = blockedCheckMap.filterValues { it.isChecked }.keys.toSet()
+                val updated = com.tjz.padguard.engine.MultiChildSessionPolicy.ChildPolicyOverride(
+                    childId = profile.id,
+                    dailyEntertainmentQuotaMin = entMin,
+                    sleepOverride = sleepOv,
+                    categoryDailyQuotaMinOverrides = workingCatOverrides.toMap(),
+                    blockedPackages = blockedPkgs
+                )
+                store.saveChildPolicyOverride(updated)
+                KioskController.syncEnforcementPolicies(ctx)
+                AuditLogStore.get(ctx).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "更新孩子专属配额（${profile.name}）",
+                    updated.describeShort { store.getCategoryMap()[it]?.name }.ifBlank { "全部跟随全局配额" }
+                )
+                dialog.dismiss()
+                renderCurrentSection()
+                Toast.makeText(ctx, "「${profile.name}」专属配额已生效", Toast.LENGTH_SHORT).show()
+            }
+        }
+        dialog.show()
+    }
+
     private fun showManageChildFaceProfileDialog(profile: com.tjz.padguard.security.ChildFaceProfile) {
         val options = arrayOf(
+            "配置「${profile.name}」专属配额与禁用应用",
             "重新录入「${profile.name}」人脸",
             "修改孩子昵称",
             "清空「${profile.name}」今日已用时长与冷却",
@@ -3641,7 +4004,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             .setTitle("管理孩子档案：${profile.name}")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> {
+                    0 -> showEditChildPolicyOverrideDialog(profile)
+                    1 -> {
                         val intent = Intent(this, FaceAuthActivity::class.java).apply {
                             putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_CHILD_ENROLL)
                             putExtra(FaceAuthActivity.EXTRA_PROFILE_ID, profile.id)
@@ -3649,7 +4013,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                         }
                         startInternalParentActivity(intent)
                     }
-                    1 -> {
+                    2 -> {
                         val input = EditText(this).apply {
                             setText(profile.name)
                             setSelection(text.length)
@@ -3675,7 +4039,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                             .setNegativeButton("取消", null)
                             .show()
                     }
-                    2 -> {
+                    3 -> {
                         if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
                             return@setItems
                         }
@@ -3688,17 +4052,18 @@ class ParentDashboardActivity : AppCompatActivity() {
                         )
                         Toast.makeText(this, "已清空「${profile.name}」今日已用时长与冷却", Toast.LENGTH_SHORT).show()
                     }
-                    3 -> {
+                    4 -> {
                         if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
                             return@setItems
                         }
                         com.tjz.padguard.security.ChildFaceStore.get(this).deleteProfile(profile.id)
+                        store.deleteChildAllData(profile.id)
                         store.checkMultiChildLeaseTick(SystemClock.elapsedRealtime(), isInteractive = true)
                         KioskController.syncEnforcementPolicies(this)
                         AuditLogStore.get(this).logEvent(
                             AuditEventType.POLICY_CHANGE,
                             "删除孩子人脸档案（${profile.name}）",
-                            "已从本地移除该孩子人脸特征"
+                            "已从本地移除该孩子人脸特征与专属配额"
                         )
                         renderCurrentSection()
                         Toast.makeText(this, "已删除「${profile.name}」档案", Toast.LENGTH_SHORT).show()

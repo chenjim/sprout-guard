@@ -348,9 +348,12 @@ class KidsLauncherActivity : AppCompatActivity() {
         btnMaskEnterPin.text = "申请临时解锁"
         btnMaskEnterPin.setOnClickListener {
             val targetPkg = activeMaskPkg
-            if (store.isChildFaceCheckInRequired()) {
+            if (store.isAnyChildFaceActionRequired() ||
+                (targetPkg != null && store.isPackageBlockedForActiveChild(targetPkg))
+            ) {
+                val renewal = store.isChildFaceRenewalRequired()
                 hideBlockMask()
-                startChildFaceIdentify(pendingLaunchPkg = targetPkg)
+                startChildFaceIdentify(pendingLaunchPkg = targetPkg, isRenewal = renewal)
                 return@setOnClickListener
             }
             val targetRule = targetPkg?.let { store.getAllRules()[it] }
@@ -559,7 +562,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         val reason = evalPair?.second?.blockReason
-        val effSchedule = rule?.resolveEffectiveRule(cat, activeScenario, today, rewardOv)
+        val effSchedule = rule?.let { store.resolveEffectiveAppRuleForActiveChild(it, cat, activeScenario, today, rewardOv) }
         val state = evalPair?.second?.updatedState
 
         val badgeText: String
@@ -575,6 +578,20 @@ class KidsLauncherActivity : AppCompatActivity() {
                 badgeBgColor = Color.parseColor("#E5F1FF")
                 countdownText = null
                 statusDetail = "已开启多孩子独立计时，请先刷脸识别当前使用设备的是哪位小朋友"
+            }
+            is BlockReason.ChildFaceRenewalRequired -> {
+                badgeText = "待眨眼续期"
+                badgeColorRes = R.color.apple_orange
+                badgeBgColor = Color.parseColor("#FFF3E0")
+                countdownText = null
+                statusDetail = "「${reason.childName}」已连续使用满 ${reason.renewalMinutes} 分钟，请眨眼确认当前使用者"
+            }
+            is BlockReason.ChildAppRestricted -> {
+                badgeText = "当前账号未开放"
+                badgeColorRes = R.color.ink_secondary
+                badgeBgColor = Color.parseColor("#E5E5EA")
+                countdownText = null
+                statusDetail = "家长已将此应用对「${reason.childName}」设为隐藏禁用；如换其他孩子使用请点下方刷脸切换"
             }
             is BlockReason.InCooldown -> {
                 badgeText = "冷却休息中"
@@ -644,15 +661,17 @@ class KidsLauncherActivity : AppCompatActivity() {
             cornerRadius = 999f
             setColor(badgeBgColor)
         }
-        tvMaskTitle.text = if (reason is BlockReason.ChildFaceRequired) {
-            "请先识别使用人后再打开「$appLabel」"
-        } else {
-            "「$appLabel」暂不可用"
+        tvMaskTitle.text = when (reason) {
+            is BlockReason.ChildFaceRequired -> "请先识别使用人后再打开「$appLabel」"
+            is BlockReason.ChildFaceRenewalRequired -> "请眨眼确认后再继续使用「$appLabel」"
+            is BlockReason.ChildAppRestricted -> "「$appLabel」未对「${reason.childName}」开放"
+            else -> "「$appLabel」暂不可用"
         }
-        btnMaskEnterPin.text = if (reason is BlockReason.ChildFaceRequired) {
-            "立即刷脸识别使用人"
-        } else {
-            "申请临时解锁"
+        btnMaskEnterPin.text = when (reason) {
+            is BlockReason.ChildFaceRequired -> "立即刷脸识别使用人"
+            is BlockReason.ChildFaceRenewalRequired -> "眨眼复核继续使用"
+            is BlockReason.ChildAppRestricted -> "刷脸切换使用人"
+            else -> "申请临时解锁"
         }
 
         if (countdownText != null) {
@@ -1127,7 +1146,12 @@ class KidsLauncherActivity : AppCompatActivity() {
     private fun rebuildCategoryFilterBar() {
         val allRules = store.getAllRules().values
         val activeVisibleCatIds = allRules
-            .filter { it.allowedInLauncher && !it.hiddenFromLauncher && it.packageName != packageName }
+            .filter {
+                it.allowedInLauncher &&
+                    !it.hiddenFromLauncher &&
+                    it.packageName != packageName &&
+                    !store.isPackageBlockedForActiveChild(it.packageName)
+            }
             .map { it.categoryId }
             .toSet()
 
@@ -1303,7 +1327,18 @@ class KidsLauncherActivity : AppCompatActivity() {
         rewardOv: Int?
     ): Pair<String, Int> {
         val scheduleKey = SpecialScenario.resolveScheduleKey(activeScenario, today)
-        val baseRule = cat.ruleForScenario(scheduleKey)
+        val rawBaseRule = cat.ruleForScenario(scheduleKey)
+        val activeChildOv = store.getActiveChildProfile()?.let { store.getChildPolicyOverride(it.id) }
+        val baseRule = com.tjz.padguard.engine.MultiChildSessionPolicy.resolveEffectiveScheduleForChild(
+            baseSchedule = rawBaseRule,
+            categoryId = cat.id,
+            packageName = "",
+            override = activeChildOv,
+            hasGlobalTodayRewardOverride = rewardOv != null
+        )
+        if (baseRule.blocked) {
+            return "当前已禁玩" to R.color.apple_red
+        }
         val effQuotaSec = if (rewardOv != null && cat.id != CategoryConfig.ID_STUDY && cat.id != CategoryConfig.ID_AUDIO) {
             rewardOv.coerceAtLeast(0)
         } else {
@@ -1352,7 +1387,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         val minuteOfDay = nowTime.hour * 60 + nowTime.minute
 
         val protectionTier = KioskController.resolveProtectionTier(this)
-        val sleepCfg = store.getSleepSchedule()
+        val sleepCfg = store.resolveEffectiveSleepScheduleForActiveChild()
         val inSleep = sleepCfg.isInSleepWindow(minuteOfDay) && store.sleepBypassUntilEpochSec <= nowEpoch
         val singleFocus = store.getSingleAppFocus()
 
@@ -1407,7 +1442,11 @@ class KidsLauncherActivity : AppCompatActivity() {
         if (store.isMultiChildEffective() && !store.isPermanentUnlocked) {
             llChildSwitchPill.visibility = View.VISIBLE
             val activeChild = store.getActiveChildProfile()
-            if (activeChild != null) {
+            val renewalDue = store.isChildFaceRenewalRequired()
+            if (renewalDue && activeChild != null) {
+                tvChildSwitchLabel.text = "🔄 ${activeChild.name} · 眨眼续期"
+                tvChildSwitchLabel.setTextColor(ContextCompat.getColor(this, R.color.apple_orange))
+            } else if (activeChild != null) {
                 tvChildSwitchLabel.text = "🧒 ${activeChild.name} · 换人"
                 tvChildSwitchLabel.setTextColor(ContextCompat.getColor(this, R.color.apple_green))
             } else {
@@ -1447,7 +1486,8 @@ class KidsLauncherActivity : AppCompatActivity() {
                     rule.allowedInLauncher &&
                         !rule.hiddenFromLauncher &&
                         !cat.hiddenFromLauncher &&
-                        rule.packageName != packageName
+                        rule.packageName != packageName &&
+                        !store.isPackageBlockedForActiveChild(rule.packageName)
                 }
                 .filter { selectedCategoryId == null || it.categoryId == selectedCategoryId }
         }
@@ -1461,7 +1501,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                 val effSchedule = if (singleFocus.active && rule.packageName == singleFocus.packageName && singleFocus.unlimitedDuringFocus) {
                     ScheduleRule.unlimited()
                 } else {
-                    rule.resolveEffectiveRule(cat, activeScenario, today, rewardOv)
+                    store.resolveEffectiveAppRuleForActiveChild(rule, cat, activeScenario, today, rewardOv)
                 }
                 val (_, eval) = store.evaluateApp(
                     rule = rule,
@@ -1543,10 +1583,15 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
     }
 
-    private fun startChildFaceIdentify(pendingLaunchPkg: String? = null) {
+    private fun startChildFaceIdentify(pendingLaunchPkg: String? = null, isRenewal: Boolean = false) {
         pendingLaunchPkgAfterChildIdentify = pendingLaunchPkg
+        val expectedName = if (isRenewal) store.getActiveChildProfile()?.name.orEmpty() else ""
         val intent = Intent(this, FaceAuthActivity::class.java).apply {
             putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_CHILD_IDENTIFY)
+            putExtra(FaceAuthActivity.EXTRA_IS_RENEWAL, isRenewal)
+            if (expectedName.isNotBlank()) {
+                putExtra(FaceAuthActivity.EXTRA_EXPECTED_CHILD_NAME, expectedName)
+            }
         }
         childIdentifyLauncher.launch(intent)
     }
@@ -1556,12 +1601,19 @@ class KidsLauncherActivity : AppCompatActivity() {
         childName: String,
         pendingPkg: String?
     ) {
+        val prevId = store.getActiveChildProfile()?.id
+        val wasRenewal = store.isChildFaceRenewalRequired()
         store.setActiveChild(childId)
         KioskController.syncEnforcementPolicies(this)
         hideBlockMask()
+        rebuildCategoryFilterBar()
         refreshCards()
         val displayName = childName.ifBlank { store.getActiveChildProfile()?.name ?: "小朋友" }
-        Toast.makeText(this, "已切换为「$displayName」独立计时", Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            this,
+            if (wasRenewal && prevId == childId) "「$displayName」复核通过，继续使用" else "已切换为「$displayName」独立计时",
+            Toast.LENGTH_SHORT
+        ).show()
 
         val targetPkg = pendingPkg?.takeIf { it.isNotBlank() } ?: return
         val rule = store.getAllRules()[targetPkg] ?: return
@@ -1599,23 +1651,34 @@ class KidsLauncherActivity : AppCompatActivity() {
     private fun onChildSwitchPillClicked() {
         val activeChild = store.getActiveChildProfile()
         if (activeChild == null) {
-            startChildFaceIdentify(null)
+            startChildFaceIdentify(null, isRenewal = false)
             return
         }
+        if (store.isChildFaceRenewalRequired()) {
+            startChildFaceIdentify(null, isRenewal = true)
+            return
+        }
+        val remainSec = store.getRemainingChildRenewalSec()
+        val headerTitle = if (remainSec != null && remainSec > 0) {
+            "当前独立计时：${activeChild.name}（约 ${(remainSec + 59) / 60} 分钟后复核）"
+        } else {
+            "当前独立计时：${activeChild.name}"
+        }
         val options = arrayOf(
-            "🔄 换另一位小朋友（刷脸识别）",
+            "🔄 眨眼续期 / 换另一位小朋友",
             "🔑 光线太暗？请家长协助指定使用人",
             "🔒 结束「${activeChild.name}」本次使用（清除身份）"
         )
         AlertDialog.Builder(this)
-            .setTitle("当前独立计时：${activeChild.name}")
+            .setTitle(headerTitle)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> startChildFaceIdentify(null)
+                    0 -> startChildFaceIdentify(null, isRenewal = false)
                     1 -> showParentAssistSelectChildDialog(null)
                     2 -> {
                         store.setActiveChild(null)
                         KioskController.syncEnforcementPolicies(this)
+                        rebuildCategoryFilterBar()
                         refreshCards()
                         Toast.makeText(this, "已结束「${activeChild.name}」本次使用，下次使用请重新刷脸", Toast.LENGTH_SHORT).show()
                     }
@@ -1647,8 +1710,14 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun onAppCardClicked(item: KidCardUiModel) {
-        if (item.blockReason is BlockReason.ChildFaceRequired && !store.isPermanentUnlocked) {
-            startChildFaceIdentify(pendingLaunchPkg = item.rule.packageName)
+        if ((item.blockReason is BlockReason.ChildFaceRequired ||
+                item.blockReason is BlockReason.ChildFaceRenewalRequired) &&
+            !store.isPermanentUnlocked
+        ) {
+            startChildFaceIdentify(
+                pendingLaunchPkg = item.rule.packageName,
+                isRenewal = item.blockReason is BlockReason.ChildFaceRenewalRequired
+            )
             return
         }
         if (!item.isAllowedNow && !store.isPermanentUnlocked) {
