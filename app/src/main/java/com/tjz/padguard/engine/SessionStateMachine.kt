@@ -9,6 +9,7 @@ import java.time.LocalDate
 sealed class BlockReason {
     data object NotAllowlisted : BlockReason()
     data object DeviceFrozen : BlockReason()
+    data object ChildFaceRequired : BlockReason()
     data object ScheduleBlocked : BlockReason()
     data object HomeworkStudyOnly : BlockReason()
     data class SingleAppFocusOnly(val focusAppLabel: String) : BlockReason()
@@ -48,6 +49,7 @@ object SessionStateMachine {
         sleepSchedule: SleepScheduleConfig,
         sleepBypassUntilEpochSec: Long,
         deviceFrozen: Boolean,
+        childIdentityMissing: Boolean = false,
         singleFocusActive: Boolean,
         singleFocusPackage: String,
         singleFocusLabel: String,
@@ -95,6 +97,19 @@ object SessionStateMachine {
                 eval = base,
                 deviceFrozen = true,
                 isForegroundTick = isForegroundTick
+            )
+        }
+
+        // 1.5 多孩子模式未识别使用人：高于单应用专注、不限时与任何临时加时，防止无主免计时
+        if (childIdentityMissing) {
+            return AppEvaluation(
+                updatedState = normalizedState,
+                isAllowedNow = false,
+                blockReason = BlockReason.ChildFaceRequired,
+                effectiveRemainingSec = 0,
+                shouldWarnHeadsUp = false,
+                justTriggeredFuse = isForegroundTick,
+                isUnlimitedAndFree = false
             )
         }
 

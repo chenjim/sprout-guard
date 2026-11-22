@@ -1693,6 +1693,82 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
 
+        val childFaceStore = com.tjz.padguard.security.ChildFaceStore.get(this)
+        val childProfiles = childFaceStore.getProfiles()
+        val multiChildOn = store.multiChildModeEnabled
+        addSectionHeader("多孩子独立计时（共用设备）")
+        val childCard = createGroupedCard()
+        addCardSwitchRow(
+            childCard,
+            title = "开启多孩子人脸独立计时",
+            subtitle = when {
+                !multiChildOn -> "默认关闭（单孩零打扰）；开启后每次使用刷脸区分孩子，各算各的时长与冷却"
+                childProfiles.isEmpty() -> "已开启 · 请点击下方录入至少 1 位孩子人脸后正式生效（未录入前暂按单人运行）"
+                else -> "运行中（共 ${childProfiles.size} 位孩子）· 息屏满 15 秒自动重刷防代用"
+            },
+            checked = multiChildOn
+        ) { checked ->
+            renderCurrentSection()
+            requireHighRiskStepUp(
+                ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                if (checked) "开启多孩子独立计时" else "关闭多孩子独立计时"
+            ) {
+                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                    return@requireHighRiskStepUp
+                }
+                store.multiChildModeEnabled = checked
+                KioskController.syncEnforcementPolicies(this)
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    if (checked) "开启多孩子人脸独立计时" else "关闭多孩子人脸独立计时",
+                    if (checked) "当前已录入 ${childProfiles.size} 位孩子档案" else "已切回默认单人计时账本"
+                )
+                Toast.makeText(
+                    this,
+                    if (checked) {
+                        if (childProfiles.isEmpty()) "已开启，请继续录入孩子人脸档案" else "多孩子独立计时已生效"
+                    } else {
+                        "已切回单人模式"
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
+                renderCurrentSection()
+            }
+        }
+        if (multiChildOn || childProfiles.isNotEmpty()) {
+            val activeChildId = store.getActiveChildProfile()?.id
+            childProfiles.forEach { cp ->
+                addCardActionRow(
+                    childCard,
+                    title = if (cp.id == activeChildId) "🧒 ${cp.name}（当前使用中）" else "🧒 ${cp.name}",
+                    subtitle = "已录 ${cp.templates.size} 帧离线特征 · 点击可改名、清空今日用时或重录",
+                    trailingText = "管理",
+                    addTopDivider = true
+                ) {
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                        "管理孩子人脸档案（${cp.name}）"
+                    ) {
+                        showManageChildFaceProfileDialog(cp)
+                    }
+                }
+            }
+            addCardActionRow(
+                childCard,
+                title = if (childProfiles.isEmpty()) "录入第一位孩子人脸" else "+ 添加孩子人脸",
+                subtitle = "与家长权限库 100% 物理隔离，仅用于区分哪位孩子使用设备",
+                trailingText = if (childProfiles.isEmpty()) "去录入" else "共 ${childProfiles.size} 位",
+                addTopDivider = true
+            ) {
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                    "录入孩子人脸档案"
+                ) {
+                    showAddChildFaceDialog()
+                }
+            }
+        }
+
         addSectionHeader("守护总控")
         val guardCard = createGroupedCard()
         addCardSwitchRow(
@@ -3518,6 +3594,118 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showAddChildFaceDialog() {
+        val childStore = com.tjz.padguard.security.ChildFaceStore.get(this)
+        val defaultName = when (childStore.enrolledProfileCount()) {
+            0 -> "大宝"
+            1 -> "二宝"
+            else -> "孩子 ${childStore.enrolledProfileCount() + 1}"
+        }
+        val input = EditText(this).apply {
+            hint = "输入孩子昵称，如 哥哥 / 妹妹 / 大宝"
+            setText(defaultName)
+            setSelection(text.length)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(56, 24, 56, 12)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("添加孩子人脸档案")
+            .setMessage("输入孩子昵称后将采集 4 帧离线特征向量（不保存原图，且与家长权限库彻底隔离，孩子刷脸绝不会获得家长管理权限）。")
+            .setView(box)
+            .setPositiveButton("开始录入") { _, _ ->
+                val name = input.text?.toString()?.trim().orEmpty().ifBlank { defaultName }
+                val intent = Intent(this, FaceAuthActivity::class.java).apply {
+                    putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_CHILD_ENROLL)
+                    putExtra(FaceAuthActivity.EXTRA_PROFILE_NAME, name)
+                }
+                startInternalParentActivity(intent)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showManageChildFaceProfileDialog(profile: com.tjz.padguard.security.ChildFaceProfile) {
+        val options = arrayOf(
+            "重新录入「${profile.name}」人脸",
+            "修改孩子昵称",
+            "清空「${profile.name}」今日已用时长与冷却",
+            "删除「${profile.name}」档案"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("管理孩子档案：${profile.name}")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        val intent = Intent(this, FaceAuthActivity::class.java).apply {
+                            putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_CHILD_ENROLL)
+                            putExtra(FaceAuthActivity.EXTRA_PROFILE_ID, profile.id)
+                            putExtra(FaceAuthActivity.EXTRA_PROFILE_NAME, profile.name)
+                        }
+                        startInternalParentActivity(intent)
+                    }
+                    1 -> {
+                        val input = EditText(this).apply {
+                            setText(profile.name)
+                            setSelection(text.length)
+                        }
+                        val box = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(56, 24, 56, 12)
+                            addView(input)
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("修改孩子昵称")
+                            .setView(box)
+                            .setPositiveButton("保存") { _, _ ->
+                                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                                    return@setPositiveButton
+                                }
+                                val newName = input.text?.toString()?.trim().orEmpty()
+                                if (com.tjz.padguard.security.ChildFaceStore.get(this).renameProfile(profile.id, newName)) {
+                                    renderCurrentSection()
+                                    Toast.makeText(this, "已改名为「$newName」", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            .setNegativeButton("取消", null)
+                            .show()
+                    }
+                    2 -> {
+                        if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                            return@setItems
+                        }
+                        store.resetChildTodayStates(profile.id)
+                        KioskController.syncEnforcementPolicies(this)
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "清空孩子今日计时账本（${profile.name}）",
+                            "已清零该孩子今日累计已用时长与冷却时间"
+                        )
+                        Toast.makeText(this, "已清空「${profile.name}」今日已用时长与冷却", Toast.LENGTH_SHORT).show()
+                    }
+                    3 -> {
+                        if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                            return@setItems
+                        }
+                        com.tjz.padguard.security.ChildFaceStore.get(this).deleteProfile(profile.id)
+                        store.checkMultiChildLeaseTick(SystemClock.elapsedRealtime(), isInteractive = true)
+                        KioskController.syncEnforcementPolicies(this)
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "删除孩子人脸档案（${profile.name}）",
+                            "已从本地移除该孩子人脸特征"
+                        )
+                        renderCurrentSection()
+                        Toast.makeText(this, "已删除「${profile.name}」档案", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("关闭", null)
             .show()
     }
 

@@ -151,10 +151,12 @@ object RemoteRpcEngine {
                 val verifiedRule = allRulesMap[pr.packageName]
                 if (verifiedRule != null && verifiedRule.allowedInLauncher && pr.packageName != context.packageName) {
                     val remainMin = ((pr.expiresAtEpochSec - nowEpoch + 59L) / 60L).toInt().coerceAtLeast(1)
+                    val rawLabel = verifiedRule.appLabel.ifBlank { pr.appLabel }
+                    val displayLabel = if (pr.childName.isNotBlank()) "${pr.childName} · $rawLabel" else rawLabel
                     pendingArr.put(JSONObject().apply {
                         put("requestId", pr.requestId)
                         put("packageName", pr.packageName)
-                        put("label", verifiedRule.appLabel.ifBlank { pr.appLabel })
+                        put("label", displayLabel)
                         put("minutes", pr.requestedMinutes)
                         put("todayUsedMin", pr.todayUsedMinutes)
                         put("remainValidMin", remainMin)
@@ -234,11 +236,13 @@ object RemoteRpcEngine {
             is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
         }
         val remainMin = ((matched.expiresAtEpochSec - now + 59L) / 60L).toInt().coerceAtLeast(1)
+        val rawLabel = rule.appLabel.ifBlank { matched.appLabel }
+        val displayLabel = if (matched.childName.isNotBlank()) "${matched.childName} · $rawLabel" else rawLabel
         return JSONObject().apply {
             put("ok", true)
             put("requestId", matched.requestId)
             put("deviceModel", "${Build.BRAND} ${Build.MODEL}".trim())
-            put("label", rule.appLabel.ifBlank { matched.appLabel })
+            put("label", displayLabel)
             put("todayUsedMin", matched.todayUsedMinutes)
             put("remainValidMin", remainMin)
             put("defaultMinutes", 15)
@@ -269,11 +273,19 @@ object RemoteRpcEngine {
             is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
         }
         val finalMinutes = (if (overrideMin > 0) overrideMin else 15).coerceIn(5, 180)
-        val label = rule.appLabel.ifBlank { matched.appLabel }
-        store.grantTemporaryBonus(matched.packageName, finalMinutes, now, LocalDate.now(), excludeFromShared = excludeShared)
+        val rawLabel = rule.appLabel.ifBlank { matched.appLabel }
+        val childPrefix = if (matched.childName.isNotBlank()) "（${matched.childName}）" else ""
+        store.grantTemporaryBonus(
+            packageName = matched.packageName,
+            minutes = finalMinutes,
+            nowEpochSec = now,
+            today = LocalDate.now(),
+            excludeFromShared = excludeShared,
+            targetChildId = matched.childId.takeIf { it.isNotBlank() }
+        )
         AuditLogStore.get(context).logEvent(
             AuditEventType.POLICY_CHANGE,
-            "家长同意申请「$label」+${finalMinutes}分",
+            "家长同意申请$childPrefix「$rawLabel」+${finalMinutes}分",
             if (excludeShared) "通过远程审批放行（不计入共享时间）" else "通过远程审批放行",
             matched.packageName
         )
@@ -281,9 +293,9 @@ object RemoteRpcEngine {
         notifyRuntimeTick(context)
         return JSONObject().apply {
             put("ok", true)
-            put("label", label)
+            put("label", rawLabel)
             put("minutes", finalMinutes)
-            put("message", "已同意并放行「$label」$finalMinutes 分钟")
+            put("message", "已同意并放行$childPrefix「$rawLabel」$finalMinutes 分钟")
         }
     }
 

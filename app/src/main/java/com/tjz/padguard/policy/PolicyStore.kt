@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import com.tjz.padguard.engine.AppEvaluation
+import com.tjz.padguard.engine.MultiChildSessionPolicy
 import com.tjz.padguard.engine.NearTimeoutSimulator
 import com.tjz.padguard.engine.RuntimeStateMerger
 import com.tjz.padguard.engine.SessionStateMachine
@@ -14,6 +15,8 @@ import com.tjz.padguard.remote.LanRemoteServer
 import com.tjz.padguard.remote.MqttRemoteConfig
 import com.tjz.padguard.remote.PairedRemoteGrant
 import com.tjz.padguard.remote.WeChatPushConfig
+import com.tjz.padguard.security.ChildFaceProfile
+import com.tjz.padguard.security.ChildFaceStore
 import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.security.PinInputMode
 import com.tjz.padguard.security.SecurityQuestionManager
@@ -89,8 +92,10 @@ class PolicyStore private constructor(appContext: Context) {
     private var lastObservedElapsedMs: Long = -1L
     private var bootEpochOffsetBaselineMs: Long? = null
     private var stateResetGeneration: Long = 1L
+    private val childLeaseTracker = MultiChildSessionPolicy.ChildSessionLeaseTracker()
 
     data class TickStatesSnapshot(
+        val storageKey: String?,
         val resetGeneration: Long,
         val states: Map<String, AppRuntimeState>
     )
@@ -1369,8 +1374,89 @@ class PolicyStore private constructor(appContext: Context) {
         getAllStatesLocked()
     }
 
-    private fun getAllStatesLocked(): Map<String, AppRuntimeState> {
-        val raw = prefs.getString(KEY_STATES_JSON, null) ?: return emptyMap()
+    var multiChildModeEnabled: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_MULTI_CHILD_MODE_ENABLED, false) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putBoolean(KEY_MULTI_CHILD_MODE_ENABLED, value).apply()
+            childLeaseTracker.setActiveChild(null)
+            stateResetGeneration += 1L
+        }
+
+    fun isMultiChildEffective(): Boolean = synchronized(lock) {
+        prefs.getBoolean(KEY_MULTI_CHILD_MODE_ENABLED, false) &&
+            ChildFaceStore.get(storageContext).hasEnrolledChild()
+    }
+
+    fun getActiveChildProfile(): ChildFaceProfile? = synchronized(lock) {
+        if (!prefs.getBoolean(KEY_MULTI_CHILD_MODE_ENABLED, false)) return null
+        val faceStore = ChildFaceStore.get(storageContext)
+        val profiles = faceStore.getProfiles()
+        if (profiles.isEmpty()) return null
+        val ids = profiles.mapTo(linkedSetOf()) { it.id }
+        val effectiveId = MultiChildSessionPolicy.resolveEffectiveActiveChildId(
+            multiChildEnabled = true,
+            enrolledChildIds = ids,
+            rawActiveChildId = childLeaseTracker.currentRawActiveChildId()
+        ) ?: return null
+        profiles.firstOrNull { it.id == effectiveId }
+    }
+
+    fun isChildFaceCheckInRequired(): Boolean = synchronized(lock) {
+        val enabled = prefs.getBoolean(KEY_MULTI_CHILD_MODE_ENABLED, false)
+        if (!enabled) return false
+        val ids = ChildFaceStore.get(storageContext).enrolledChildIds()
+        MultiChildSessionPolicy.isChildFaceCheckInRequired(
+            multiChildEnabled = true,
+            enrolledChildIds = ids,
+            rawActiveChildId = childLeaseTracker.currentRawActiveChildId()
+        )
+    }
+
+    fun setActiveChild(childId: String?): Boolean = synchronized(lock) {
+        val validId = childId?.trim()?.takeIf {
+            it.isNotEmpty() && it in ChildFaceStore.get(storageContext).enrolledChildIds()
+        }
+        val changed = childLeaseTracker.setActiveChild(validId)
+        if (changed) {
+            stateResetGeneration += 1L
+        }
+        changed
+    }
+
+    fun onMultiChildScreenOff(nowElapsedMs: Long) = synchronized(lock) {
+        childLeaseTracker.onScreenOff(nowElapsedMs)
+    }
+
+    fun checkMultiChildLeaseTick(nowElapsedMs: Long, isInteractive: Boolean): Boolean = synchronized(lock) {
+        val enabled = prefs.getBoolean(KEY_MULTI_CHILD_MODE_ENABLED, false)
+        val ids = if (enabled) ChildFaceStore.get(storageContext).enrolledChildIds() else emptySet()
+        val effective = enabled && ids.isNotEmpty()
+        val expiredOrCleared = childLeaseTracker.checkTick(
+            nowElapsedMs = nowElapsedMs,
+            isInteractive = isInteractive,
+            multiChildEffective = effective,
+            enrolledChildIds = ids
+        )
+        if (expiredOrCleared) {
+            stateResetGeneration += 1L
+        }
+        expiredOrCleared
+    }
+
+    private fun resolveActiveStateStorageKeyLocked(): String? {
+        val enabled = prefs.getBoolean(KEY_MULTI_CHILD_MODE_ENABLED, false)
+        if (!enabled) return KEY_STATES_JSON
+        val ids = ChildFaceStore.get(storageContext).enrolledChildIds()
+        return MultiChildSessionPolicy.resolveStateStorageKey(
+            multiChildEnabled = true,
+            enrolledChildIds = ids,
+            rawActiveChildId = childLeaseTracker.currentRawActiveChildId()
+        )
+    }
+
+    private fun getStatesByStorageKeyLocked(storageKey: String?): Map<String, AppRuntimeState> {
+        if (storageKey == null) return emptyMap()
+        val raw = prefs.getString(storageKey, null) ?: return emptyMap()
         val result = linkedMapOf<String, AppRuntimeState>()
         runCatching {
             val obj = JSONObject(raw)
@@ -1385,37 +1471,53 @@ class PolicyStore private constructor(appContext: Context) {
         return result
     }
 
+    private fun persistStatesByStorageKeyLocked(storageKey: String?, states: Map<String, AppRuntimeState>) {
+        if (storageKey == null) return
+        val root = JSONObject()
+        states.forEach { (pkg, st) ->
+            root.put(pkg, st.toJson())
+        }
+        prefs.edit().putString(storageKey, root.toString()).apply()
+    }
+
+    private fun getAllStatesLocked(): Map<String, AppRuntimeState> {
+        return getStatesByStorageKeyLocked(resolveActiveStateStorageKeyLocked())
+    }
+
     fun saveStates(states: Map<String, AppRuntimeState>) = synchronized(lock) {
         persistStatesLocked(states)
     }
 
     private fun persistStatesLocked(states: Map<String, AppRuntimeState>) {
-        val root = JSONObject()
-        states.forEach { (pkg, st) ->
-            root.put(pkg, st.toJson())
-        }
-        prefs.edit().putString(KEY_STATES_JSON, root.toString()).apply()
+        persistStatesByStorageKeyLocked(resolveActiveStateStorageKeyLocked(), states)
     }
 
-    /** 供 UsageMonitorService 获取带重置代际的快照，用于后续原子增量提交 */
+    /** 供 UsageMonitorService 获取带存储桶与重置代际的快照，用于后续原子增量提交 */
     fun snapshotStatesForTick(): TickStatesSnapshot = synchronized(lock) {
+        val key = resolveActiveStateStorageKeyLocked()
         TickStatesSnapshot(
+            storageKey = key,
             resetGeneration = stateResetGeneration,
-            states = getAllStatesLocked()
+            states = getStatesByStorageKeyLocked(key)
         )
     }
 
     /**
      * 原子提交本轮计时增量：
-     * - 若评估期间发生过重置/还原/模拟（resetGeneration 变化），丢弃过期写入返回 false；
+     * - 若评估期间发生过重置/还原/模拟或活跃孩子切换（storageKey / resetGeneration 变化），丢弃过期写入返回 false；
      * - 仅局部合并 changedEntries，并保留并发授予的临时加时，绝不覆盖未触及 key。
      */
     fun commitTickStates(
         baseResetGeneration: Long,
         changedEntries: Map<String, AppRuntimeState>,
-        previousSnapshots: Map<String, AppRuntimeState?>
+        previousSnapshots: Map<String, AppRuntimeState?>,
+        expectedStorageKey: String? = null
     ): Boolean = synchronized(lock) {
-        val latest = getAllStatesLocked()
+        val activeKey = resolveActiveStateStorageKeyLocked() ?: return@synchronized false
+        if (expectedStorageKey != null && expectedStorageKey != activeKey) {
+            return@synchronized false
+        }
+        val latest = getStatesByStorageKeyLocked(activeKey)
         val res = RuntimeStateMerger.mergeTickChanges(
             latestPersisted = latest,
             baseResetGeneration = baseResetGeneration,
@@ -1424,7 +1526,7 @@ class PolicyStore private constructor(appContext: Context) {
             previousSnapshots = previousSnapshots
         )
         if (res.persistedAny) {
-            persistStatesLocked(res.mergedStates)
+            persistStatesByStorageKeyLocked(activeKey, res.mergedStates)
         }
         res.persistedAny
     }
@@ -1477,6 +1579,7 @@ class PolicyStore private constructor(appContext: Context) {
         } else 0L
         val effectiveSchedule = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
         val frozenNow = isDeviceFrozenEffective(nowEpochSec)
+        val childMissing = isChildFaceCheckInRequired()
 
         var eval = SessionStateMachine.evaluateWithOverrides(
             packageName = rule.packageName,
@@ -1488,6 +1591,7 @@ class PolicyStore private constructor(appContext: Context) {
             sleepSchedule = getSleepSchedule(),
             sleepBypassUntilEpochSec = sleepBypassUntilEpochSec,
             deviceFrozen = frozenNow,
+            childIdentityMissing = childMissing,
             singleFocusActive = singleFocus.active,
             singleFocusPackage = singleFocus.packageName,
             singleFocusLabel = singleFocus.appLabel,
@@ -1539,9 +1643,22 @@ class PolicyStore private constructor(appContext: Context) {
         minutes: Int,
         nowEpochSec: Long,
         today: LocalDate,
-        excludeFromShared: Boolean = false
+        excludeFromShared: Boolean = false,
+        targetChildId: String? = null
     ) = synchronized(lock) {
         if (isDeviceFrozenEffective(nowEpochSec)) return@synchronized
+        val storageKey: String = if (isMultiChildEffective()) {
+            val ids = ChildFaceStore.get(storageContext).enrolledChildIds()
+            val chosenChildId = targetChildId?.trim()?.takeIf { it.isNotEmpty() && it in ids }
+                ?: MultiChildSessionPolicy.resolveEffectiveActiveChildId(
+                    multiChildEnabled = true,
+                    enrolledChildIds = ids,
+                    rawActiveChildId = childLeaseTracker.currentRawActiveChildId()
+                ) ?: return@synchronized
+            MultiChildSessionPolicy.childStateStorageKey(chosenChildId)
+        } else {
+            KEY_STATES_JSON
+        }
         val rule = getAllRules()[packageName]
         val category = rule?.let { getCategoryMap()[it.categoryId] }
         val stateKey = if (rule != null) stateKeyFor(rule, category) else packageName
@@ -1549,7 +1666,7 @@ class PolicyStore private constructor(appContext: Context) {
             .atStartOfDay(java.time.ZoneId.systemDefault())
             .toEpochSecond()
         val updated = com.tjz.padguard.engine.TemporaryBonusPolicy.applyBoundedBonusGrant(
-            states = getAllStatesLocked(),
+            states = getStatesByStorageKeyLocked(storageKey),
             packageName = packageName,
             stateKey = stateKey,
             minutes = minutes,
@@ -1559,7 +1676,14 @@ class PolicyStore private constructor(appContext: Context) {
             excludeFromShared = excludeFromShared,
             deviceFrozen = false
         )
-        persistStatesLocked(updated)
+        persistStatesByStorageKeyLocked(storageKey, updated)
+    }
+
+    fun resetChildTodayStates(childId: String) = synchronized(lock) {
+        val clean = childId.trim()
+        if (clean.isEmpty()) return@synchronized
+        stateResetGeneration += 1L
+        prefs.edit().putString(MultiChildSessionPolicy.childStateStorageKey(clean), "{}").apply()
     }
 
     // ---- 孩子端微信加时待审批单队列（一次性单号 + 15 分钟过期） ----
@@ -1576,7 +1700,9 @@ class PolicyStore private constructor(appContext: Context) {
         appLabel: String,
         requestedMinutes: Int,
         todayUsedMinutes: Int,
-        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+        childId: String = "",
+        childName: String = ""
     ): com.tjz.padguard.remote.PendingBonusRequest = synchronized(lock) {
         val existing = getPendingBonusRequests(nowEpochSec)
         val (updated, created) = com.tjz.padguard.remote.PendingBonusRequestLedger.upsertRequest(
@@ -1585,7 +1711,9 @@ class PolicyStore private constructor(appContext: Context) {
             appLabel = appLabel,
             requestedMinutes = requestedMinutes,
             todayUsedMinutes = todayUsedMinutes,
-            nowEpochSec = nowEpochSec
+            nowEpochSec = nowEpochSec,
+            childId = childId,
+            childName = childName
         )
         prefs.edit()
             .putString(
@@ -1731,11 +1859,14 @@ class PolicyStore private constructor(appContext: Context) {
 
     fun clearAllTodayStates() = synchronized(lock) {
         stateResetGeneration += 1L
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(KEY_STATES_JSON, "{}")
             .remove(KEY_SIMULATION_BACKUP_JSON)
             .remove(KEY_SIMULATION_BACKUP_DATE)
-            .apply()
+        ChildFaceStore.get(storageContext).getProfiles().forEach { child ->
+            editor.putString(MultiChildSessionPolicy.childStateStorageKey(child.id), "{}")
+        }
+        editor.apply()
     }
 
     companion object {
@@ -1787,6 +1918,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_CATEGORIES_JSON = "categories_json"
         private const val KEY_RULES_JSON = "app_rules_json"
         private const val KEY_STATES_JSON = "app_states_json"
+        private const val KEY_MULTI_CHILD_MODE_ENABLED = "multi_child_mode_enabled"
         private const val KEY_SIMULATION_BACKUP_JSON = "debug_simulation_backup_states_json"
         private const val KEY_SIMULATION_BACKUP_DATE = "debug_simulation_backup_date"
         private const val KEY_CLOCK_APP_ENABLED = "clock_app_launch_enabled"

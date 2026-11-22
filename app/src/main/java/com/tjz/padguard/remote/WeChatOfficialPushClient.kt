@@ -689,12 +689,16 @@ object WeChatOfficialPushClient {
             return
         }
         val verifiedLabel = verifiedRule.appLabel.ifBlank { appLabel }
+        val activeChild = store.getActiveChildProfile()
+        val displayChildPrefix = if (activeChild != null) "「${activeChild.name}」" else "孩子"
         val pendingReq = store.createPendingBonusRequest(
             packageName = verifiedRule.packageName,
             appLabel = verifiedLabel,
             requestedMinutes = 15,
             todayUsedMinutes = todayUsedMinutes,
-            nowEpochSec = nowSec
+            nowEpochSec = nowSec,
+            childId = activeChild?.id.orEmpty(),
+            childName = activeChild?.name.orEmpty()
         )
         // 立即确保后台 MQTT 通道在线订阅，哪怕家长此前未手动打开远程控制总开关也能秒收家长审批回执
         com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(appCtx)
@@ -705,7 +709,7 @@ object WeChatOfficialPushClient {
             val res = dispatchNotificationSync(
                 context = appCtx,
                 cfg = cfg,
-                title = "孩子申请临时解锁「$verifiedLabel」",
+                title = "${displayChildPrefix}申请临时解锁「$verifiedLabel」",
                 detail = "今日已用 ${pendingReq.todayUsedMinutes} 分钟 · 点本卡片即可选择放行时长并一键同意（15 分钟有效；iLink 也可回复「同意 15」或「拒绝」）。",
                 consoleBaseUrl = consoleUrl,
                 wxQuickTicket = wxTicket
@@ -713,7 +717,7 @@ object WeChatOfficialPushClient {
             if (res.isSuccess) {
                 AuditLogStore.get(appCtx).logEvent(
                     AuditEventType.POLICY_CHANGE,
-                    "孩子发起微信解锁申请「$verifiedLabel」",
+                    "${displayChildPrefix}发起微信解锁申请「$verifiedLabel」",
                     "已生成 15 分钟有效单次待批单并通知家长选择放行时长",
                     verifiedRule.packageName
                 )
