@@ -22,7 +22,8 @@ class MqttBruteForceGuard(
     private var availableTokens: Double = maxDecryptPerSec.toDouble()
     private var lastRefillMs: Long = 0L
 
-    private val anomalyTimestampsMs = ArrayDeque<Long>()
+    private val bucketCounts = IntArray(ANOMALY_BUCKET_COUNT)
+    private val bucketEpochTenSec = LongArray(ANOMALY_BUCKET_COUNT) { Long.MIN_VALUE }
     private var lastAlertSentAtMs: Long = 0L
 
     private val grantStates = LinkedHashMap<String, GrantGuardState>()
@@ -53,19 +54,35 @@ class MqttBruteForceGuard(
     }
 
     /**
-     * 记录一次非法报文或超速丢弃；返回 true 表示 1 分钟内异常超过阈值且到达节流告警窗口（仅发告警，不断连）。
+     * 记录一次非法报文或超速丢弃；使用 6x10s 固定环形分桶（O(1) 时间与常数内存，零动态分配）。
+     * 返回 true 表示 1 分钟内异常超过阈值且到达节流告警窗口（仅发告警，不断连）。
      */
     @Synchronized
     fun recordAnomalyAndShouldAlert(nowMs: Long): Boolean {
-        val cutoff = nowMs - 60_000L
-        while (anomalyTimestampsMs.isNotEmpty() && anomalyTimestampsMs.first() < cutoff) {
-            anomalyTimestampsMs.removeFirst()
+        val currentEpochTenSec = Math.floorDiv(nowMs, BUCKET_DURATION_MS)
+        val idx = Math.floorMod(currentEpochTenSec, ANOMALY_BUCKET_COUNT)
+        if (bucketEpochTenSec[idx] != currentEpochTenSec) {
+            bucketEpochTenSec[idx] = currentEpochTenSec
+            bucketCounts[idx] = 0
         }
-        anomalyTimestampsMs.addLast(nowMs)
-        if (anomalyTimestampsMs.size >= anomalyThresholdPerMin) {
-            if (lastAlertSentAtMs == 0L || (nowMs - lastAlertSentAtMs) >= alertCooldownMs) {
+        if (bucketCounts[idx] < Int.MAX_VALUE) {
+            bucketCounts[idx] += 1
+        }
+
+        var totalInWindow = 0L
+        val minValidEpoch = currentEpochTenSec - (ANOMALY_BUCKET_COUNT - 1)
+        for (i in 0 until ANOMALY_BUCKET_COUNT) {
+            if (bucketEpochTenSec[i] in minValidEpoch..currentEpochTenSec) {
+                totalInWindow += bucketCounts[i].toLong()
+            }
+        }
+        if (totalInWindow >= anomalyThresholdPerMin.toLong()) {
+            if (lastAlertSentAtMs == 0L || nowMs < lastAlertSentAtMs || (nowMs - lastAlertSentAtMs) >= alertCooldownMs) {
                 lastAlertSentAtMs = nowMs
-                anomalyTimestampsMs.clear()
+                for (i in 0 until ANOMALY_BUCKET_COUNT) {
+                    bucketCounts[i] = 0
+                    bucketEpochTenSec[i] = Long.MIN_VALUE
+                }
                 return true
             }
         }
@@ -114,5 +131,7 @@ class MqttBruteForceGuard(
         const val DEFAULT_ALERT_COOLDOWN_MS = 10 * 60 * 1000L
         const val DEFAULT_MAX_GRANT_FAILURES = 5
         const val DEFAULT_GRANT_FREEZE_MS = 10 * 60 * 1000L
+        private const val ANOMALY_BUCKET_COUNT = 6
+        private const val BUCKET_DURATION_MS = 10_000L
     }
 }

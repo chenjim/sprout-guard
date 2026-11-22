@@ -81,22 +81,84 @@ class ParentAuthSessionManagerTest {
         assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.ENABLE_PERMANENT_UNLOCK, t0 + 1_000L))
         assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.RELEASE_DEVICE_OWNER, t0 + 1_000L))
 
-        // 通过密码重验签发绑定 CHANGE_PIN 的 60 秒短期票据
+        // 通过密码重验签发绑定 CHANGE_PIN 的 3 分钟短期票据
         mgr.grantStepUpToken(HighRiskAction.CHANGE_PIN, t0 + 2_000L)
         assertTrue(mgr.canExecuteHighRiskAction(HighRiskAction.CHANGE_PIN, t0 + 10_000L))
+        assertTrue(mgr.canExecuteHighRiskAction(HighRiskAction.CHANGE_PIN, t0 + 62_001L))
         // 动作隔离：CHANGE_PIN 票据绝不能用于 RELEASE_DEVICE_OWNER 或 MANAGE_REMOTE_SECRET
         assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.RELEASE_DEVICE_OWNER, t0 + 10_000L))
         assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.MANAGE_REMOTE_SECRET, t0 + 10_000L))
 
-        // 超过 60 秒票据自动失效
-        assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.CHANGE_PIN, t0 + 62_001L))
+        // 超过 3 分钟（180 秒）票据自动失效
+        assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.CHANGE_PIN, t0 + 182_000L))
 
         // 重新签发票据后调用 bumpCredentialEpoch()：所有内存会话与高危票据必须立即全部作废
-        mgr.grantStepUpToken(HighRiskAction.MANAGE_TOTP_SECRET, t0 + 65_000L)
-        assertTrue(mgr.canExecuteHighRiskAction(HighRiskAction.MANAGE_TOTP_SECRET, t0 + 66_000L))
+        mgr.grantStepUpToken(HighRiskAction.MANAGE_TOTP_SECRET, t0 + 185_000L)
+        assertTrue(mgr.canExecuteHighRiskAction(HighRiskAction.MANAGE_TOTP_SECRET, t0 + 186_000L))
 
         mgr.bumpCredentialEpoch()
-        assertFalse(mgr.isParentExemptNow(t0 + 66_500L))
-        assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.MANAGE_TOTP_SECRET, t0 + 66_500L))
+        assertFalse(mgr.isParentExemptNow(t0 + 186_500L))
+        assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.MANAGE_TOTP_SECRET, t0 + 186_500L))
+    }
+
+    @Test
+    fun stepUpTokenConsumeIsSingleUseAndCappedBySessionHardDeadline() {
+        val mgr = ParentAuthSessionManager(initialEpoch = 1L)
+        val t0 = 500_000L
+
+        mgr.grantSession(t0)
+        mgr.grantStepUpToken(HighRiskAction.MANAGE_PARENT_FACE, t0 + 1_000L)
+        assertTrue(mgr.consumeHighRiskAction(HighRiskAction.MANAGE_PARENT_FACE, t0 + 30_000L))
+        // 一次性消费：同一票据严禁重复消费
+        assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.MANAGE_PARENT_FACE, t0 + 30_001L))
+        assertFalse(mgr.consumeHighRiskAction(HighRiskAction.MANAGE_PARENT_FACE, t0 + 30_001L))
+
+        // 保持会话活跃至第 19 分钟后签发票据，票据过期时间仍受 20 分钟硬上限截断
+        for (min in 4..16 step 4) {
+            mgr.onUserInteraction(t0 + min * 60_000L)
+        }
+        val t19m = t0 + 19 * 60_000L
+        mgr.onUserInteraction(t19m)
+        mgr.grantStepUpToken(HighRiskAction.RELEASE_DEVICE_OWNER, t19m)
+        assertTrue(mgr.canExecuteHighRiskAction(HighRiskAction.RELEASE_DEVICE_OWNER, t19m + 30_000L))
+        assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.RELEASE_DEVICE_OWNER, t0 + 20 * 60_000L))
+    }
+
+    @Test
+    fun stepUpTokenRequiresActiveExemptSessionAndClearsOnPauseOrRevoke() {
+        val mgr = ParentAuthSessionManager(initialEpoch = 1L)
+        val t0 = 800_000L
+
+        // 未建立有效家长会话时，禁止执行或消费高危动作
+        mgr.grantStepUpToken(HighRiskAction.CHANGE_PIN, t0)
+        assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.CHANGE_PIN, t0 + 100L))
+        assertFalse(mgr.consumeHighRiskAction(HighRiskAction.CHANGE_PIN, t0 + 100L))
+
+        // 无宽限切后台时，canExecute/consume 返回 false 并清空残留票据（回前台也不可复用）
+        mgr.grantSession(t0)
+        mgr.grantStepUpToken(HighRiskAction.CHANGE_PIN, t0 + 1_000L)
+        mgr.onPagePaused(t0 + 5_000L)
+        assertFalse(mgr.canExecuteHighRiskAction(HighRiskAction.CHANGE_PIN, t0 + 6_000L))
+        assertTrue(mgr.onPageResumed(t0 + 7_000L))
+        assertFalse(mgr.consumeHighRiskAction(HighRiskAction.CHANGE_PIN, t0 + 7_500L))
+
+        // 内部子页 3 秒切换与外部 SAF 3 分钟宽限期内可消费，超期后失败并清理
+        mgr.grantStepUpToken(HighRiskAction.MANAGE_PARENT_FACE, t0 + 10_000L)
+        mgr.markInternalNavigation(t0 + 10_500L)
+        mgr.onPagePaused(t0 + 10_600L)
+        assertTrue(mgr.consumeHighRiskAction(HighRiskAction.MANAGE_PARENT_FACE, t0 + 12_000L))
+
+        assertTrue(mgr.onPageResumed(t0 + 13_000L))
+        mgr.grantStepUpToken(HighRiskAction.IMPORT_CONFIG_BACKUP, t0 + 14_000L)
+        mgr.grantExternalSettingsGrace(t0 + 14_500L)
+        mgr.onPagePaused(t0 + 14_600L)
+        assertTrue(mgr.canExecuteHighRiskAction(HighRiskAction.IMPORT_CONFIG_BACKUP, t0 + 120_000L))
+        assertTrue(mgr.consumeHighRiskAction(HighRiskAction.IMPORT_CONFIG_BACKUP, t0 + 120_500L))
+
+        // revokeSession 立即清空票据
+        assertTrue(mgr.onPageResumed(t0 + 130_000L))
+        mgr.grantStepUpToken(HighRiskAction.ENABLE_PERMANENT_UNLOCK, t0 + 131_000L)
+        mgr.revokeSession()
+        assertFalse(mgr.consumeHighRiskAction(HighRiskAction.ENABLE_PERMANENT_UNLOCK, t0 + 131_500L))
     }
 }

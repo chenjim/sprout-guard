@@ -125,4 +125,26 @@ class FaceLivenessVerifierTest {
         assertTrue(tracker.isLockedOut(1_100L))
         assertFalse(tracker.isLockedOut(1_341L))
     }
+
+    @Test
+    fun startSessionResetsBlinkAndMatchStateOnBackgroundPause() {
+        val verifier = FaceLivenessVerifier(requireBlinkLiveness = true)
+        verifier.startSession(1_000L)
+
+        performBlinkWithoutMatch(verifier, 1_100L, trackingId = 11)
+        assertEquals(BlinkStage.BLINK_REOPENED, verifier.blinkStage)
+        assertEquals(11, verifier.activeTrackingId)
+
+        // 模拟 Activity.onPause() 重置活体会话
+        verifier.startSession(2_000L)
+        assertEquals(BlinkStage.INIT, verifier.blinkStage)
+        assertNull(verifier.activeTrackingId)
+        assertEquals(0, verifier.consecutiveMatchedFrames)
+
+        // 恢复前台后若未重新眨眼，即使高分匹配也绝不能直接放行
+        val attempt = verifier.onFrame(2_150L, 1, 11, true, 0.92f, 0.92f) {
+            MatchCandidate(matched = true, score = 0.97f, profileId = "dad", profileName = "爸爸")
+        }
+        assertFalse(attempt is Outcome.Verified)
+    }
 }

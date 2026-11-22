@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 方案 B（收纳于高级展开区）：微信官方 iLink Bot（Clawbot 同款双向长轮询通道）
@@ -35,6 +36,7 @@ class WeChatIlinkBotClient(private val appContext: Context) {
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
+        activeClient = this
         workerThread = Thread {
             runLoop()
         }.apply {
@@ -49,92 +51,150 @@ class WeChatIlinkBotClient(private val appContext: Context) {
         isConnected = false
         lastStatusText = "已停止"
         activeConfigSignature = ""
+        if (activeClient === this) {
+            activeClient = null
+        }
+        notifyConfigChanged()
         workerThread?.interrupt()
         workerThread = null
     }
 
     fun restart() {
         stop()
+        notifyConfigChanged()
         start()
     }
 
     private fun runLoop() {
         var backoffMs = 3000L
-        while (running.get()) {
-            val store = PolicyStore.get(appContext)
-            val bot = store.getWeChatPushConfig().ilinkBot
-            if (!bot.isActive()) {
-                isConnected = false
-                lastStatusText = "未启用"
-                break
-            }
-            activeConfigSignature = "${bot.botToken}:${bot.boundUserId}:${bot.effectiveBaseUrl()}"
-            try {
-                lastStatusText = "长轮询监听中..."
-                val headers = buildAuthHeaders(bot.botToken)
-                val reqBody = "{" +
-                    "\"get_updates_buf\":\"${WeChatOfficialPushClient.escapeJson(bot.syncCursor)}\"," +
-                    "\"base_info\":{\"channel_version\":\"$CHANNEL_VERSION\"}" +
-                    "}"
-                val resp = WeChatOfficialPushClient.httpPostJson(
-                    urlStr = "${bot.effectiveBaseUrl()}/ilink/bot/getupdates",
-                    bodyJson = reqBody,
-                    headers = headers,
-                    readTimeoutMs = 40_000
-                )
-                isConnected = true
-                backoffMs = 3000L
-                val root = JSONObject(resp)
-                val ret = root.optInt("ret", 0)
-                if (ret == -14) {
-                    lastStatusText = "会话已失效，请在高级设置重新扫码绑定"
-                    backoffMs = 30_000L
-                } else if (ret != 0) {
-                    lastStatusText = "微信通道返回 ret=$ret，重试中"
-                } else {
-                    lastStatusText = "已连通（${bot.parentName}）"
-                    val nextBuf = root.optString("get_updates_buf", "")
-                    if (nextBuf.isNotBlank() && nextBuf != bot.syncCursor) {
-                        val latest = store.getWeChatPushConfig()
-                        store.saveWeChatPushConfig(
-                            latest.copy(ilinkBot = latest.ilinkBot.copy(syncCursor = nextBuf))
+        try {
+            while (running.get()) {
+                val store = PolicyStore.get(appContext)
+                val bot = store.getWeChatPushConfig().ilinkBot
+                if (!bot.isActive()) {
+                    isConnected = false
+                    lastStatusText = "未启用"
+                    break
+                }
+                activeConfigSignature = "${bot.botToken}:${bot.boundUserId}:${bot.effectiveBaseUrl()}"
+                val reqGen = currentGeneration()
+                val reqToken = bot.botToken
+                val reqBoundUser = bot.boundUserId
+                try {
+                    lastStatusText = "长轮询监听中..."
+                    val headers = buildAuthHeaders(reqToken)
+                    val reqBody = "{" +
+                        "\"get_updates_buf\":\"${WeChatOfficialPushClient.escapeJson(bot.syncCursor)}\"," +
+                        "\"base_info\":{\"channel_version\":\"$CHANNEL_VERSION\"}" +
+                        "}"
+                    val resp = WeChatOfficialPushClient.httpPostJson(
+                        urlStr = "${bot.effectiveBaseUrl()}/ilink/bot/getupdates",
+                        bodyJson = reqBody,
+                        headers = headers,
+                        readTimeoutMs = 40_000
+                    )
+                    val latestAfterResp = store.getWeChatPushConfig().ilinkBot
+                    if (!shouldProcessIlinkResponse(
+                            isRunning = running.get(),
+                            reqGen = reqGen,
+                            currentGen = currentGeneration(),
+                            reqToken = reqToken,
+                            reqBoundUserId = reqBoundUser,
+                            latestBot = latestAfterResp
                         )
+                    ) {
+                        isConnected = false
+                        lastStatusText = "配置已变更，已丢弃过期响应"
+                        break
                     }
-                    val msgs = root.optJSONArray("msgs")
-                    if (msgs != null) {
-                        for (i in 0 until msgs.length()) {
-                            val msg = msgs.optJSONObject(i) ?: continue
-                            handleInboundMessage(store, msg)
+                    isConnected = true
+                    backoffMs = 3000L
+                    val root = JSONObject(resp)
+                    val ret = root.optInt("ret", 0)
+                    if (ret == -14) {
+                        lastStatusText = "会话已失效，请在高级设置重新扫码绑定"
+                        backoffMs = 30_000L
+                    } else if (ret != 0) {
+                        lastStatusText = "微信通道返回 ret=$ret，重试中"
+                    } else {
+                        lastStatusText = "已连通（${latestAfterResp.parentName}）"
+                        val nextBuf = root.optString("get_updates_buf", "")
+                        if (nextBuf.isNotBlank() && nextBuf != latestAfterResp.syncCursor) {
+                            val latest = store.getWeChatPushConfig()
+                            if (shouldProcessIlinkResponse(
+                                    isRunning = running.get(),
+                                    reqGen = reqGen,
+                                    currentGen = currentGeneration(),
+                                    reqToken = reqToken,
+                                    reqBoundUserId = reqBoundUser,
+                                    latestBot = latest.ilinkBot
+                                )
+                            ) {
+                                store.saveWeChatPushConfig(
+                                    latest.copy(ilinkBot = latest.ilinkBot.copy(syncCursor = nextBuf))
+                                )
+                            }
+                        }
+                        val msgs = root.optJSONArray("msgs")
+                        if (msgs != null) {
+                            for (i in 0 until msgs.length()) {
+                                if (!running.get() || reqGen != currentGeneration()) break
+                                val msg = msgs.optJSONObject(i) ?: continue
+                                handleInboundMessage(store, msg, reqGen, reqToken, reqBoundUser)
+                            }
                         }
                     }
+                } catch (_: SocketTimeoutException) {
+                    if (!running.get() || reqGen != currentGeneration()) break
+                    isConnected = true
+                    lastStatusText = "已连通（${bot.parentName}）"
+                    continue
+                } catch (e: Throwable) {
+                    if (!running.get() || reqGen != currentGeneration()) break
+                    isConnected = false
+                    lastStatusText = "重连中（${e.message?.take(24) ?: "网络波动"}）"
                 }
-            } catch (_: SocketTimeoutException) {
-                isConnected = true
-                lastStatusText = "已连通（${bot.parentName}）"
-                continue
-            } catch (e: Throwable) {
-                isConnected = false
-                lastStatusText = "重连中（${e.message?.take(24) ?: "网络波动"}）"
-            }
 
-            if (!running.get()) break
-            try {
-                Thread.sleep(backoffMs)
-            } catch (_: InterruptedException) {
-                break
+                if (!running.get() || reqGen != currentGeneration()) break
+                try {
+                    Thread.sleep(backoffMs)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
             }
-            backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
+        } finally {
+            running.set(false)
+            isConnected = false
+            if (activeClient === this) {
+                activeClient = null
+            }
         }
     }
 
-    private fun handleInboundMessage(store: PolicyStore, msg: JSONObject) {
+    private fun handleInboundMessage(
+        store: PolicyStore,
+        msg: JSONObject,
+        reqGen: Long,
+        reqToken: String,
+        reqBoundUser: String
+    ) {
         val msgType = msg.optInt("message_type", 0)
         if (msgType != 1) return
         val fromUser = msg.optString("from_user_id", "").trim()
         val ctxToken = msg.optString("context_token", "").trim()
         val latestCfg = store.getWeChatPushConfig()
         val bot = latestCfg.ilinkBot
-        if (bot.boundUserId.isNotBlank() && fromUser.isNotBlank() && fromUser != bot.boundUserId) {
+        if (!shouldAcceptIlinkInboundMessage(
+                isRunning = running.get(),
+                reqGen = reqGen,
+                currentGen = currentGeneration(),
+                reqToken = reqToken,
+                reqBoundUserId = reqBoundUser,
+                latestBot = bot,
+                fromUserId = fromUser
+            )
+        ) {
             return
         }
         val updatedBot = if (ctxToken.isNotBlank()) {
@@ -197,6 +257,60 @@ class WeChatIlinkBotClient(private val appContext: Context) {
         const val CHANNEL_VERSION = "1.0.2"
         const val DEFAULT_BASE_URL = WeChatIlinkBotConfig.DEFAULT_BASE_URL
         private val rng = SecureRandom()
+        private val configGeneration = AtomicLong(1L)
+        @Volatile
+        private var activeClient: WeChatIlinkBotClient? = null
+
+        fun currentGeneration(): Long = configGeneration.get()
+
+        fun notifyConfigChanged() {
+            configGeneration.incrementAndGet()
+            val client = activeClient ?: return
+            val latestBot = runCatching {
+                PolicyStore.get(client.appContext).getWeChatPushConfig().ilinkBot
+            }.getOrNull()
+            val latestSig = if (latestBot != null && latestBot.isActive()) {
+                "${latestBot.botToken}:${latestBot.boundUserId}:${latestBot.effectiveBaseUrl()}"
+            } else {
+                ""
+            }
+            if (latestBot == null || !latestBot.isActive() || latestSig != client.activeConfigSignature) {
+                activeClient = null
+                client.stop()
+            }
+        }
+
+        fun shouldProcessIlinkResponse(
+            isRunning: Boolean,
+            reqGen: Long,
+            currentGen: Long,
+            reqToken: String,
+            reqBoundUserId: String,
+            latestBot: WeChatIlinkBotConfig
+        ): Boolean {
+            if (!isRunning) return false
+            if (reqGen != currentGen) return false
+            if (!latestBot.isActive()) return false
+            if (latestBot.botToken != reqToken) return false
+            if (latestBot.boundUserId != reqBoundUserId) return false
+            return true
+        }
+
+        fun shouldAcceptIlinkInboundMessage(
+            isRunning: Boolean,
+            reqGen: Long,
+            currentGen: Long,
+            reqToken: String,
+            reqBoundUserId: String,
+            latestBot: WeChatIlinkBotConfig,
+            fromUserId: String
+        ): Boolean {
+            if (!shouldProcessIlinkResponse(isRunning, reqGen, currentGen, reqToken, reqBoundUserId, latestBot)) {
+                return false
+            }
+            val cleanFrom = fromUserId.trim()
+            return cleanFrom.isNotBlank() && cleanFrom == latestBot.boundUserId
+        }
 
         private fun randomWechatUin(): String {
             val v = (rng.nextInt() and 0x7FFFFFFF).toLong() + 100_000L

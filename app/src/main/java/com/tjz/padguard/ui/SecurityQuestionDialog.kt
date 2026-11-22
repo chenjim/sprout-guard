@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.AdapterView
@@ -22,6 +23,7 @@ import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.remote.WeChatOfficialPushClient
+import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.security.SecurityQuestionManager
 
 /**
@@ -36,6 +38,7 @@ object SecurityQuestionDialog {
         context: Context,
         store: PolicyStore,
         mandatoryReason: String? = null,
+        requireStepUpConsume: Boolean = false,
         onSaved: () -> Unit
     ) {
         val density = context.resources.displayMetrics.density
@@ -200,6 +203,21 @@ object SecurityQuestionDialog {
                     tvError.text = err2
                     return@setOnClickListener
                 }
+                if (requireStepUpConsume) {
+                    val consumed = ParentAuthSessionManager.global.consumeHighRiskAction(
+                        ParentAuthSessionManager.HighRiskAction.CHANGE_SECURITY_QUESTIONS,
+                        SystemClock.elapsedRealtime()
+                    )
+                    if (!consumed) {
+                        dialog.dismiss()
+                        Toast.makeText(
+                            context,
+                            "安全验证已过期，请重新验证当前家长密码",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@setOnClickListener
+                    }
+                }
 
                 val entries = listOf(
                     SecurityQuestionManager.createEntry(qid1, qtext1, et1.text.toString()),
@@ -305,6 +323,7 @@ object SecurityQuestionDialog {
                             store = store,
                             isInitialSetup = false,
                             titleOverride = "验证通过 · 请设置新的家长密码",
+                            requireStepUpConsume = false,
                             onSaved = onPinResetSuccess
                         )
                     }

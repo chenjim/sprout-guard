@@ -54,7 +54,18 @@ object WeChatPushUiHelper {
         fun dp(v: Int) = (v * density + 0.5f).toInt()
 
         var cfg = store.getWeChatPushConfig()
+        var lastSavedIlink = cfg.ilinkBot
         var showAdvancedIlink = cfg.ilinkBot.isBound()
+
+        fun saveWeChatConfig(nextCfg: WeChatPushConfig, forceNotifyIlink: Boolean = false) {
+            store.saveWeChatPushConfig(nextCfg)
+            if (forceNotifyIlink || nextCfg.ilinkBot != lastSavedIlink) {
+                lastSavedIlink = nextCfg.ilinkBot
+                WeChatIlinkBotClient.notifyConfigChanged()
+            } else {
+                lastSavedIlink = nextCfg.ilinkBot
+            }
+        }
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -342,7 +353,7 @@ object WeChatPushUiHelper {
                         setPadding(dp(10), dp(4), dp(6), dp(4))
                         setOnClickListener {
                             cfg = collectCurrentConfig().removeParent(p.openId)
-                            store.saveWeChatPushConfig(cfg)
+                            saveWeChatConfig(cfg)
                             onConfigChanged()
                             refreshView()
                             Toast.makeText(activity, "已解绑「${p.name}」", Toast.LENGTH_SHORT).show()
@@ -381,7 +392,7 @@ object WeChatPushUiHelper {
 
         btnScanBind.setOnClickListener {
             cfg = collectCurrentConfig()
-            store.saveWeChatPushConfig(cfg)
+            saveWeChatConfig(cfg)
             if (!cfg.hasOfficialCredentials()) {
                 showSandboxCredentialsDialog(activity, store) { updated ->
                     cfg = updated
@@ -401,7 +412,7 @@ object WeChatPushUiHelper {
 
         btnSyncFollowers.setOnClickListener {
             cfg = collectCurrentConfig()
-            store.saveWeChatPushConfig(cfg)
+            saveWeChatConfig(cfg)
             if (!cfg.hasOfficialCredentials()) {
                 Toast.makeText(activity, "请先配置微信官方测试号 AppID / AppSecret", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
@@ -433,38 +444,68 @@ object WeChatPushUiHelper {
                         ).show()
                         return@runOnUiThread
                     }
-                    val nowSec = System.currentTimeMillis() / 1000L
-                    var updated = store.getWeChatPushConfig()
-                    var added = 0
-                    for (oid in openIds) {
-                        if (updated.parents.none { it.openId == oid }) {
-                            val label = when (updated.parents.size) {
-                                0 -> "爸爸"
-                                1 -> "妈妈"
-                                else -> "家长${updated.parents.size + 1}"
-                            }
-                            updated = updated.upsertParent(oid, label, nowSec)
-                            added += 1
-                        }
-                    }
-                    if (added > 0) {
-                        updated = updated.copy(enabled = true)
-                        store.saveWeChatPushConfig(updated)
-                        cfg = updated
-                        swEnabled.isChecked = true
-                        onConfigChanged()
-                        refreshView()
-                        Toast.makeText(activity, "已自动同步 $added 位已关注家长！", Toast.LENGTH_LONG).show()
-                    } else {
+                    val currentCfg = store.getWeChatPushConfig()
+                    val boundIds = currentCfg.parents.map { it.openId }.toSet()
+                    val unboundIds = openIds.distinct().filter { it !in boundIds }
+                    if (unboundIds.isEmpty()) {
                         Toast.makeText(activity, "全部 ${openIds.size} 位关注者均已在绑定列表中", Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
                     }
+                    val displayItems = unboundIds.map { oid ->
+                        "微信用户（OpenID：${WeChatPushConfig.maskSecret(oid)}）"
+                    }.toTypedArray()
+                    val checked = BooleanArray(unboundIds.size) { false }
+                    AlertDialog.Builder(activity)
+                        .setTitle("勾选属于本机家长的微信关注者")
+                        .setMultiChoiceItems(displayItems, checked) { _, which, isChecked ->
+                            checked[which] = isChecked
+                        }
+                        .setPositiveButton("确认添加") { _, _ ->
+                            val selectedIds = unboundIds.indices
+                                .filter { checked[it] }
+                                .map { unboundIds[it] }
+                            if (selectedIds.isEmpty()) {
+                                Toast.makeText(activity, "未勾选任何关注者", Toast.LENGTH_SHORT).show()
+                                return@setPositiveButton
+                            }
+                            val nowSec = System.currentTimeMillis() / 1000L
+                            var updated = store.getWeChatPushConfig()
+                            var added = 0
+                            for (oid in selectedIds) {
+                                if (updated.parents.none { it.openId == oid }) {
+                                    val label = when (updated.parents.size) {
+                                        0 -> "爸爸"
+                                        1 -> "妈妈"
+                                        else -> "家长${updated.parents.size + 1}"
+                                    }
+                                    updated = updated.upsertParent(oid, label, nowSec)
+                                    added += 1
+                                }
+                            }
+                            if (added > 0) {
+                                updated = updated.copy(enabled = true)
+                                saveWeChatConfig(updated)
+                                cfg = updated
+                                swEnabled.isChecked = true
+                                AuditLogStore.get(activity).logEvent(
+                                    AuditEventType.POLICY_CHANGE,
+                                    "手动勾选同步已关注微信家长 $added 位",
+                                    selectedIds.joinToString(",") { WeChatPushConfig.maskSecret(it) }
+                                )
+                                onConfigChanged()
+                                refreshView()
+                                Toast.makeText(activity, "已添加 $added 位已勾选家长！", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        .setNegativeButton("取消", null)
+                        .show()
                 }
             }.start()
         }
 
         btnConfigSandbox.setOnClickListener {
             cfg = collectCurrentConfig()
-            store.saveWeChatPushConfig(cfg)
+            saveWeChatConfig(cfg)
             showSandboxCredentialsDialog(activity, store) { updated ->
                 cfg = updated
                 swEnabled.isChecked = updated.enabled
@@ -475,7 +516,7 @@ object WeChatPushUiHelper {
 
         btnTestPush.setOnClickListener {
             val current = collectCurrentConfig()
-            store.saveWeChatPushConfig(current)
+            saveWeChatConfig(current)
             cfg = current
             if (!current.isAnyPushChannelActive()) {
                 Toast.makeText(activity, "请先绑定并开启官方测试号或 iLink Bot", Toast.LENGTH_LONG).show()
@@ -496,7 +537,7 @@ object WeChatPushUiHelper {
 
         btnSendReportNow.setOnClickListener {
             val current = collectCurrentConfig()
-            store.saveWeChatPushConfig(current)
+            saveWeChatConfig(current)
             cfg = current
             if (!current.isAnyPushChannelActive()) {
                 Toast.makeText(activity, "请先绑定并开启至少一个微信推送通道", Toast.LENGTH_LONG).show()
@@ -517,9 +558,10 @@ object WeChatPushUiHelper {
 
         btnIlinkScan.setOnClickListener {
             cfg = collectCurrentConfig()
-            store.saveWeChatPushConfig(cfg)
+            saveWeChatConfig(cfg)
             promptAndScanIlinkQr(activity, store) { updated ->
                 cfg = updated
+                lastSavedIlink = updated.ilinkBot
                 onConfigChanged()
                 refreshView()
             }
@@ -527,7 +569,7 @@ object WeChatPushUiHelper {
 
         btnIlinkUnbind.setOnClickListener {
             cfg = collectCurrentConfig().copy(ilinkBot = WeChatIlinkBotConfig())
-            store.saveWeChatPushConfig(cfg)
+            saveWeChatConfig(cfg, forceNotifyIlink = true)
             onConfigChanged()
             refreshView()
             Toast.makeText(activity, "已解绑微信 iLink Bot", Toast.LENGTH_SHORT).show()
@@ -540,7 +582,7 @@ object WeChatPushUiHelper {
             .setView(ScrollView(activity).apply { addView(root) })
             .setPositiveButton("保存") { _, _ ->
                 val finalCfg = collectCurrentConfig()
-                store.saveWeChatPushConfig(finalCfg)
+                saveWeChatConfig(finalCfg, forceNotifyIlink = true)
                 AuditLogStore.get(activity).logEvent(
                     AuditEventType.POLICY_CHANGE,
                     "保存微信官方推送配置",
@@ -712,28 +754,46 @@ object WeChatPushUiHelper {
                 val listRes = WeChatOfficialPushClient.listFollowerOpenIdsSync(appId, appSecret)
                 if (listRes.isSuccess) {
                     val followers = listRes.getOrDefault(emptyList())
-                    val newlyAdded = followers.firstOrNull { it !in session.baselineOpenIds }
+                    val newlyAdded = followers.firstOrNull { candidate ->
+                        candidate !in session.baselineOpenIds &&
+                            WeChatOfficialPushClient.verifyCandidateFollowerSceneSync(
+                                appId = appId,
+                                appSecret = appSecret,
+                                openId = candidate,
+                                expectedScene = session.scene
+                            )
+                    }
                     if (newlyAdded != null) {
                         active.set(false)
-                        val nowSec = System.currentTimeMillis() / 1000L
-                        val updated = store.getWeChatPushConfig()
-                            .upsertParent(newlyAdded, parentName, nowSec)
-                            .copy(enabled = true)
-                        store.saveWeChatPushConfig(updated)
-                        AuditLogStore.get(activity).logEvent(
-                            AuditEventType.POLICY_CHANGE,
-                            "微信官方测试号扫码绑定「$parentName」",
-                            "OpenID=${WeChatPushConfig.maskSecret(newlyAdded)}"
-                        )
-                        WeChatOfficialPushClient.sendBindWelcomeAsync(activity, updated, parentName)
+                        val maskedId = WeChatPushConfig.maskSecret(newlyAdded)
                         activity.runOnUiThread {
                             runCatching { dialog.dismiss() }
-                            Toast.makeText(
-                                activity,
-                                "绑定成功！「$parentName」的微信马上会收到原生卡片提醒",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            onBound(updated)
+                            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                            AlertDialog.Builder(activity)
+                                .setTitle("确认绑定微信家长")
+                                .setMessage("检测到新关注微信用户（OpenID：$maskedId），确认将其绑定为本机家长「$parentName」接收通知吗？")
+                                .setCancelable(false)
+                                .setPositiveButton("确认绑定") { _, _ ->
+                                    val nowSec = System.currentTimeMillis() / 1000L
+                                    val updated = store.getWeChatPushConfig()
+                                        .upsertParent(newlyAdded, parentName, nowSec)
+                                        .copy(enabled = true)
+                                    store.saveWeChatPushConfig(updated)
+                                    AuditLogStore.get(activity).logEvent(
+                                        AuditEventType.POLICY_CHANGE,
+                                        "微信官方测试号扫码绑定「$parentName」",
+                                        "OpenID=$maskedId"
+                                    )
+                                    WeChatOfficialPushClient.sendBindWelcomeAsync(activity, updated, parentName)
+                                    Toast.makeText(
+                                        activity,
+                                        "绑定成功！「$parentName」的微信马上会收到原生卡片提醒",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    onBound(updated)
+                                }
+                                .setNegativeButton("取消", null)
+                                .show()
                         }
                         return@Thread
                     }
@@ -856,6 +916,7 @@ object WeChatPushUiHelper {
                             )
                         )
                         store.saveWeChatPushConfig(updated)
+                        WeChatIlinkBotClient.notifyConfigChanged()
                         AuditLogStore.get(activity).logEvent(
                             AuditEventType.POLICY_CHANGE,
                             "微信 iLink Bot 扫码绑定成功",

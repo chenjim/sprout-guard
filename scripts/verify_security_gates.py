@@ -3,9 +3,10 @@
 青芽守护 (SproutGuard) 第 2 层静态前端安全门禁与 Kotlin ↔ Node.js 协议 v2 互通验证器。
 
 用法：
-  python3 scripts/verify_security_gates.py [pages_output_dir]
+  python3 scripts/verify_security_gates.py [--require-node] [--static-only] [pages_output_dir]
 """
 
+import argparse
 import json
 import re
 import shutil
@@ -79,9 +80,11 @@ def check_static_gates(pages_dir: Path | None) -> None:
     print("✅ [Gate 1/2] 静态 DOM / CSP / Math.random / 内联 onclick 安全门禁全部通过")
 
 
-def check_node_kotlin_interop() -> None:
+def check_node_kotlin_interop(require_node: bool = False) -> None:
     node_bin = shutil.which("node")
     if not node_bin:
+        if require_node:
+            fail("未检测到 node，且已启用 --require-node 门禁")
         print("⚠️ 未检测到 node，跳过 JS 运行时互通校验")
         return
 
@@ -143,7 +146,7 @@ const sandbox = {
 };
 sandbox.globalThis = sandbox;
 
-vm.runInNewContext(match[1], sandbox, { filename: 'web/remote/index.html' });
+vm.runInNewContext(match[1], sandbox, { filename: 'web/remote/index.html', timeout: 1000 });
 const core = sandbox.__SPROUT_REMOTE_CORE__;
 if (!core) {
   throw new Error('__SPROUT_REMOTE_CORE__ not exported');
@@ -230,6 +233,20 @@ function assert(cond, msg) {
   assert(!('grantKey' in sanitized), 'grantKey leaked into persistent storage');
   assert(sanitized.lanUrl === '', 'Malicious lanUrl was not stripped');
 
+  // 8. 验证 makeQrSvg 有界耗时与边界输入（回归校验反向扫码二维码生成无死循环）
+  assert(typeof core.makeQrSvg === 'function', 'makeQrSvg not exported on __SPROUT_REMOTE_CORE__');
+  const pairUri = 'sproutguard://pair?v=1&host=broker.emqx.io&port=8883&tls=1&topic=st%2Fv1%2Fpair_abc123&pub=0123456789abcdef0123456789abcdef';
+  const t0 = Date.now();
+  const qrSvg = core.makeQrSvg(pairUri);
+  const elapsedMs = Date.now() - t0;
+  assert(elapsedMs < 200, 'makeQrSvg exceeded 200ms budget: ' + elapsedMs + 'ms');
+  assert(typeof qrSvg === 'string' && qrSvg.startsWith('<svg') && qrSvg.endsWith('</svg>'), 'makeQrSvg output must be <svg>...</svg>');
+  assert(qrSvg.includes('viewBox="0 0 53 53"'), 'makeQrSvg output missing viewBox="0 0 53 53"');
+  assert(qrSvg.includes('<path d="M'), 'makeQrSvg output missing non-empty <path d="M');
+  assert(core.makeQrSvg('') === '', 'Empty input to makeQrSvg must return empty string');
+  assert(core.makeQrSvg('a'.repeat(193)) === '', 'Oversized (>192 bytes) ASCII input to makeQrSvg must return empty string');
+  assert(core.makeQrSvg('中'.repeat(65)) === '', 'Oversized (>192 bytes) UTF-8 input to makeQrSvg must return empty string');
+
   console.log('✅ [Gate 2/2] Kotlin ↔ Node.js Protocol v2 双向加密向量、防重放/防反射与 URL 沙箱校验全部通过');
 })().catch(err => {
   console.error(err);
@@ -248,10 +265,35 @@ function assert(cond, msg) {
     print(res.stdout.strip())
 
 
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="青芽守护 (SproutGuard) 第 2 层静态前端安全门禁与 Kotlin ↔ Node.js 协议 v2 互通验证器"
+    )
+    parser.add_argument(
+        "pages_output_dir",
+        nargs="?",
+        default=None,
+        help="可选的构建产物目录（如 public 或 /tmp/sprout-pages-verify）",
+    )
+    parser.add_argument(
+        "--require-node",
+        action="store_true",
+        help="强制要求 node 可用；若缺少 node 则直接失败而不是跳过",
+    )
+    parser.add_argument(
+        "--static-only",
+        action="store_true",
+        help="仅执行 Gate 1 静态安全门禁，跳过 Gate 2 Node.js 运行时互通校验（适用于 pages 部署阶段）",
+    )
+    return parser.parse_args(argv)
+
+
 def main() -> None:
-    pages_dir = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
+    args = parse_args()
+    pages_dir = Path(args.pages_output_dir).resolve() if args.pages_output_dir else None
     check_static_gates(pages_dir)
-    check_node_kotlin_interop()
+    if not args.static_only:
+        check_node_kotlin_interop(require_node=args.require_node)
 
 
 if __name__ == "__main__":

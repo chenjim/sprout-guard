@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - TLS(8883) 强制通过 VerifiedTlsSocketFactory 执行 HTTPS 端点域名校验与显式 SNI；
  * - 采用 Protocol v2 方向子密钥隔离（c2s / s2c）与完整上下文绑定（cmdTopic + reqId + seq）；
  * - 结合 PolicyStore 持久化滑动窗口防跨重启重放与幂等重复执行；
- * - 采用非阻塞令牌桶限流抗 DoS（垃圾报文仅限流丢弃并节流告警，绝不断开合法 MQTT 连接），支持 PairedRemoteGrant 独立单点冻结。
+ * - 采用非阻塞令牌桶限流抗 DoS（垃圾报文仅限流丢弃并节流告警，绝不断开合法 MQTT 连接；不再基于未认证 gid 冻结合法授权，防止伪造 gid 导致拒绝服务）。
  */
 class MqttRemoteClient(private val appContext: Context) {
 
@@ -175,7 +175,6 @@ class MqttRemoteClient(private val appContext: Context) {
 
         val gid = reqObj.optString("gid", "").trim().lowercase()
         val rootKey: ByteArray = if (gid.isNotEmpty()) {
-            if (rateGuard.isGrantFrozen(gid, nowMs)) return
             val grant = store.findValidPairedRemoteGrant(gid, nowMs / 1000L) ?: run {
                 maybeEmitAnomalyAlert(nowMs)
                 return
@@ -187,32 +186,18 @@ class MqttRemoteClient(private val appContext: Context) {
         }
 
         val cmdTopic = latestCfg.cmdTopic()
-        val plaintext = LanRemoteCrypto.decryptV2(
+        val (plaintext, shouldAlert) = decryptVerifiedCommand(
+            rateGuard = rateGuard,
+            cmdTopic = cmdTopic,
             rootKey = rootKey,
-            expectedDirection = LanRemoteCrypto.DIR_C2S,
-            expectedContextId = cmdTopic,
-            envelope = env
+            envelope = env,
+            nowMs = nowMs
         )
         if (plaintext == null) {
-            if (gid.isNotEmpty() && rateGuard.recordGrantFailure(gid, nowMs)) {
-                AuditLogStore.get(appContext).logEvent(
-                    AuditEventType.PIN_FAIL,
-                    "公网扫码授权客户端触发独立冻结",
-                    "grantId=$gid 连续验签失败，已单独冻结 10 分钟（不影响主口令通道）"
-                )
-                WeChatOfficialPushClient.sendSecurityAlertAsync(
-                    appContext,
-                    alertKey = "mqtt_grant_frozen_$gid",
-                    title = "远程扫码授权客户端异常已冻结",
-                    detail = "授权 ID ($gid) 连续收到非法密文，已单独冻结 10 分钟，主远程通道保持正常在线"
-                )
+            if (shouldAlert) {
+                emitAnomalyAlert()
             }
-            maybeEmitAnomalyAlert(nowMs)
             return
-        }
-
-        if (gid.isNotEmpty()) {
-            rateGuard.recordGrantSuccess(gid)
         }
 
         // 验签通过后原子写入持久化去重窗口（跨进程重启同样防重放）
@@ -236,23 +221,53 @@ class MqttRemoteClient(private val appContext: Context) {
 
     private fun maybeEmitAnomalyAlert(nowMs: Long) {
         if (rateGuard.recordAnomalyAndShouldAlert(nowMs)) {
-            AuditLogStore.get(appContext).logEvent(
-                AuditEventType.PIN_FAIL,
-                "公网远程通道检测到高频异常报文",
-                "1 分钟内已自动限流丢弃超过 30 条非法报文，MQTT 长连接保持正常可用"
-            )
-            WeChatOfficialPushClient.sendSecurityAlertAsync(
-                appContext,
-                alertKey = "mqtt_rate_limit_alert",
-                title = "公网远程通道拦截到异常流量",
-                detail = "1 分钟内已自动限流丢弃超过 30 条非法密文报文，设备远程通道保持正常在线"
-            )
+            emitAnomalyAlert()
         }
+    }
+
+    private fun emitAnomalyAlert() {
+        AuditLogStore.get(appContext).logEvent(
+            AuditEventType.PIN_FAIL,
+            "公网远程通道检测到高频异常报文",
+            "1 分钟内已自动限流丢弃超过 30 条非法报文，MQTT 长连接保持正常可用"
+        )
+        WeChatOfficialPushClient.sendSecurityAlertAsync(
+            appContext,
+            alertKey = "mqtt_rate_limit_alert",
+            title = "公网远程通道拦截到异常流量",
+            detail = "1 分钟内已自动限流丢弃超过 30 条非法密文报文，设备远程通道保持正常在线"
+        )
     }
 
     @Synchronized
     private fun writeSync(out: OutputStream, data: ByteArray) {
         out.write(data)
         out.flush()
+    }
+
+    companion object {
+        /**
+         * 纯 JVM 可单测的密文校验逻辑：
+         * 绝不基于未认证报文中的 gid 冻结对应授权，仅在验签失败时统计异常计数。
+         */
+        internal fun decryptVerifiedCommand(
+            rateGuard: MqttBruteForceGuard,
+            cmdTopic: String,
+            rootKey: ByteArray,
+            envelope: LanRemoteCrypto.EnvelopeV2,
+            nowMs: Long
+        ): Pair<String?, Boolean> {
+            val plaintext = LanRemoteCrypto.decryptV2(
+                rootKey = rootKey,
+                expectedDirection = LanRemoteCrypto.DIR_C2S,
+                expectedContextId = cmdTopic,
+                envelope = envelope
+            )
+            if (plaintext == null) {
+                val shouldAlert = rateGuard.recordAnomalyAndShouldAlert(nowMs)
+                return null to shouldAlert
+            }
+            return plaintext to false
+        }
     }
 }

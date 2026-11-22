@@ -171,4 +171,88 @@ class RemoteEnvelopeV2AndReplayTest {
         assertFalse(decodedJsonStr.contains(rootKeyHex, ignoreCase = true))
         assertFalse(decodedJsonStr.contains(passphrase))
     }
+
+    @Test
+    fun anomalyRingBufferEnforcesThresholdAndCooldownUnderFlood() {
+        val guard = MqttBruteForceGuard(
+            maxDecryptPerSec = 5,
+            anomalyThresholdPerMin = 30,
+            alertCooldownMs = 600_000L
+        )
+        val t0 = 1_795_400_000_000L
+
+        // 前 29 条异常不触发告警，第 30 条触发首次告警
+        for (i in 0 until 29) {
+            assertFalse(guard.recordAnomalyAndShouldAlert(t0 + i * 100L))
+        }
+        assertTrue(guard.recordAnomalyAndShouldAlert(t0 + 2_900L))
+
+        // 冷却期内持续注入 10,000 条洪水报文：O(1) 常数内存，绝不重复触发告警
+        for (i in 0 until 10_000) {
+            assertFalse(guard.recordAnomalyAndShouldAlert(t0 + 3_000L + i * 50L))
+        }
+
+        // 冷却期（10 分钟）结束后，前 29 条不告警，第 30 条再次触发告警
+        val tAfterCooldown = t0 + 2_900L + 600_000L + 70_000L
+        for (i in 0 until 29) {
+            assertFalse(guard.recordAnomalyAndShouldAlert(tAfterCooldown + i * 100L))
+        }
+        assertTrue(guard.recordAnomalyAndShouldAlert(tAfterCooldown + 2_900L))
+    }
+
+    @Test
+    fun forgedGidPacketsCannotFreezeValidGrant() {
+        val guard = MqttBruteForceGuard(
+            maxDecryptPerSec = 100,
+            anomalyThresholdPerMin = 30,
+            alertCooldownMs = 600_000L
+        )
+        val cmdTopic = "st/v1/11223344556677889900aabb/cmd"
+        val legitimateKey = LanRemoteCrypto.hexToBytes(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+        )!!
+        val attackerKey = LanRemoteCrypto.hexToBytes(
+            "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+        )!!
+
+        val t0 = 1_795_500_000_000L
+        // 攻击者连续发送 20 条伪造相同 gid 的错误密文报文
+        for (i in 0 until 20) {
+            val forgedEnv = LanRemoteCrypto.encryptV2(
+                rootKey = attackerKey,
+                direction = LanRemoteCrypto.DIR_C2S,
+                contextId = cmdTopic,
+                reqId = "forged_$i",
+                seq = t0 + i,
+                plaintextUtf8 = """{"action":"lock_now"}"""
+            )
+            val (plain, _) = MqttRemoteClient.decryptVerifiedCommand(
+                rateGuard = guard,
+                cmdTopic = cmdTopic,
+                rootKey = legitimateKey,
+                envelope = forgedEnv,
+                nowMs = t0 + i * 10L
+            )
+            assertNull(plain)
+        }
+
+        // 合法家长持有同一 grantId 密钥发出的有效指令必须立刻成功解密，绝不能被伪造报文冻结
+        val validEnv = LanRemoteCrypto.encryptV2(
+            rootKey = legitimateKey,
+            direction = LanRemoteCrypto.DIR_C2S,
+            contextId = cmdTopic,
+            reqId = "legit_1",
+            seq = t0 + 1_000L,
+            plaintextUtf8 = """{"action":"get_status"}"""
+        )
+        val (validPlain, shouldAlert) = MqttRemoteClient.decryptVerifiedCommand(
+            rateGuard = guard,
+            cmdTopic = cmdTopic,
+            rootKey = legitimateKey,
+            envelope = validEnv,
+            nowMs = t0 + 1_000L
+        )
+        assertFalse(shouldAlert)
+        assertEquals("""{"action":"get_status"}""", validPlain)
+    }
 }

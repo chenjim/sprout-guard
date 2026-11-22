@@ -48,6 +48,7 @@ branch-verify:
       T_START=$(date +%s)
       $GRADLE --no-daemon --build-cache testDebugUnitTest compileDebugKotlin
       python3 scripts/build_pages.py --out /tmp/sprout-pages-verify --no-fetch
+      python3 scripts/verify_security_gates.py /tmp/sprout-pages-verify --require-node
       rm -rf /tmp/sprout-pages-verify
       T_END=$(date +%s)
       echo "⏱️ 分支快速校验 (Kotlin 编译 + 单元测试 + 文档站构建) 耗时: $((T_END - T_START))s"
@@ -105,6 +106,8 @@ test-build-publish:
       $GRADLE --no-daemon --build-cache testDebugUnitTest assembleRelease -x lintVitalRelease
       T_BUILD_END=$(date +%s)
       echo "⏱️ Gradle (单测 + Release 打包) 耗时: $((T_BUILD_END - T_BUILD_START))s"
+
+      python3 scripts/verify_security_gates.py --require-node
 
       VER_NAME="$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -1)"
       VER_CODE="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)"
@@ -375,6 +378,7 @@ pages:
     - |
       set -euo pipefail
       python3 scripts/build_pages.py --out public
+      python3 scripts/verify_security_gates.py --static-only public
       ls -la public/ public/remote/
       if [ -n "${EDGEONE_API_TOKEN:-}" ] && [ -n "${EDGEONE_PROJECT_NAME:-}" ]; then
         echo "🚀 检测到 EdgeOne Pages 配置，正在同步部署到项目: $EDGEONE_PROJECT_NAME ..."

@@ -6,7 +6,7 @@ package com.tjz.padguard.security
  * - 维护单调递增 credentialEpoch，修改密码/安全问题/远控密钥时立即吊销全部旧会话与旧票据；
  * - 区分前台活跃、内部子页面短切换（3 秒）、显式跳转系统设置维护宽限期（3 分钟），杜绝切后台永久免管控；
  * - 禁止 Activity 重建（onCreate）自动续期已过期会话；
- * - 高危操作必须经过近期密码验证（签发绑定动作类型的 60 秒短期票据）。
+ * - 高危操作必须经过近期密码验证（签发绑定动作类型的 3 分钟提交窗口短期票据，受会话硬上限约束且单次消费即失效）。
  */
 class ParentAuthSessionManager(
     initialEpoch: Long = 1L,
@@ -202,21 +202,37 @@ class ParentAuthSessionManager(
         true
     }
 
-    /** 高危操作通过 verifyPinWithLockout 后签发绑定动作类型的 60 秒短期票据 */
+    /** 高危操作通过 verifyPinWithLockout 后签发绑定动作类型的 3 分钟短期票据（受会话硬上限约束） */
     fun grantStepUpToken(
         action: HighRiskAction,
         nowElapsedMs: Long,
         ttlMs: Long = STEP_UP_TOKEN_TTL_MS
     ) = synchronized(lock) {
+        pruneExpiredLocked(nowElapsedMs)
         val safeTtl = ttlMs.coerceIn(1_000L, STEP_UP_TOKEN_TTL_MS)
+        val rawExpiry = nowElapsedMs + safeTtl
+        val activeSession = session
+        val cappedExpiry = if (activeSession != null) {
+            minOf(rawExpiry, activeSession.hardDeadlineElapsedMs)
+        } else {
+            rawExpiry
+        }
+        if (cappedExpiry <= nowElapsedMs) {
+            stepUpToken = null
+            return
+        }
         stepUpToken = StepUpToken(
             action = action,
             epoch = credentialEpoch,
-            expiresAtElapsedMs = nowElapsedMs + safeTtl
+            expiresAtElapsedMs = cappedExpiry
         )
     }
 
     fun canExecuteHighRiskAction(action: HighRiskAction, nowElapsedMs: Long): Boolean = synchronized(lock) {
+        if (!isParentExemptNow(nowElapsedMs)) {
+            stepUpToken = null
+            return false
+        }
         val token = stepUpToken ?: return false
         if (token.epoch != credentialEpoch || nowElapsedMs >= token.expiresAtElapsedMs) {
             stepUpToken = null
@@ -297,7 +313,7 @@ class ParentAuthSessionManager(
         const val DEFAULT_HARD_TIMEOUT_MS: Long = 20 * 60 * 1000L
         const val EXTERNAL_SETTINGS_GRACE_MS: Long = 3 * 60 * 1000L
         const val INTERNAL_TRANSITION_GRACE_MS: Long = 3_000L
-        const val STEP_UP_TOKEN_TTL_MS: Long = 60_000L
+        const val STEP_UP_TOKEN_TTL_MS: Long = 180_000L
         const val EMERGENCY_RECOVERY_WINDOW_MS: Long = 90_000L
         const val EMERGENCY_CALL_GRACE_MS: Long = 120_000L
 

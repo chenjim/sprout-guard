@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
@@ -20,6 +21,7 @@ import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.security.PinInputMode
 import com.tjz.padguard.security.SecurityQuestionManager
 
@@ -37,6 +39,7 @@ object ParentPinSetupDialog {
         store: PolicyStore,
         isInitialSetup: Boolean,
         titleOverride: String? = null,
+        requireStepUpConsume: Boolean = !isInitialSetup,
         onSaved: () -> Unit
     ) {
         val density = context.resources.displayMetrics.density
@@ -255,6 +258,21 @@ object ParentPinSetupDialog {
                         etConfirm.requestFocus()
                     }
                     return@setOnClickListener
+                }
+                if (!isInitialSetup && requireStepUpConsume) {
+                    val consumed = ParentAuthSessionManager.global.consumeHighRiskAction(
+                        ParentAuthSessionManager.HighRiskAction.CHANGE_PIN,
+                        SystemClock.elapsedRealtime()
+                    )
+                    if (!consumed) {
+                        dialog.dismiss()
+                        Toast.makeText(
+                            context,
+                            "安全验证已过期，请重新验证当前家长密码",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@setOnClickListener
+                    }
                 }
                 store.setupOrUpdatePin(p1.trim(), selectedMode)
                 AuditLogStore.get(context).logEvent(
