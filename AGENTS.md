@@ -41,8 +41,8 @@
    - 公开配对链接（`#cfg=`）、二维码静态 URL 及任何外发通知链接中，**严禁写入** `sessionKey`、`e2eeKeyHex`、`remotePassphrase`、`grantKey` 或家长 PIN/哈希。
    - 在线控制台派生密钥与反向扫码签发的短期授权（`PairedRemoteGrant`，最长 7 天且支持单点撤销）**仅允许驻留当前标签页 `sessionStorage`**；写入 `localStorage` 前必须经 `sanitizeCfgForPersistentStorage` 剥离全部敏感字段。
 2. **外部通知与 URL 参数零信任原则**：
-   - 经过微信公众平台（`api.weixin.qq.com`）、iLink 或浏览器地址栏的 URL 一律视为不可信公开信道：`WeChatOfficialPushClient.sanitizeConsoleUrl` 必须剥离 `#fragment` 与 `?query`，防止密钥或本机安装应用包名外泄。
-   - 严禁前端仅凭未认证的 URL Query/Hash 参数直接渲染“孩子申请某应用，一键放行”等诱导性审批界面（防止参数伪造把游戏伪装成学习应用诱骗家长点击）。任何远程审批单（如微信加时申请）必须在设备端生成绑定有效期的权威 `requestId`，仅在 E2EE 鉴权通过后由 `get_status` 下发真实应用信息，并在审批时原子消费 `requestId` 防重放叠加。
+   - 经过微信公众平台（`api.weixin.qq.com`）、iLink 或浏览器地址栏的 URL 一律视为不可信公开信道：`WeChatOfficialPushClient.sanitizeConsoleUrl` 必须剥离未受信 `#fragment` 与 `?query`，并将站点根路径（`/` 或 `/sprout-guard`）自动归一至 `/remote/` 防止误跳官网且杜绝主控密钥或本机包名外泄。
+   - 严禁前端仅凭未认证的 URL Query/Hash 参数直接渲染“孩子申请某应用，一键放行”等诱导性审批界面（防止参数伪造把游戏伪装成学习应用诱骗家长点击）。微信加时申请必须在设备端生成绑定 15 分钟有效期的权威 `requestId` 与单单独立 256-bit 一次性 `approvalKeyHex`（`WxQuickApprovalTicket`，URL 绝不含应用包名/名称与长期密钥，服务端 `MqttRemoteClient` 强制限制该票据仅能查询或原子消费对应 `requestId`），前端仅在通过 Protocol v2 `s2c` 验签拿到设备端真实应用信息后才渲染家长控时审批卡，并在点击同意/拒绝后立即作废防重放叠加。
 3. **Protocol v2 端到端加密与防重放/防反射**：
    - 远程指令与回执必须统一采用 Protocol v2：基于 `HMAC-SHA256` 分离 `c2s` / `s2c` 方向加密子密钥与认证子密钥，完整绑定上下文 `AAD = v2|dir|ctxId|reqId|seq|iv|ct`，使用常量时间比较 `constEq` 验签，并配合 `PolicyStore` 持久化滑动窗口拦截重放包与跨重启重放。
    - 公网 MQTT TLS 连接必须使用 `VerifiedTlsSocketFactory` 强制开启 SNI 与 HTTPS 主机名证书校验；局域网跳转 `lanUrl` 必须通过 `isSafeHttpLanUrl` 严格限制为 RFC1918 私网 / Tailscale `100.64.0.0/10` / `.local` 且端口 `>= 1024`。

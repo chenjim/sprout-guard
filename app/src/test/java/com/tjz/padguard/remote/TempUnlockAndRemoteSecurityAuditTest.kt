@@ -128,11 +128,91 @@ class TempUnlockAndRemoteSecurityAuditTest {
 
     @Test
     fun ilinkNaturalCommandParsesQuickApproveAndReject() {
-        assertTrue(WeChatIlinkBotClient.parseNaturalCommand("同意") is WeChatIlinkBotClient.ParsedCommand.ApprovePending)
-        assertTrue(WeChatIlinkBotClient.parseNaturalCommand("允许") is WeChatIlinkBotClient.ParsedCommand.ApprovePending)
-        assertTrue(WeChatIlinkBotClient.parseNaturalCommand("OK") is WeChatIlinkBotClient.ParsedCommand.ApprovePending)
+        assertEquals(
+            WeChatIlinkBotClient.ParsedCommand.ApprovePending(15),
+            WeChatIlinkBotClient.parseNaturalCommand("同意")
+        )
+        assertEquals(
+            WeChatIlinkBotClient.ParsedCommand.ApprovePending(30),
+            WeChatIlinkBotClient.parseNaturalCommand("同意 30")
+        )
+        assertEquals(
+            WeChatIlinkBotClient.ParsedCommand.ApprovePending(10),
+            WeChatIlinkBotClient.parseNaturalCommand("允许10分钟")
+        )
+        assertEquals(
+            WeChatIlinkBotClient.ParsedCommand.ApprovePending(45),
+            WeChatIlinkBotClient.parseNaturalCommand("OK 45")
+        )
         assertTrue(WeChatIlinkBotClient.parseNaturalCommand("拒绝") is WeChatIlinkBotClient.ParsedCommand.RejectPending)
         assertTrue(WeChatIlinkBotClient.parseNaturalCommand("不同意") is WeChatIlinkBotClient.ParsedCommand.RejectPending)
+    }
+
+    @Test
+    fun consoleUrlNormalizesSiteRootToRemoteAndWxQuickTicketZeroLeaksMasterSecrets() {
+        // 自定义域名或官网根目录必须自动归一到 /remote/，避免微信卡片点开进入官网介绍页
+        assertEquals(
+            "https://sprout.cqw.dpdns.org/remote/",
+            MqttRemoteConfig.normalizeConsoleBaseUrl("https://sprout.cqw.dpdns.org")
+        )
+        assertEquals(
+            "https://sprout.cqw.dpdns.org/remote/",
+            WeChatOfficialPushClient.sanitizeConsoleUrl("https://sprout.cqw.dpdns.org/")
+        )
+        assertEquals(
+            "https://altjz.gitlab.io/sprout-guard/remote/",
+            WeChatOfficialPushClient.sanitizeConsoleUrl("https://altjz.gitlab.io/sprout-guard/")
+        )
+        assertEquals(
+            "https://altjz.gitlab.io/sprout-guard/remote/",
+            WeChatOfficialPushClient.sanitizeConsoleUrl("https://altjz.gitlab.io/pad-time-guard/")
+        )
+
+        val cfg = MqttRemoteConfig.createDefault().copy(
+            consoleBaseUrl = "https://sprout.cqw.dpdns.org",
+            remotePassphrase = "MySuperSecretPass99",
+            e2eeKeyHex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        )
+        val (_, req) = PendingBonusRequestLedger.upsertRequest(
+            existing = emptyList(),
+            packageName = "tv.danmaku.bili",
+            appLabel = "哔哩哔哩",
+            todayUsedMinutes = 25,
+            nowEpochSec = 1_763_800_000L
+        )
+        assertEquals(64, req.approvalKeyHex.length)
+
+        val token = WxQuickApprovalTicket.encodeToken(cfg, req)
+        val jumpUrl = WeChatOfficialPushClient.buildBonusApprovalJumpUrl(cfg.effectiveConsoleBaseUrl(), token)
+        assertTrue(jumpUrl.startsWith("https://sprout.cqw.dpdns.org/remote/?wxreq="))
+        // 严禁泄露长期密钥、channelKey、应用包名或应用名
+        assertFalse(jumpUrl.contains("MySuperSecretPass99"))
+        assertFalse(jumpUrl.contains(cfg.e2eeKeyHex))
+        assertFalse(jumpUrl.contains(cfg.channelKey))
+        assertFalse(jumpUrl.contains("tv.danmaku.bili"))
+        assertFalse(jumpUrl.contains("哔哩哔哩"))
+
+        val decodedRaw = String(java.util.Base64.getUrlDecoder().decode(token), Charsets.UTF_8)
+        assertFalse(decodedRaw.contains(cfg.channelKey))
+        assertFalse(decodedRaw.contains("tv.danmaku.bili"))
+        assertFalse(decodedRaw.contains("哔哩哔哩"))
+
+        val parsed = WxQuickApprovalTicket.decodeToken(jumpUrl)
+        assertNotNull(parsed)
+        assertEquals(MqttRemoteConfig.PRESET_EMQX_WSS, parsed!!.wssUrl)
+        assertEquals(cfg.cmdTopic(), parsed.cmdTopic)
+        assertEquals(cfg.respTopic(), parsed.respTopic)
+        assertEquals(req.requestId, parsed.requestId)
+        assertEquals(req.approvalKeyHex, parsed.approvalKeyHex)
+
+        // 微信单次票据严禁越权调用其他远控指令
+        assertTrue(RemoteAccessPolicy.isAllowedWxTicketAction("get_wx_bonus_request"))
+        assertTrue(RemoteAccessPolicy.isAllowedWxTicketAction("approve_bonus_request"))
+        assertTrue(RemoteAccessPolicy.isAllowedWxTicketAction("reject_bonus_request"))
+        assertFalse(RemoteAccessPolicy.isAllowedWxTicketAction("get_status"))
+        assertFalse(RemoteAccessPolicy.isAllowedWxTicketAction("set_guard_mode"))
+        assertFalse(RemoteAccessPolicy.isAllowedWxTicketAction("set_device_freeze"))
+        assertFalse(RemoteAccessPolicy.isAllowedWxTicketAction("grant_bonus"))
     }
 
     @Test

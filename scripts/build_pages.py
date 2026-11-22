@@ -1597,7 +1597,10 @@ def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text, rel
       </div>
     </div>
   </section>
-  <script>window.__PRELOADED_RELEASE__ = {preloaded_js};</script>
+  <script>
+  if(location.search.indexOf('wxreq=')>=0||location.hash.indexOf('wxreq=')>=0||location.hash.indexOf('cfg=')>=0)location.replace('./remote/'+location.search+location.hash);
+  window.__PRELOADED_RELEASE__ = {preloaded_js};
+  </script>
   <script type="text/plain" id="home-prompt-template">{safe_prompt_tpl}</script>
 
   <section class="home-sec">

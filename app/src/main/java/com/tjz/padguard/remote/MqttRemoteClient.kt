@@ -70,7 +70,9 @@ class MqttRemoteClient(private val appContext: Context) {
         while (running.get()) {
             val store = PolicyStore.get(appContext)
             val cfg = store.getMqttRemoteConfig()
-            if (!cfg.enabled || cfg.host.isBlank()) {
+            val needForWeChat = WeChatOfficialPushClient.canChildRequestBonus(appContext) ||
+                store.getPendingBonusRequests(System.currentTimeMillis() / 1000L).isNotEmpty()
+            if ((!cfg.enabled && !needForWeChat) || cfg.host.isBlank()) {
                 isConnected = false
                 activeConfigSignature = ""
                 lastStatusText = "未启用"
@@ -173,16 +175,38 @@ class MqttRemoteClient(private val appContext: Context) {
             return
         }
 
+        val rid = reqObj.optString("rid", "").trim().lowercase()
         val gid = reqObj.optString("gid", "").trim().lowercase()
-        val rootKey: ByteArray = if (gid.isNotEmpty()) {
-            val grant = store.findValidPairedRemoteGrant(gid, nowMs / 1000L) ?: run {
+        val pendingWxReq: PendingBonusRequest? = if (rid.isNotEmpty()) {
+            PendingBonusRequestLedger.findActiveById(
+                store.getPendingBonusRequests(nowMs / 1000L),
+                rid,
+                nowMs / 1000L
+            )
+        } else {
+            null
+        }
+
+        val rootKey: ByteArray = if (rid.isNotEmpty()) {
+            val matchedReq = pendingWxReq ?: run {
                 maybeEmitAnomalyAlert(nowMs)
                 return
             }
-            LanRemoteCrypto.hexToBytes(grant.grantKeyHex) ?: return
+            if (matchedReq.approvalKeyHex.length != 64) return
+            LanRemoteCrypto.hexToBytes(matchedReq.approvalKeyHex) ?: return
         } else {
-            if (!latestCfg.hasHardenedPassphrase()) return
-            LanRemoteCrypto.hexToBytes(latestCfg.e2eeKeyHex) ?: return
+            // 完整远程控制台通道必须显式开启远程开关后才允许接入
+            if (!latestCfg.enabled) return
+            if (gid.isNotEmpty()) {
+                val grant = store.findValidPairedRemoteGrant(gid, nowMs / 1000L) ?: run {
+                    maybeEmitAnomalyAlert(nowMs)
+                    return
+                }
+                LanRemoteCrypto.hexToBytes(grant.grantKeyHex) ?: return
+            } else {
+                if (!latestCfg.hasHardenedPassphrase()) return
+                LanRemoteCrypto.hexToBytes(latestCfg.e2eeKeyHex) ?: return
+            }
         }
 
         val cmdTopic = latestCfg.cmdTopic()
@@ -205,7 +229,21 @@ class MqttRemoteClient(private val appContext: Context) {
             return
         }
 
-        val resultJson = RemoteRpcEngine.execute(appContext, plaintext)
+        val resultJson = if (pendingWxReq != null) {
+            val parsedCmd = runCatching { JSONObject(plaintext) }.getOrNull()
+            val action = parsedCmd?.optString("action", "")?.trim().orEmpty()
+            if (parsedCmd == null || !RemoteAccessPolicy.isAllowedWxTicketAction(action)) {
+                JSONObject().apply {
+                    put("ok", false)
+                    put("error", "安全限制：该微信一次性审批链接仅限处理本次解锁申请")
+                }.toString()
+            } else {
+                parsedCmd.put("requestId", pendingWxReq.requestId)
+                RemoteRpcEngine.execute(appContext, parsedCmd.toString())
+            }
+        } else {
+            RemoteRpcEngine.execute(appContext, plaintext)
+        }
         val respEnv = LanRemoteCrypto.encryptV2(
             rootKey = rootKey,
             direction = LanRemoteCrypto.DIR_S2C,

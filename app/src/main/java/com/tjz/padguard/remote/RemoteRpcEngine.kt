@@ -30,6 +30,7 @@ object RemoteRpcEngine {
             val action = req.optString("action", "")
             when (action) {
                 "get_status" -> buildStatusJson(context)
+                "get_wx_bonus_request" -> handleGetWxBonusRequest(context, req)
                 "grant_bonus" -> handleGrantBonus(context, req)
                 "approve_bonus_request" -> handleApproveBonusRequest(context, req)
                 "reject_bonus_request" -> handleRejectBonusRequest(context, req)
@@ -208,17 +209,18 @@ object RemoteRpcEngine {
         }
     }
 
-    private fun handleApproveBonusRequest(context: Context, req: JSONObject): JSONObject {
+    private fun handleGetWxBonusRequest(context: Context, req: JSONObject): JSONObject {
         val requestId = req.optString("requestId", "").trim()
-        val overrideMin = req.optInt("minutes", 0)
-        val excludeShared = req.optBoolean("excludeShared", true)
         val store = PolicyStore.get(context)
         val now = System.currentTimeMillis() / 1000L
         if (store.isDeviceFrozenEffective(now)) {
-            return errorJson("当前设备处于整机停用锁状态，请先解除整机停用后再审批放行")
+            return errorJson("当前设备处于整机停用锁状态，请先在控制台解除整机停用后再审批")
         }
-        val matched = store.consumePendingBonusRequest(requestId, now)
-            ?: return errorJson("该加时申请已处理或已过期（超过 15 分钟自动失效）")
+        val matched = PendingBonusRequestLedger.findActiveById(
+            store.getPendingBonusRequests(now),
+            requestId,
+            now
+        ) ?: return errorJson("该解锁申请已处理或已过期（超过 15 分钟自动失效）")
 
         val targetCheck = RemoteAccessPolicy.validateRemoteTargetApp(
             selfPackageName = context.packageName,
@@ -231,19 +233,56 @@ object RemoteRpcEngine {
             is RemoteAccessPolicy.TargetValidation.Allowed -> targetCheck.rule
             is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
         }
-        val finalMinutes = if (overrideMin > 0) overrideMin.coerceIn(5, 180) else matched.requestedMinutes.coerceIn(5, 180)
+        val remainMin = ((matched.expiresAtEpochSec - now + 59L) / 60L).toInt().coerceAtLeast(1)
+        return JSONObject().apply {
+            put("ok", true)
+            put("requestId", matched.requestId)
+            put("deviceModel", "${Build.BRAND} ${Build.MODEL}".trim())
+            put("label", rule.appLabel.ifBlank { matched.appLabel })
+            put("todayUsedMin", matched.todayUsedMinutes)
+            put("remainValidMin", remainMin)
+            put("defaultMinutes", 15)
+        }
+    }
+
+    private fun handleApproveBonusRequest(context: Context, req: JSONObject): JSONObject {
+        val requestId = req.optString("requestId", "").trim()
+        val overrideMin = req.optInt("minutes", 15)
+        val excludeShared = req.optBoolean("excludeShared", true)
+        val store = PolicyStore.get(context)
+        val now = System.currentTimeMillis() / 1000L
+        if (store.isDeviceFrozenEffective(now)) {
+            return errorJson("当前设备处于整机停用锁状态，请先解除整机停用后再审批放行")
+        }
+        val matched = store.consumePendingBonusRequest(requestId, now)
+            ?: return errorJson("该解锁申请已处理或已过期（超过 15 分钟自动失效）")
+
+        val targetCheck = RemoteAccessPolicy.validateRemoteTargetApp(
+            selfPackageName = context.packageName,
+            targetPackageName = matched.packageName,
+            rulesByPackage = store.getAllRules(),
+            deviceFrozen = false,
+            requireNotFrozen = true
+        )
+        val rule = when (targetCheck) {
+            is RemoteAccessPolicy.TargetValidation.Allowed -> targetCheck.rule
+            is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
+        }
+        val finalMinutes = (if (overrideMin > 0) overrideMin else 15).coerceIn(5, 180)
         val label = rule.appLabel.ifBlank { matched.appLabel }
         store.grantTemporaryBonus(matched.packageName, finalMinutes, now, LocalDate.now(), excludeFromShared = excludeShared)
         AuditLogStore.get(context).logEvent(
             AuditEventType.POLICY_CHANGE,
             "家长同意申请「$label」+${finalMinutes}分",
-            if (excludeShared) "通过远程审批一键放行（不计入共享时间）" else "通过远程审批一键放行",
+            if (excludeShared) "通过远程审批放行（不计入共享时间）" else "通过远程审批放行",
             matched.packageName
         )
         KioskController.syncEnforcementPolicies(context)
         notifyRuntimeTick(context)
         return JSONObject().apply {
             put("ok", true)
+            put("label", label)
+            put("minutes", finalMinutes)
             put("message", "已同意并放行「$label」$finalMinutes 分钟")
         }
     }
@@ -256,13 +295,14 @@ object RemoteRpcEngine {
             ?: return errorJson("该申请已处理或已过期")
         AuditLogStore.get(context).logEvent(
             AuditEventType.POLICY_CHANGE,
-            "家长拒绝加时申请「${removed.appLabel}」",
-            "已忽略 +${removed.requestedMinutes} 分钟申请",
+            "家长拒绝解锁申请「${removed.appLabel}」",
+            "家长未同意本次微信临时解锁申请",
             removed.packageName
         )
+        notifyRuntimeTick(context)
         return JSONObject().apply {
             put("ok", true)
-            put("message", "已忽略「${removed.appLabel}」的加时申请")
+            put("message", "已拒绝「${removed.appLabel}」的解锁申请")
         }
     }
 

@@ -752,7 +752,10 @@ class UsageMonitorService : Service() {
         }
 
         val mqttCfg = store.getMqttRemoteConfig()
-        if (mqttCfg.enabled && mqttCfg.host.isBlank().not()) {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val needMqttForWeChat = WeChatOfficialPushClient.canChildRequestBonus(this) ||
+            store.getPendingBonusRequests(nowSec).isNotEmpty()
+        if ((mqttCfg.enabled || needMqttForWeChat) && mqttCfg.host.isBlank().not()) {
             val desiredSig = "${mqttCfg.host}:${mqttCfg.tcpPort}:${mqttCfg.cmdTopic()}:${mqttCfg.e2eeKeyHex}"
             val client = mqttRemoteClient ?: MqttRemoteClient(applicationContext).also { mqttRemoteClient = it }
             if (!client.isRunning()) {

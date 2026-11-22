@@ -47,6 +47,16 @@ object RemoteAccessPolicy {
         }
     }
 
+    /** 微信单次快速审批票据（rid）严格最小权限：仅允许读取或消费该单自身，严禁查询整机状态或执行任何其他远控指令 */
+    fun isAllowedWxTicketAction(action: String): Boolean {
+        return when (action.trim()) {
+            "get_wx_bonus_request",
+            "approve_bonus_request",
+            "reject_bonus_request" -> true
+            else -> false
+        }
+    }
+
     fun validateRemoteTargetApp(
         selfPackageName: String,
         targetPackageName: String,
@@ -76,11 +86,97 @@ data class PendingBonusRequest(
     val requestId: String,
     val packageName: String,
     val appLabel: String,
-    val requestedMinutes: Int,
+    val requestedMinutes: Int = 15,
     val todayUsedMinutes: Int,
     val createdAtEpochSec: Long,
-    val expiresAtEpochSec: Long
+    val expiresAtEpochSec: Long,
+    val approvalKeyHex: String = ""
 )
+
+/**
+ * 微信模板卡片专属单次免口令审批票据（`?wxreq=`）：
+ * - 绝不包含设备主控密钥（e2eeKeyHex / remotePassphrase / grantKey / channelKey / pinSalt）；
+ * - 绝不包含本机应用包名、应用名或设备名；
+ * - 仅携带公开 WSS 节点代号、单向 topicHash、requestId 与绑定本单 15 分钟生命周期的一次性 256-bit approvalKeyHex。
+ */
+data class WxQuickApprovalTicket(
+    val wssUrl: String,
+    val cmdTopic: String,
+    val respTopic: String,
+    val requestId: String,
+    val approvalKeyHex: String,
+    val username: String = "",
+    val password: String = ""
+) {
+    companion object {
+        private val TOPIC_HASH_REGEX = Regex("^[0-9a-f]{24}$")
+        private val REQ_ID_REGEX = Regex("^req_[0-9a-f]{16,32}$")
+        private val KEY_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+
+        fun encodeToken(cfg: MqttRemoteConfig, req: PendingBonusRequest): String {
+            if (req.approvalKeyHex.length != 64) return ""
+            val cleanWss = cfg.wssUrl.trim()
+            val wCode = when (cleanWss) {
+                MqttRemoteConfig.PRESET_EMQX_WSS -> "0"
+                MqttRemoteConfig.PRESET_HIVEMQ_WSS -> "1"
+                else -> cleanWss
+            }
+            val json = buildString {
+                append('{')
+                append("\"v\":1,")
+                append("\"w\":").append(MiniJson.quote(wCode)).append(',')
+                append("\"t\":").append(MiniJson.quote(cfg.topicHash().lowercase())).append(',')
+                append("\"r\":").append(MiniJson.quote(req.requestId.lowercase())).append(',')
+                append("\"k\":").append(MiniJson.quote(req.approvalKeyHex.lowercase()))
+                if (cfg.username.isNotBlank()) {
+                    append(",\"u\":").append(MiniJson.quote(cfg.username))
+                }
+                if (cfg.password.isNotBlank()) {
+                    append(",\"p\":").append(MiniJson.quote(cfg.password))
+                }
+                append('}')
+            }
+            return java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(json.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+        }
+
+        fun decodeToken(rawToken: String): WxQuickApprovalTicket? {
+            var token = rawToken.trim()
+            if (token.isEmpty()) return null
+            val qIdx = token.indexOf("wxreq=")
+            if (qIdx >= 0) {
+                token = token.substring(qIdx + 6).substringBefore('&').substringBefore('#').trim()
+            }
+            if (token.isEmpty() || token.length > 360) return null
+            val decoded = runCatching {
+                String(java.util.Base64.getUrlDecoder().decode(token), java.nio.charset.StandardCharsets.UTF_8)
+            }.getOrNull() ?: return null
+            val obj = MiniJson.parseObject(decoded) ?: return null
+            if (MiniJson.optInt(obj, "v", 0) != 1) return null
+            val wRaw = MiniJson.optString(obj, "w").trim()
+            val wssUrl = when (wRaw) {
+                "0" -> MqttRemoteConfig.PRESET_EMQX_WSS
+                "1" -> MqttRemoteConfig.PRESET_HIVEMQ_WSS
+                else -> if (wRaw.startsWith("wss://", ignoreCase = true) && !wRaw.contains(' ')) wRaw else return null
+            }
+            val t = MiniJson.optString(obj, "t").trim().lowercase()
+            val r = MiniJson.optString(obj, "r").trim().lowercase()
+            val k = MiniJson.optString(obj, "k").trim().lowercase()
+            if (!TOPIC_HASH_REGEX.matches(t)) return null
+            if (!REQ_ID_REGEX.matches(r)) return null
+            if (!KEY_HEX_REGEX.matches(k)) return null
+            return WxQuickApprovalTicket(
+                wssUrl = wssUrl,
+                cmdTopic = "st/v1/$t/cmd",
+                respTopic = "st/v1/$t/resp",
+                requestId = r,
+                approvalKeyHex = k,
+                username = MiniJson.optString(obj, "u", ""),
+                password = MiniJson.optString(obj, "p", "")
+            )
+        }
+    }
+}
 
 object PendingBonusRequestLedger {
 
@@ -93,7 +189,7 @@ object PendingBonusRequestLedger {
         existing: List<PendingBonusRequest>,
         packageName: String,
         appLabel: String,
-        requestedMinutes: Int,
+        requestedMinutes: Int = 15,
         todayUsedMinutes: Int,
         nowEpochSec: Long,
         ttlSec: Long = DEFAULT_TTL_SEC
@@ -105,16 +201,28 @@ object PendingBonusRequestLedger {
             .filterNot { it.packageName == cleanPkg }
 
         val created = PendingBonusRequest(
-            requestId = "req_${LanRemoteCrypto.randomHex(16)}",
+            requestId = "req_${LanRemoteCrypto.randomHex(12)}",
             packageName = cleanPkg,
             appLabel = appLabel.trim().ifBlank { cleanPkg },
             requestedMinutes = safeMin,
             todayUsedMinutes = safeUsed,
             createdAtEpochSec = nowEpochSec,
-            expiresAtEpochSec = nowEpochSec + ttlSec.coerceIn(60L, 3600L)
+            expiresAtEpochSec = nowEpochSec + ttlSec.coerceIn(60L, 3600L),
+            approvalKeyHex = LanRemoteCrypto.randomHex(32)
         )
         val merged = (listOf(created) + active).take(MAX_PENDING_ITEMS)
         return merged to created
+    }
+
+    fun findActiveById(
+        existing: List<PendingBonusRequest>,
+        requestId: String,
+        nowEpochSec: Long
+    ): PendingBonusRequest? {
+        val cleanId = requestId.trim()
+        if (cleanId.isEmpty()) return null
+        return pruneExpired(existing, nowEpochSec)
+            .firstOrNull { LanRemoteCrypto.constantTimeEquals(it.requestId, cleanId) }
     }
 
     fun pruneExpired(
@@ -162,7 +270,8 @@ object PendingBonusRequestLedger {
             append("\"requestedMinutes\":").append(r.requestedMinutes).append(',')
             append("\"todayUsedMinutes\":").append(r.todayUsedMinutes).append(',')
             append("\"createdAtEpochSec\":").append(r.createdAtEpochSec).append(',')
-            append("\"expiresAtEpochSec\":").append(r.expiresAtEpochSec)
+            append("\"expiresAtEpochSec\":").append(r.expiresAtEpochSec).append(',')
+            append("\"approvalKeyHex\":").append(MiniJson.quote(r.approvalKeyHex))
             append('}')
         }
         append(']')
@@ -182,6 +291,8 @@ object PendingBonusRequestLedger {
             val used = MiniJson.optInt(obj, "todayUsedMinutes", 0).coerceAtLeast(0)
             val created = MiniJson.optLong(obj, "createdAtEpochSec", 0L)
             val expires = MiniJson.optLong(obj, "expiresAtEpochSec", 0L)
+            val rawKey = MiniJson.optString(obj, "approvalKeyHex").trim().lowercase()
+            val safeKey = if (rawKey.length == 64 && LanRemoteCrypto.hexToBytes(rawKey) != null) rawKey else ""
             if (reqId.isNotEmpty() && pkg.isNotEmpty() && expires > nowEpochSec) {
                 parsed.add(
                     PendingBonusRequest(
@@ -191,7 +302,8 @@ object PendingBonusRequestLedger {
                         requestedMinutes = mins,
                         todayUsedMinutes = used,
                         createdAtEpochSec = created,
-                        expiresAtEpochSec = expires
+                        expiresAtEpochSec = expires,
+                        approvalKeyHex = safeKey
                     )
                 )
             }
