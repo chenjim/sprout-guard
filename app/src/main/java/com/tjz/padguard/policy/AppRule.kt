@@ -566,9 +566,15 @@ data class AppRule(
     val weekendDailyQuotaSec: Int = 60 * 60,
     val allowedWindows: List<TimeWindow> = emptyList(),
     val weekdayBlocked: Boolean = false,
-    val weekendBlocked: Boolean = false
+    val weekendBlocked: Boolean = false,
+    val requireParentApproval: Boolean = false
 ) {
+    val isApprovalOnlyMode: Boolean
+        get() = requireParentApproval ||
+            (policyMode == AppPolicyInheritance.CUSTOM_STANDALONE && weekdayBlocked && weekendBlocked)
+
     fun isBlockedFor(date: LocalDate): Boolean {
+        if (requireParentApproval) return true
         val isWeekend = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
         return if (isWeekend) weekendBlocked else weekdayBlocked
     }
@@ -590,6 +596,9 @@ data class AppRule(
         today: LocalDate,
         todayRewardQuotaOverrideSec: Int? = null
     ): ScheduleRule {
+        if (requireParentApproval) {
+            return ScheduleRule.blocked()
+        }
         val scheduleKey = SpecialScenario.resolveScheduleKey(activeScenarioId, today)
         val catRule = category?.ruleForScenario(scheduleKey)
             ?: CategoryConfig.defaultRuleFor(categoryId, scheduleKey)
@@ -638,6 +647,7 @@ data class AppRule(
         put("weekendDailyQuotaSec", weekendDailyQuotaSec)
         put("weekdayBlocked", weekdayBlocked)
         put("weekendBlocked", weekendBlocked)
+        put("requireParentApproval", requireParentApproval)
         val arr = JSONArray()
         allowedWindows.forEach { arr.put(it.toJson()) }
         put("allowedWindows", arr)
@@ -669,7 +679,8 @@ data class AppRule(
                 weekendDailyQuotaSec = obj.optInt("weekendDailyQuotaSec", 60 * 60).coerceAtLeast(0),
                 allowedWindows = windows,
                 weekdayBlocked = obj.optBoolean("weekdayBlocked", false),
-                weekendBlocked = obj.optBoolean("weekendBlocked", false)
+                weekendBlocked = obj.optBoolean("weekendBlocked", false),
+                requireParentApproval = obj.optBoolean("requireParentApproval", false)
             )
         }
 

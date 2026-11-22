@@ -1733,6 +1733,10 @@ class KidsLauncherActivity : AppCompatActivity() {
             return
         }
         if (!item.isAllowedNow && !store.isPermanentUnlocked) {
+            if (item.blockReason is BlockReason.ScheduleBlocked && item.rule.isApprovalOnlyMode) {
+                openDirectApprovalUnlockDialog(item.rule.packageName, item.rule.appLabel, item.rule)
+                return
+            }
             openBlockMask(item.rule.packageName, item.rule.appLabel, "")
             return
         }
@@ -1752,6 +1756,48 @@ class KidsLauncherActivity : AppCompatActivity() {
         }.onFailure {
             Toast.makeText(this, "暂时无法启动 ${item.rule.appLabel}，请稍后重试", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun openDirectApprovalUnlockDialog(targetPkg: String, targetLabel: String, targetRule: AppRule) {
+        TempUnlockChoiceDialog.show(
+            activity = this,
+            packageName = targetPkg,
+            appLabel = targetLabel,
+            onParentFaceOrPinUnlock = {
+                verifyPinThen("临时放行「$targetLabel」") {
+                    ParentTempUnlockDialog.show(this, targetPkg, targetLabel) { _, _ ->
+                        hideBlockMask()
+                        KioskController.syncEnforcementPolicies(this)
+                        refreshCards()
+                        val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)
+                        if (launchIntent != null) {
+                            UsageMonitorService.notifyLauncherAppLaunched(this, targetPkg)
+                            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                            runCatching { startActivity(launchIntent) }
+                        }
+                    }
+                }
+            },
+            onTotpCodeUnlock = {
+                showTotpUnlockDialog(targetRule)
+            },
+            onConfigureWeChat = {
+                verifyPinThen("配置微信申请通知") {
+                    openParentPage(Intent(this, ParentDashboardActivity::class.java))
+                }
+            },
+            onRemoteApproved = {
+                hideBlockMask()
+                KioskController.syncEnforcementPolicies(this)
+                refreshCards()
+                val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)
+                if (launchIntent != null) {
+                    UsageMonitorService.notifyLauncherAppLaunched(this, targetPkg)
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    runCatching { startActivity(launchIntent) }
+                }
+            }
+        )
     }
 
     private fun showTotpUnlockDialog(targetRule: AppRule?) {
@@ -2167,10 +2213,13 @@ class KidsLauncherActivity : AppCompatActivity() {
             }
 
             val palette = item.category.palette
-            val dotColor = if (effectivelyOpen) {
-                Color.parseColor(palette.textHex)
-            } else {
-                ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_red)
+            val isApprovalOnlyLocked = !effectivelyOpen &&
+                item.blockReason is BlockReason.ScheduleBlocked &&
+                item.rule.isApprovalOnlyMode
+            val dotColor = when {
+                effectivelyOpen -> Color.parseColor(palette.textHex)
+                isApprovalOnlyLocked -> ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_orange)
+                else -> ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_red)
             }
             val dotBg = (holder.viewCategoryDot.background as? GradientDrawable)
                 ?: GradientDrawable().apply { shape = GradientDrawable.OVAL }.also {
@@ -2180,6 +2229,7 @@ class KidsLauncherActivity : AppCompatActivity() {
 
             val badgeText = when {
                 effectivelyOpen -> item.category.name
+                isApprovalOnlyLocked -> "需申请"
                 item.blockReason is BlockReason.SleepTime -> "睡眠中"
                 else -> "休息中"
             }
@@ -2236,6 +2286,10 @@ class KidsLauncherActivity : AppCompatActivity() {
                     is BlockReason.SharedPoolExhausted -> if (isCompactPhone) "总池已满" else "「${r.poolName}」今日已满"
                     is BlockReason.HomeworkStudyOnly -> if (isCompactPhone) "写作业锁定" else "写作业仅留学习"
                     is BlockReason.OutsideTimeWindow -> if (isCompactPhone) "未到时段" else "开放 ${r.allowedDesc}"
+                    is BlockReason.ScheduleBlocked -> when {
+                        item.rule.isApprovalOnlyMode -> if (isCompactPhone) "点此申请" else "需家长审批 · 点此申请"
+                        else -> if (isCompactPhone) "今日禁玩" else "当前日期禁止使用"
+                    }
                     else -> if (isCompactPhone) "暂不可用" else "当前暂不可用"
                 }
             }
