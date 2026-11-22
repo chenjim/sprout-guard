@@ -130,4 +130,35 @@ class EssentialPackagePolicyTest {
         assertFalse(EssentialPackagePolicy.isSafeImportedClockPackage("com.fake.clock.game", isSystemApp = false))
         assertTrue(EssentialPackagePolicy.isSafeImportedClockPackage("com.android.deskclock", isSystemApp = true))
     }
+
+    @Test
+    fun allowsVerifiedMiuiVolumeSystemUiPluginOnlyForSystemApps() {
+        val miuiSystemApps = realSystemApps + setOf("miui.systemui.plugin", "com.miui.misound")
+        val essentials = EssentialPackagePolicy.resolveVerifiedEssentialSystemPackages(
+            permissionControllerCandidates = emptyList(),
+            isSystemPackage = { it in miuiSystemApps }
+        )
+        assertTrue("miui.systemui.plugin" in essentials)
+        assertTrue("com.miui.misound" in essentials)
+        assertTrue(
+            EssentialPackagePolicy.isForegroundExemptEssentialPackage(
+                pkg = "miui.systemui.plugin",
+                ownPackage = ownPkg,
+                verifiedEssentialSystemPackages = essentials,
+                activeDefaultImePackage = null,
+                isSystemApp = true,
+                hasLauncherEntry = false
+            )
+        )
+        assertFalse(
+            EssentialPackagePolicy.isForegroundExemptEssentialPackage(
+                pkg = "miui.systemui.plugin",
+                ownPackage = ownPkg,
+                verifiedEssentialSystemPackages = essentials,
+                activeDefaultImePackage = null,
+                isSystemApp = false,
+                hasLauncherEntry = false
+            )
+        )
+    }
 }

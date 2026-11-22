@@ -665,6 +665,14 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putBoolean(KEY_PARENT_FINGERPRINT_ENABLED, value).apply()
         }
 
+    var themeMode: AppThemeMode
+        get() = synchronized(lock) {
+            AppThemeMode.fromName(prefs.getString(KEY_THEME_MODE, AppThemeMode.SYSTEM.name))
+        }
+        set(value) = synchronized(lock) {
+            prefs.edit().putString(KEY_THEME_MODE, value.name).apply()
+        }
+
     var autoSilentUpdateEnabled: Boolean
         get() = synchronized(lock) { prefs.getBoolean(KEY_AUTO_SILENT_UPDATE, false) }
         set(value) = synchronized(lock) {
@@ -2186,6 +2194,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update_enabled"
         private const val KEY_LAST_UPDATE_CHECK = "last_update_check_epoch_sec"
         private const val KEY_PARENT_FINGERPRINT_ENABLED = "parent_fingerprint_enabled"
+        private const val KEY_THEME_MODE = "app_theme_mode"
         const val OFFICIAL_LITE_MANIFEST_URL =
             "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json"
         const val OFFICIAL_FACE_MANIFEST_URL =

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -64,6 +65,11 @@ object OemCompatibility {
 
     fun isPhone(context: Context): Boolean = !isTablet(context)
 
+    fun isDarkThemeActive(context: Context): Boolean {
+        val uiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        return uiMode == Configuration.UI_MODE_NIGHT_YES
+    }
+
     fun shouldKeepTransparentStatusBarOnLauncher(context: Context): Boolean = isPhone(context)
 
     fun applyCutoutMode(activity: Activity) {
@@ -100,7 +106,7 @@ object OemCompatibility {
     }
 
     @Suppress("DEPRECATION")
-    private fun ensureLegacyLightSystemBarFlags(window: android.view.Window) {
+    private fun ensureLegacySystemBarFlags(window: android.view.Window, darkIcons: Boolean) {
         window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             var vis = window.decorView.systemUiVisibility
@@ -109,10 +115,18 @@ object OemCompatibility {
             vis = vis and View.SYSTEM_UI_FLAG_HIDE_NAVIGATION.inv()
             vis = vis and View.SYSTEM_UI_FLAG_IMMERSIVE.inv()
             vis = vis and View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY.inv()
-            vis = vis or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            vis = vis or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            vis = if (darkIcons) {
+                vis or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            } else {
+                vis and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vis = vis or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                vis = if (darkIcons) {
+                    vis or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                } else {
+                    vis and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                }
             }
             window.decorView.systemUiVisibility = vis
         }
@@ -127,6 +141,7 @@ object OemCompatibility {
         runCatching {
             val window = activity.window
             applyCutoutMode(activity)
+            val useDarkStatusIcons = !isDarkThemeActive(activity)
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -138,8 +153,8 @@ object OemCompatibility {
                 @Suppress("DEPRECATION")
                 window.navigationBarColor = Color.TRANSPARENT
                 controller.show(WindowInsetsCompat.Type.statusBars())
-                controller.isAppearanceLightStatusBars = true
-                controller.isAppearanceLightNavigationBars = true
+                controller.isAppearanceLightStatusBars = useDarkStatusIcons
+                controller.isAppearanceLightNavigationBars = useDarkStatusIcons
                 // 小米/MIUI 手机已由 force_fsg_nav_bar=1 系统级隐藏三键；在 Android 10 (MIX 2S MIUI 12) 上再调
                 // hide(navigationBars()) 会注入 IMMERSIVE_STICKY 导致顶部状态栏时间与电量图标被连带隐藏
                 if (hideNavBar && !(isXiaomiFamily() && Build.VERSION.SDK_INT < Build.VERSION_CODES.R)) {
@@ -147,10 +162,13 @@ object OemCompatibility {
                 } else if (!hideNavBar) {
                     controller.show(WindowInsetsCompat.Type.navigationBars())
                 }
-                ensureLegacyLightSystemBarFlags(window)
-                applyMiuiLightStatusBarIcons(window, darkIcons = true)
+                ensureLegacySystemBarFlags(window, darkIcons = useDarkStatusIcons)
+                applyMiuiLightStatusBarIcons(window, darkIcons = useDarkStatusIcons)
             } else {
                 WindowCompat.setDecorFitsSystemWindows(window, true)
+                controller.isAppearanceLightStatusBars = useDarkStatusIcons
+                controller.isAppearanceLightNavigationBars = useDarkStatusIcons
+                applyMiuiLightStatusBarIcons(window, darkIcons = useDarkStatusIcons)
                 if (hideNavBar) {
                     controller.hide(
                         WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()
@@ -168,6 +186,7 @@ object OemCompatibility {
         if (!isPhone(activity)) return
         runCatching {
             val window = activity.window
+            val useDarkStatusIcons = !isDarkThemeActive(activity)
             WindowCompat.setDecorFitsSystemWindows(window, false)
             @Suppress("DEPRECATION")
             window.statusBarColor = Color.TRANSPARENT
@@ -175,10 +194,10 @@ object OemCompatibility {
             window.navigationBarColor = Color.TRANSPARENT
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             controller.show(WindowInsetsCompat.Type.statusBars())
-            controller.isAppearanceLightStatusBars = true
-            controller.isAppearanceLightNavigationBars = true
-            ensureLegacyLightSystemBarFlags(window)
-            applyMiuiLightStatusBarIcons(window, darkIcons = true)
+            controller.isAppearanceLightStatusBars = useDarkStatusIcons
+            controller.isAppearanceLightNavigationBars = useDarkStatusIcons
+            ensureLegacySystemBarFlags(window, darkIcons = useDarkStatusIcons)
+            applyMiuiLightStatusBarIcons(window, darkIcons = useDarkStatusIcons)
             applySafeAreaPadding(rootView, applyTop = true, applyBottom = applyBottomInset)
         }
     }
