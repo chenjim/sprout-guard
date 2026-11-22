@@ -119,9 +119,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,Bl
 .sec{font-size:12.5px;font-weight:600;color:var(--sub);margin:14px 6px 6px}
 .btn{border:none;border-radius:12px;padding:11px 14px;font-size:14px;font-weight:600;cursor:pointer;width:100%}
 .btn-primary{background:var(--blue);color:#fff}
+.btn-green{background:var(--green);color:#fff}
 .btn-soft{background:#E5F1FF;color:var(--blue)}
 .btn-gray{background:#EFEFF4;color:var(--ink)}
 .btn-red{background:#FDECEB;color:var(--red)}
+.req-card{background:#F0FDF4;border:1.5px solid var(--green);border-radius:18px;padding:15px;margin-bottom:12px}
 .row{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;text-align:center;gap:6px}
 .kpi-l{font-size:11.5px;color:var(--sub)}
@@ -134,7 +136,7 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
 .app-meta{font-size:12px;color:var(--sub);margin-top:2px}
 .mini-btn{border:none;border-radius:999px;padding:6px 11px;font-size:12px;font-weight:600;cursor:pointer;background:#E5F1FF;color:var(--blue);white-space:nowrap}
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:rgba(28,28,30,.92);color:#fff;padding:10px 18px;border-radius:999px;font-size:13px;display:none;z-index:99}
-.hide{display:none}
+.hide{display:none!important}
 .chk{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);margin:6px 0 12px}
 .chk input{width:auto;margin:0}
 </style>
@@ -158,6 +160,7 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
   </div>
 
   <div id="dashBox" class="hide">
+    <div id="pendingReqBox" class="hide"></div>
     <div class="card grid3">
       <div><div class="kpi-l">今日使用</div><div class="kpi-v" id="kUsage" style="color:var(--blue)">-</div></div>
       <div><div class="kpi-l">启动 · 拦截</div><div class="kpi-v" id="kCount">-</div></div>
@@ -345,9 +348,41 @@ function sendRpc(payload,silent){
   });
 }
 
+function renderPendingRequests(reqs){
+  const box=document.getElementById('pendingReqBox');
+  if(!box)return;
+  clearEl(box);
+  if(!Array.isArray(reqs)||!reqs.length){box.classList.add('hide');return}
+  box.classList.remove('hide');
+  reqs.forEach(r=>{
+    const card=el('div','req-card');
+    const reqMin=Number(r.minutes)||15;
+    const reqId=String(r.requestId||'');
+    card.appendChild(el('div','app-name','💬 孩子申请解锁「'+(r.label||r.packageName||'')+'」 +'+reqMin+' 分钟'));
+    card.appendChild(el('div','app-meta','今日已用 '+(Number(r.todayUsedMin)||0)+' 分钟 · 剩余 '+(Number(r.remainValidMin)||1)+' 分钟有效'));
+    const actions=el('div','row');
+    actions.style.marginTop='10px';
+    actions.style.flexWrap='wrap';
+    const btnOk=el('button','btn btn-green','同意 (+'+reqMin+'分)');
+    btnOk.type='button';
+    btnOk.style.width='auto';
+    btnOk.style.flex='1';
+    btnOk.addEventListener('click',()=>sendRpc({action:'approve_bonus_request',requestId:reqId,minutes:reqMin,excludeShared:document.getElementById('chkExcludeShared').checked}));
+    actions.appendChild(btnOk);
+    const btnNo=el('button','btn btn-red','拒绝');
+    btnNo.type='button';
+    btnNo.style.width='auto';
+    btnNo.addEventListener('click',()=>sendRpc({action:'reject_bonus_request',requestId:reqId}));
+    actions.appendChild(btnNo);
+    card.appendChild(actions);
+    box.appendChild(card);
+  });
+}
+
 async function refreshStatus(){
   const d=await sendRpc({action:'get_status'},true);
   if(!d){showToast('获取状态超时，请核对远程口令或设备网络');return}
+  renderPendingRequests(d.pendingBonusRequests||[]);
   document.getElementById('devSub').textContent=(d.deviceModel||'')+' · '+(d.appVersion||'')+' · 公网 E2EE 已连接';
   document.getElementById('kUsage').textContent=d.todayUsageText||'-';
   document.getElementById('kCount').textContent=(d.todayLaunches||0)+' / '+(d.todayBlocks||0);

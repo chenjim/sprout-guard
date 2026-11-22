@@ -1,17 +1,18 @@
 package com.tjz.padguard.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
-import android.text.InputType
+import android.os.SystemClock
 import android.view.View
 import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
@@ -22,8 +23,10 @@ import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.TotpVerifyOutcome
 import com.tjz.padguard.remote.WeChatOfficialPushClient
+import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
+import com.tjz.padguard.service.UsageMonitorService
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -31,13 +34,22 @@ class BlockOverlayActivity : AppCompatActivity() {
 
     private var targetPkg: String = ""
     private var targetLabel: String = "当前应用"
+    private var pendingAfterAuthAction: (() -> Unit)? = null
 
     private val faceVerifyLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        val action = pendingAfterAuthAction ?: { openParentTempUnlockSheet() }
+        pendingAfterAuthAction = null
         when (result.resultCode) {
-            RESULT_OK -> openParentTempUnlockSheet()
-            FaceAuthActivity.RESULT_FALLBACK_PIN -> showParentPinForTempUnlock()
+            RESULT_OK -> action()
+            FaceAuthActivity.RESULT_FALLBACK_PIN -> showParentPinForAction("临时放行「$targetLabel」", action)
+        }
+    }
+
+    private val runtimeTickReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            checkAndAutoRelaunchIfAllowed()
         }
     }
 
@@ -61,61 +73,116 @@ class BlockOverlayActivity : AppCompatActivity() {
             navigateBackToKidsLauncher()
         }
 
-        findViewById<Button?>(R.id.btnRequestBonusWechat)?.setOnClickListener {
-            promptChildWechatBonusRequest()
-        }
+        // 统一收口到同族图标卡片弹窗（默认首选「微信申请」），隐藏旧重复按钮
+        findViewById<Button?>(R.id.btnRequestBonusWechat)?.visibility = View.GONE
 
         findViewById<Button>(R.id.btnEnterTotpCode).apply {
-            text = "家长临时解锁 / 口令"
+            text = "申请临时解锁"
             setOnClickListener {
-                AlertDialog.Builder(this@BlockOverlayActivity)
-                    .setTitle("临时解锁「$targetLabel」")
-                    .setItems(
-                        arrayOf(
-                            "家长当面验证（刷脸 / 密码，可调时长与不计共享）",
-                            "输入 6 位远程离线口令"
-                        )
-                    ) { _, which ->
-                        if (which == 0) {
-                            startParentAuthForTempUnlock()
-                        } else {
-                            promptTotpBonusDialog()
-                        }
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
+                openUnifiedTempUnlockChoice()
             }
         }
     }
 
-    private fun startParentAuthForTempUnlock() {
+    override fun onResume() {
+        super.onResume()
+        val filter = IntentFilter(UsageMonitorService.ACTION_RUNTIME_STATE_TICK)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(runtimeTickReceiver, filter, RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(runtimeTickReceiver, filter)
+            }
+        }
+        checkAndAutoRelaunchIfAllowed()
+    }
+
+    override fun onPause() {
+        runCatching { unregisterReceiver(runtimeTickReceiver) }
+        super.onPause()
+    }
+
+    private fun checkAndAutoRelaunchIfAllowed() {
+        if (targetPkg.isBlank() || targetPkg == "com.android.settings") return
+        val store = PolicyStore.get(this)
+        val rule = store.getAllRules()[targetPkg] ?: return
+        val cat = store.getCategoryMap()[rule.categoryId]
+        val now = System.currentTimeMillis() / 1000L
+        val nowTime = LocalTime.now()
+        val (_, eval) = store.evaluateApp(
+            rule = rule,
+            category = cat,
+            states = store.getAllStates(),
+            nowEpochSec = now,
+            today = LocalDate.now(),
+            minuteOfDay = nowTime.hour * 60 + nowTime.minute,
+            isForegroundTick = false,
+            deltaSec = 0
+        )
+        if (eval.isAllowedNow) {
+            relaunchTargetOrHome()
+        }
+    }
+
+    private fun openUnifiedTempUnlockChoice() {
+        if (targetPkg.isBlank()) {
+            promptTotpBonusDialog()
+            return
+        }
+        TempUnlockChoiceDialog.show(
+            activity = this,
+            packageName = targetPkg,
+            appLabel = targetLabel,
+            onParentFaceOrPinUnlock = {
+                startParentAuthForAction("临时放行「$targetLabel」") {
+                    openParentTempUnlockSheet()
+                }
+            },
+            onTotpCodeUnlock = {
+                promptTotpBonusDialog()
+            },
+            onConfigureWeChat = {
+                startParentAuthForAction("配置微信申请通知") {
+                    ParentAuthSessionManager.global.grantSession(SystemClock.elapsedRealtime())
+                    startActivity(Intent(this, ParentDashboardActivity::class.java))
+                    finish()
+                }
+            },
+            onRemoteApproved = {
+                relaunchTargetOrHome()
+            }
+        )
+    }
+
+    private fun startParentAuthForAction(purpose: String, onVerified: () -> Unit) {
         val store = PolicyStore.get(this)
         if (!store.isPinConfigured()) {
-            openParentTempUnlockSheet()
+            onVerified()
             return
         }
         val faceStore = ParentFaceStore.get(this)
-        if (faceStore.faceUnlockEnabled && faceStore.getProfiles().isNotEmpty()) {
+        if (faceStore.isReadyForFaceUnlock()) {
+            pendingAfterAuthAction = onVerified
             val intent = Intent(this, FaceAuthActivity::class.java).apply {
                 putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_VERIFY)
-                putExtra(FaceAuthActivity.EXTRA_PURPOSE, "临时放行「$targetLabel」")
+                putExtra(FaceAuthActivity.EXTRA_PURPOSE, purpose)
             }
             faceVerifyLauncher.launch(intent)
         } else {
-            showParentPinForTempUnlock()
+            showParentPinForAction(purpose, onVerified)
         }
     }
 
-    private fun showParentPinForTempUnlock() {
+    private fun showParentPinForAction(purpose: String, onVerified: () -> Unit) {
         val store = PolicyStore.get(this)
         ApplePinDialog.showParentPinVerify(
             context = this,
             store = store,
             title = "验证家长身份",
-            subtitle = "操作：临时放行「$targetLabel」",
+            subtitle = "操作：$purpose",
             onForgotPin = {
                 SecurityQuestionDialog.showRecoveryDialog(this, store) {
-                    openParentTempUnlockSheet()
+                    onVerified()
                 }
             }
         ) { pin, dismiss, showError ->
@@ -124,11 +191,11 @@ class BlockOverlayActivity : AppCompatActivity() {
                     AuditLogStore.get(this).logEvent(
                         AuditEventType.PIN_SUCCESS,
                         "拦截页家长密码验证通过",
-                        "用于临时放行「$targetLabel」",
+                        "用途：$purpose",
                         targetPkg
                     )
                     dismiss()
-                    openParentTempUnlockSheet()
+                    onVerified()
                 }
                 is PinVerifyOutcome.LockedOut -> {
                     WeChatOfficialPushClient.sendSecurityAlertAsync(
@@ -179,150 +246,93 @@ class BlockOverlayActivity : AppCompatActivity() {
         val btnTotp = findViewById<Button>(R.id.btnEnterTotpCode)
         val allowActions = targetPkg.isNotBlank() && targetPkg != "com.android.settings"
         btnTotp.visibility = if (allowActions) View.VISIBLE else View.GONE
-
-        val btnWechatBonus = findViewById<Button?>(R.id.btnRequestBonusWechat)
-        btnWechatBonus?.visibility = if (allowActions && WeChatOfficialPushClient.canChildRequestBonus(this)) {
-            View.VISIBLE
-        } else {
-            View.GONE
-        }
-    }
-
-    private fun promptChildWechatBonusRequest() {
-        if (targetPkg.isBlank()) return
-        val options = arrayOf("申请加时 10 分钟", "申请加时 15 分钟", "申请加时 30 分钟")
-        val minutesList = intArrayOf(10, 15, 30)
-        AlertDialog.Builder(this)
-            .setTitle("微信向家长申请「$targetLabel」加时")
-            .setItems(options) { _, which ->
-                val minutes = minutesList[which]
-                val todayUsedSec = AuditLogStore.get(this)
-                    .getDailyReport(LocalDate.now().toString())
-                    .apps[targetPkg]?.totalSec ?: 0
-                val btnWechat = findViewById<Button?>(R.id.btnRequestBonusWechat)
-                btnWechat?.isEnabled = false
-                WeChatOfficialPushClient.requestBonusFromChildAsync(
-                    context = this,
-                    appLabel = targetLabel,
-                    packageName = targetPkg,
-                    requestedMinutes = minutes,
-                    todayUsedMinutes = todayUsedSec / 60
-                ) { res ->
-                    btnWechat?.isEnabled = true
-                    if (res.isSuccess) {
-                        Toast.makeText(
-                            this,
-                            "已微信通知家长申请 +${minutes} 分钟，请等待家长在远程控制台放行",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    } else {
-                        Toast.makeText(
-                            this,
-                            res.exceptionOrNull()?.message ?: "发送申请失败，请检查网络连接",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                }
-            }
-            .setNegativeButton("取消", null)
-            .show()
+        findViewById<Button?>(R.id.btnRequestBonusWechat)?.visibility = View.GONE
     }
 
     private fun promptTotpBonusDialog() {
         val store = PolicyStore.get(this)
-        val input = EditText(this).apply {
-            hint = "输入家长 6 位离线口令（单次加时/改情景/关睡眠均可）"
-            inputType = InputType.TYPE_CLASS_NUMBER
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(56, 28, 56, 12)
-            addView(input)
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("输入家长 6 位离线口令")
-            .setMessage("单个口令即可完成解锁：支持单次加时（同时跳过睡眠与冷却）、临时关闭本次睡眠或调整今日娱乐时长。")
-            .setView(box)
-            .setPositiveButton("验证执行") { _, _ ->
-                val code = input.text?.toString()?.trim().orEmpty()
-                val now = System.currentTimeMillis() / 1000L
-                val today = LocalDate.now()
-                val nowTime = LocalTime.now()
-                when (val outcome = store.verifyAndConsumeTotpAction(code, now)) {
-                    is TotpVerifyOutcome.LockedOut -> {
+        ApplePinDialog.show(
+            context = this,
+            title = "「$targetLabel」离线口令",
+            subtitle = "输入家长 6 位临时口令（支持加时、跳过睡眠或切换情景）",
+            fixedLength = 6,
+            maskDigits = false
+        ) { code, dismiss, showError ->
+            val now = System.currentTimeMillis() / 1000L
+            val today = LocalDate.now()
+            val nowTime = LocalTime.now()
+            when (val outcome = store.verifyAndConsumeTotpAction(code, now)) {
+                is TotpVerifyOutcome.LockedOut -> {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.TOTP_FAIL,
+                        "拦截页口令连错已锁定",
+                        "应用：「$targetLabel」（剩余冷却 ${outcome.remainingSec} 秒）",
+                        targetPkg
+                    )
+                    WeChatOfficialPushClient.sendSecurityAlertAsync(
+                        this,
+                        alertKey = "block_totp_lockout",
+                        title = "拦截页离线口令连错锁定",
+                        detail = "目标应用：「$targetLabel」，已自动锁定 ${outcome.remainingSec} 秒"
+                    )
+                    showError("连续输错过多，请 ${outcome.remainingSec} 秒后再试")
+                }
+                is TotpVerifyOutcome.Invalid -> {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.TOTP_FAIL,
+                        "拦截页口令验证失败",
+                        "应用：「$targetLabel」（无效或已使用）",
+                        targetPkg
+                    )
+                    showError("口令无效或已使用过")
+                }
+                is TotpVerifyOutcome.Success -> {
+                    dismiss()
+                    val action = outcome.action
+                    if (action is TotpAction.AppBonus && targetPkg.isNotBlank()) {
+                        store.grantTemporaryBonus(targetPkg, action.minutes, now, today)
                         AuditLogStore.get(this).logEvent(
-                            AuditEventType.TOTP_FAIL,
-                            "拦截页口令连错已锁定",
-                            "应用：「$targetLabel」（剩余冷却 ${outcome.remainingSec} 秒）",
+                            AuditEventType.TOTP_SUCCESS,
+                            "拦截页口令放行「$targetLabel」+${action.minutes}分",
+                            "单口令临时放行并自动返回应用",
                             targetPkg
                         )
-                        WeChatOfficialPushClient.sendSecurityAlertAsync(
-                            this,
-                            alertKey = "block_totp_lockout",
-                            title = "拦截页离线口令连错锁定",
-                            detail = "目标应用：「$targetLabel」，已自动锁定 ${outcome.remainingSec} 秒"
-                        )
-                        Toast.makeText(this, "连续输错次数过多，请 ${outcome.remainingSec} 秒后再试", Toast.LENGTH_LONG).show()
-                    }
-                    is TotpVerifyOutcome.Invalid -> {
+                        KioskController.syncEnforcementPolicies(this)
+                        Toast.makeText(this, "已为「$targetLabel」临时放行 ${action.minutes} 分钟", Toast.LENGTH_LONG).show()
+                        relaunchTargetOrHome()
+                    } else {
+                        val msg = store.applyGlobalTotpAction(action, now, today, nowTime)
                         AuditLogStore.get(this).logEvent(
-                            AuditEventType.TOTP_FAIL,
-                            "拦截页口令验证失败",
-                            "应用：「$targetLabel」（无效或已重放）",
+                            AuditEventType.TOTP_SUCCESS,
+                            "拦截页离线指令生效：${action.displayLabel}",
+                            msg,
                             targetPkg
                         )
-                        Toast.makeText(this, "口令无效或已使用过", Toast.LENGTH_SHORT).show()
-                    }
-                    is TotpVerifyOutcome.Success -> {
-                        val action = outcome.action
-                        if (action is TotpAction.AppBonus && targetPkg.isNotBlank()) {
-                            store.grantTemporaryBonus(targetPkg, action.minutes, now, today)
-                            AuditLogStore.get(this).logEvent(
-                                AuditEventType.TOTP_SUCCESS,
-                                "拦截页口令放行「$targetLabel」+${action.minutes}分",
-                                "单口令临时放行并自动返回应用",
-                                targetPkg
+                        KioskController.syncEnforcementPolicies(this)
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        val rule = store.getAllRules()[targetPkg]
+                        val cat = rule?.let { store.getCategoryMap()[it.categoryId] }
+                        if (rule != null) {
+                            val (_, eval) = store.evaluateApp(
+                                rule = rule,
+                                category = cat,
+                                states = store.getAllStates(),
+                                nowEpochSec = now,
+                                today = today,
+                                minuteOfDay = nowTime.hour * 60 + nowTime.minute,
+                                isForegroundTick = false,
+                                deltaSec = 0
                             )
-                            KioskController.syncEnforcementPolicies(this)
-                            Toast.makeText(this, "验证成功！已为「$targetLabel」临时放行 ${action.minutes} 分钟", Toast.LENGTH_LONG).show()
-                            relaunchTargetOrHome()
-                        } else {
-                            val msg = store.applyGlobalTotpAction(action, now, today, nowTime)
-                            AuditLogStore.get(this).logEvent(
-                                AuditEventType.TOTP_SUCCESS,
-                                "拦截页离线指令生效：${action.displayLabel}",
-                                msg,
-                                targetPkg
-                            )
-                            KioskController.syncEnforcementPolicies(this)
-                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                            // 若当前目标应用已因策略调整而允许使用，直接拉回目标应用
-                            val rule = store.getAllRules()[targetPkg]
-                            val cat = rule?.let { store.getCategoryMap()[it.categoryId] }
-                            if (rule != null) {
-                                val (_, eval) = store.evaluateApp(
-                                    rule = rule,
-                                    category = cat,
-                                    states = store.getAllStates(),
-                                    nowEpochSec = now,
-                                    today = today,
-                                    minuteOfDay = nowTime.hour * 60 + nowTime.minute,
-                                    isForegroundTick = false,
-                                    deltaSec = 0
-                                )
-                                if (eval.isAllowedNow) {
-                                    relaunchTargetOrHome()
-                                    return@setPositiveButton
-                                }
+                            if (eval.isAllowedNow) {
+                                relaunchTargetOrHome()
+                                return@show
                             }
-                            navigateBackToKidsLauncher()
                         }
+                        navigateBackToKidsLauncher()
                     }
                 }
             }
-            .setNegativeButton("返回", null)
-            .show()
+        }
     }
 
     private fun relaunchTargetOrHome() {

@@ -31,6 +31,8 @@ object RemoteRpcEngine {
             when (action) {
                 "get_status" -> buildStatusJson(context)
                 "grant_bonus" -> handleGrantBonus(context, req)
+                "approve_bonus_request" -> handleApproveBonusRequest(context, req)
+                "reject_bonus_request" -> handleRejectBonusRequest(context, req)
                 "switch_scenario" -> handleSwitchScenario(context, req)
                 "set_single_focus" -> handleSetSingleFocus(context, req)
                 "clear_single_focus" -> handleClearSingleFocus(context)
@@ -115,7 +117,7 @@ object RemoteRpcEngine {
             put("deviceModel", "${Build.BRAND} ${Build.MODEL}".trim())
             put("appVersion", "v$verName")
             put("appVersionCode", verCode)
-            put("capabilities", JSONArray(listOf("homework_mode", "device_freeze", "single_focus", "exclude_shared_bonus", "lan_peers")))
+            put("capabilities", JSONArray(listOf("homework_mode", "device_freeze", "single_focus", "exclude_shared_bonus", "lan_peers", "pending_bonus_approval")))
             put("protectionTier", tier.name)
             put("protectionLabel", when (tier) {
                 KioskController.ProtectionTier.ENTERPRISE_STRONG -> "企业级强力锁定"
@@ -142,6 +144,23 @@ object RemoteRpcEngine {
                 })
             }
             put("lanPeers", peersArr)
+            val pendingArr = JSONArray()
+            val allRulesMap = store.getAllRules()
+            store.getPendingBonusRequests(nowEpoch).forEach { pr ->
+                val verifiedRule = allRulesMap[pr.packageName]
+                if (verifiedRule != null && verifiedRule.allowedInLauncher && pr.packageName != context.packageName) {
+                    val remainMin = ((pr.expiresAtEpochSec - nowEpoch + 59L) / 60L).toInt().coerceAtLeast(1)
+                    pendingArr.put(JSONObject().apply {
+                        put("requestId", pr.requestId)
+                        put("packageName", pr.packageName)
+                        put("label", verifiedRule.appLabel.ifBlank { pr.appLabel })
+                        put("minutes", pr.requestedMinutes)
+                        put("todayUsedMin", pr.todayUsedMinutes)
+                        put("remainValidMin", remainMin)
+                    })
+                }
+            }
+            put("pendingBonusRequests", pendingArr)
             put("todayUsageText", auditStore.formatDurationDetail(report.totalUsageSec))
             put("todayLaunches", report.totalLaunches)
             put("todayBlocks", report.totalBlocks)
@@ -155,12 +174,26 @@ object RemoteRpcEngine {
         val pkg = req.optString("packageName", "").trim()
         val minutes = req.optInt("minutes", 15).coerceIn(5, 180)
         val excludeShared = req.optBoolean("excludeShared", false)
-        if (pkg.isBlank()) return errorJson("缺少目标应用包名")
-
         val store = PolicyStore.get(context)
-        val label = store.getAllRules()[pkg]?.appLabel ?: pkg
         val now = System.currentTimeMillis() / 1000L
+        val targetCheck = RemoteAccessPolicy.validateRemoteTargetApp(
+            selfPackageName = context.packageName,
+            targetPackageName = pkg,
+            rulesByPackage = store.getAllRules(),
+            deviceFrozen = store.isDeviceFrozenEffective(now),
+            requireNotFrozen = true
+        )
+        val rule = when (targetCheck) {
+            is RemoteAccessPolicy.TargetValidation.Allowed -> targetCheck.rule
+            is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
+        }
+        val label = rule.appLabel.ifBlank { pkg }
         store.grantTemporaryBonus(pkg, minutes, now, LocalDate.now(), excludeFromShared = excludeShared)
+        // 若存在该应用的待批单，放行后顺带清理，避免控制台重复显示
+        store.getPendingBonusRequests(now)
+            .firstOrNull { it.packageName == pkg }
+            ?.let { store.consumePendingBonusRequest(it.requestId, now) }
+
         AuditLogStore.get(context).logEvent(
             AuditEventType.POLICY_CHANGE,
             "远程临时加时「$label」+${minutes}分",
@@ -168,9 +201,76 @@ object RemoteRpcEngine {
             pkg
         )
         KioskController.syncEnforcementPolicies(context)
+        notifyRuntimeTick(context)
         return JSONObject().apply {
             put("ok", true)
             put("message", "已为「$label」临时放行 $minutes 分钟" + if (excludeShared) "（不计入共享时间）" else "")
+        }
+    }
+
+    private fun handleApproveBonusRequest(context: Context, req: JSONObject): JSONObject {
+        val requestId = req.optString("requestId", "").trim()
+        val overrideMin = req.optInt("minutes", 0)
+        val excludeShared = req.optBoolean("excludeShared", true)
+        val store = PolicyStore.get(context)
+        val now = System.currentTimeMillis() / 1000L
+        if (store.isDeviceFrozenEffective(now)) {
+            return errorJson("当前设备处于整机停用锁状态，请先解除整机停用后再审批放行")
+        }
+        val matched = store.consumePendingBonusRequest(requestId, now)
+            ?: return errorJson("该加时申请已处理或已过期（超过 15 分钟自动失效）")
+
+        val targetCheck = RemoteAccessPolicy.validateRemoteTargetApp(
+            selfPackageName = context.packageName,
+            targetPackageName = matched.packageName,
+            rulesByPackage = store.getAllRules(),
+            deviceFrozen = false,
+            requireNotFrozen = true
+        )
+        val rule = when (targetCheck) {
+            is RemoteAccessPolicy.TargetValidation.Allowed -> targetCheck.rule
+            is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
+        }
+        val finalMinutes = if (overrideMin > 0) overrideMin.coerceIn(5, 180) else matched.requestedMinutes.coerceIn(5, 180)
+        val label = rule.appLabel.ifBlank { matched.appLabel }
+        store.grantTemporaryBonus(matched.packageName, finalMinutes, now, LocalDate.now(), excludeFromShared = excludeShared)
+        AuditLogStore.get(context).logEvent(
+            AuditEventType.POLICY_CHANGE,
+            "家长同意申请「$label」+${finalMinutes}分",
+            if (excludeShared) "通过远程审批一键放行（不计入共享时间）" else "通过远程审批一键放行",
+            matched.packageName
+        )
+        KioskController.syncEnforcementPolicies(context)
+        notifyRuntimeTick(context)
+        return JSONObject().apply {
+            put("ok", true)
+            put("message", "已同意并放行「$label」$finalMinutes 分钟")
+        }
+    }
+
+    private fun handleRejectBonusRequest(context: Context, req: JSONObject): JSONObject {
+        val requestId = req.optString("requestId", "").trim()
+        val store = PolicyStore.get(context)
+        val now = System.currentTimeMillis() / 1000L
+        val removed = store.consumePendingBonusRequest(requestId, now)
+            ?: return errorJson("该申请已处理或已过期")
+        AuditLogStore.get(context).logEvent(
+            AuditEventType.POLICY_CHANGE,
+            "家长拒绝加时申请「${removed.appLabel}」",
+            "已忽略 +${removed.requestedMinutes} 分钟申请",
+            removed.packageName
+        )
+        return JSONObject().apply {
+            put("ok", true)
+            put("message", "已忽略「${removed.appLabel}」的加时申请")
+        }
+    }
+
+    private fun notifyRuntimeTick(context: Context) {
+        runCatching {
+            val intent = android.content.Intent(com.tjz.padguard.service.UsageMonitorService.ACTION_RUNTIME_STATE_TICK)
+                .setPackage(context.packageName)
+            context.sendBroadcast(intent)
         }
     }
 
@@ -194,9 +294,20 @@ object RemoteRpcEngine {
     private fun handleSetSingleFocus(context: Context, req: JSONObject): JSONObject {
         val pkg = req.optString("packageName", "").trim()
         val unlimited = req.optBoolean("unlimited", true)
-        if (pkg.isBlank()) return errorJson("缺少专注应用包名")
         val store = PolicyStore.get(context)
-        val label = store.getAllRules()[pkg]?.appLabel ?: pkg
+        val now = System.currentTimeMillis() / 1000L
+        val targetCheck = RemoteAccessPolicy.validateRemoteTargetApp(
+            selfPackageName = context.packageName,
+            targetPackageName = pkg,
+            rulesByPackage = store.getAllRules(),
+            deviceFrozen = store.isDeviceFrozenEffective(now),
+            requireNotFrozen = true
+        )
+        val rule = when (targetCheck) {
+            is RemoteAccessPolicy.TargetValidation.Allowed -> targetCheck.rule
+            is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
+        }
+        val label = rule.appLabel.ifBlank { pkg }
         store.enableSingleAppFocus(pkg, label, unlimited)
         AuditLogStore.get(context).logEvent(
             AuditEventType.POLICY_CHANGE,
@@ -312,6 +423,9 @@ object RemoteRpcEngine {
 
     private fun handleSetGuardMode(context: Context, req: JSONObject): JSONObject {
         val mode = GuardMode.fromName(req.optString("mode")) ?: return errorJson("无效模式")
+        if (!RemoteAccessPolicy.isAllowedRemoteGuardMode(mode)) {
+            return errorJson("安全限制：永久解开管控仅限在设备本机验证家长密码后开启")
+        }
         val store = PolicyStore.get(context)
         store.guardMode = mode
         AuditLogStore.get(context).logEvent(

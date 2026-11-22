@@ -20,9 +20,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,Bl
 .sec{font-size:12.5px;font-weight:600;color:var(--sub);margin:14px 6px 6px}
 .btn{border:none;border-radius:12px;padding:11px 14px;font-size:14px;font-weight:600;cursor:pointer;width:100%}
 .btn-primary{background:var(--blue);color:#fff}
+.btn-green{background:var(--green);color:#fff}
 .btn-soft{background:#E5F1FF;color:var(--blue)}
 .btn-gray{background:#EFEFF4;color:var(--ink)}
 .btn-red{background:#FDECEB;color:var(--red)}
+.req-card{background:#F0FDF4;border:1.5px solid var(--green);border-radius:18px;padding:15px;margin-bottom:12px}
 .row{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;text-align:center;gap:6px}
 .kpi-l{font-size:11.5px;color:var(--sub)}
@@ -119,6 +121,7 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
   </div>
 
   <div id="dashBox" class="hide">
+    <div id="pendingReqBox" class="hide"></div>
     <div class="card grid3">
       <div><div class="kpi-l">今日使用</div><div class="kpi-v" id="kUsage" style="color:var(--blue)">-</div></div>
       <div><div class="kpi-l">启动 · 拦截</div><div class="kpi-v" id="kCount">-</div></div>
@@ -166,8 +169,8 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
 <div class="toast" id="toast"></div>
 
 <script>
-const CONSOLE_VERSION = '3.26.1';
-const CONSOLE_VER_CODE = 248;
+const CONSOLE_VERSION = '3.27.0';
+const CONSOLE_VER_CODE = 252;
 const STORAGE_KEY_V2 = 'sprout_remote_devices_v2';
 const SESSION_AUTH_KEY = 'sprout_remote_ephemeral_v2';
 const DEFAULT_PAIR_HOST = 'broker.emqx.io';
@@ -741,9 +744,62 @@ function sendRpc(payload,silent){
   });
 }
 
+function renderPendingRequests(reqs){
+  const box=document.getElementById('pendingReqBox');
+  if(!box)return;
+  clearEl(box);
+  if(!Array.isArray(reqs)||!reqs.length){
+    box.classList.add('hide');
+    return;
+  }
+  box.classList.remove('hide');
+  reqs.forEach(r=>{
+    const card=el('div','req-card');
+    const reqMin=Number(r.minutes)||15;
+    const reqId=String(r.requestId||'');
+    card.appendChild(el('div','app-name','💬 孩子申请解锁「'+(r.label||r.packageName||'')+'」 +'+reqMin+' 分钟'));
+    card.appendChild(el('div','app-meta','今日已用 '+(Number(r.todayUsedMin)||0)+' 分钟 · 剩余 '+(Number(r.remainValidMin)||1)+' 分钟有效'));
+    const actions=el('div','row');
+    actions.style.marginTop='10px';
+    actions.style.flexWrap='wrap';
+    actions.style.justifyContent='flex-start';
+    const btnOk=el('button','btn btn-green','同意 (+'+reqMin+'分)');
+    btnOk.type='button';
+    btnOk.style.width='auto';
+    btnOk.style.flex='1';
+    btnOk.addEventListener('click',()=>approvePendingReq(reqId,reqMin));
+    actions.appendChild(btnOk);
+    [10,30].forEach(altMin=>{
+      if(altMin!==reqMin){
+        const bAlt=el('button','btn btn-soft','+'+altMin+'分');
+        bAlt.type='button';
+        bAlt.style.width='auto';
+        bAlt.addEventListener('click',()=>approvePendingReq(reqId,altMin));
+        actions.appendChild(bAlt);
+      }
+    });
+    const btnNo=el('button','btn btn-red','拒绝');
+    btnNo.type='button';
+    btnNo.style.width='auto';
+    btnNo.addEventListener('click',()=>rejectPendingReq(reqId));
+    actions.appendChild(btnNo);
+    card.appendChild(actions);
+    box.appendChild(card);
+  });
+}
+
+function approvePendingReq(requestId,minutes){
+  const ex=document.getElementById('chkExcludeShared').checked;
+  sendRpc({action:'approve_bonus_request',requestId:requestId,minutes:minutes,excludeShared:ex});
+}
+function rejectPendingReq(requestId){
+  sendRpc({action:'reject_bonus_request',requestId:requestId});
+}
+
 async function refreshStatus(){
   const d=await sendRpc({action:'get_status'},true);
   if(!d){showToast('获取状态超时，请核对远程口令或检查授权是否已过期');return}
+  renderPendingRequests(d.pendingBonusRequests||[]);
   const appVer=d.appVersion||'未知版本';
   document.getElementById('devSub').textContent=(d.deviceModel||'')+' · 平板 '+appVer+' · 控制台 v'+CONSOLE_VERSION;
   updateLanSwitchBtn();

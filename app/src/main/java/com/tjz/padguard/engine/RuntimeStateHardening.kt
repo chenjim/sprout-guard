@@ -246,3 +246,140 @@ object KioskEnforcementPolicy {
         )
     }
 }
+
+/**
+ * 纯 JVM 临时加时边界封顶与共享分类状态对齐策略：
+ * 1. 单次与累计叠加硬上限 MAX_STACKED_BONUS_SEC（180 分钟），杜绝多次重放或连点把豁免叠到数日之后；
+ * 2. 跨自然日午夜防穿透：授予加时时自动封顶至「次日 00:30」（兼容 23:50 临睡前 +20 分平滑过渡，
+ *    同时杜绝 23:00 长加时或跨日残留豁免在 01:00~08:00 穿透次日凌晨睡眠保护）；
+ * 3. 整机停用锁（DeviceFrozen）生效期间严禁写入任何临时加时；
+ * 4. 当目标应用所属分类启用 sharedTimingEnabled（stateKey = __cat__<id>）时，同步清理分类状态键的
+ *    cooldownUntilEpochSec 与 currentSessionUsedSec，避免加时结束后因旧会话仅剩数秒而瞬间弹冷却遮罩。
+ */
+object TemporaryBonusPolicy {
+
+    const val MAX_SINGLE_BONUS_MINUTES = 180
+    const val MAX_STACKED_BONUS_SEC = 180 * 60L
+    const val MAX_CROSS_MIDNIGHT_CARRY_SEC = 30 * 60L
+
+    fun normalizeBonusAcrossDay(
+        stateDateKey: String,
+        today: LocalDate,
+        bonusUntilEpochSec: Long,
+        nowEpochSec: Long,
+        todayStartEpochSec: Long? = null
+    ): Long {
+        if (bonusUntilEpochSec <= nowEpochSec) return 0L
+        val todayKey = today.toString()
+        val hardCap = nowEpochSec + MAX_STACKED_BONUS_SEC
+        if (stateDateKey == todayKey) {
+            return minOf(bonusUntilEpochSec, hardCap)
+        }
+        val yesterdayKey = today.minusDays(1).toString()
+        if (stateDateKey != yesterdayKey) {
+            return 0L
+        }
+        val midnightCap = if (todayStartEpochSec != null && todayStartEpochSec > 0L) {
+            todayStartEpochSec + MAX_CROSS_MIDNIGHT_CARRY_SEC
+        } else {
+            nowEpochSec + MAX_CROSS_MIDNIGHT_CARRY_SEC
+        }
+        val clamped = minOf(bonusUntilEpochSec, hardCap, midnightCap)
+        return if (clamped > nowEpochSec) clamped else 0L
+    }
+
+    fun applyBoundedBonusGrant(
+        states: Map<String, AppRuntimeState>,
+        packageName: String,
+        stateKey: String,
+        minutes: Int,
+        nowEpochSec: Long,
+        today: LocalDate,
+        nextMidnightEpochSec: Long,
+        excludeFromShared: Boolean,
+        deviceFrozen: Boolean
+    ): Map<String, AppRuntimeState> {
+        if (deviceFrozen || packageName.isBlank()) return states
+        val safeMinutes = minutes.coerceIn(1, MAX_SINGLE_BONUS_MINUTES)
+        val todayKey = today.toString()
+        val all = LinkedHashMap<String, AppRuntimeState>(states)
+
+        val rawApp = all[packageName] ?: AppRuntimeState(packageName, todayKey)
+        val normBonus = normalizeBonusAcrossDay(
+            stateDateKey = rawApp.dateKey,
+            today = today,
+            bonusUntilEpochSec = rawApp.bonusGraceUntilEpochSec,
+            nowEpochSec = nowEpochSec
+        )
+        val normExclude = normalizeBonusAcrossDay(
+            stateDateKey = rawApp.dateKey,
+            today = today,
+            bonusUntilEpochSec = rawApp.bonusExcludeSharedUntilEpochSec,
+            nowEpochSec = nowEpochSec
+        )
+        val normalizedApp = if (rawApp.dateKey != todayKey) {
+            rawApp.copy(
+                dateKey = todayKey,
+                todayUsedSec = 0,
+                currentSessionUsedSec = 0,
+                bonusGraceUntilEpochSec = normBonus,
+                bonusExcludeSharedUntilEpochSec = normExclude,
+                warnedInCurrentSession = false
+            )
+        } else {
+            rawApp.copy(
+                bonusGraceUntilEpochSec = normBonus,
+                bonusExcludeSharedUntilEpochSec = normExclude
+            )
+        }
+
+        val baseEpoch = maxOf(nowEpochSec, normalizedApp.bonusGraceUntilEpochSec)
+        val midnightTailCap = if (nextMidnightEpochSec > nowEpochSec) {
+            nextMidnightEpochSec + MAX_CROSS_MIDNIGHT_CARRY_SEC
+        } else {
+            nowEpochSec + MAX_STACKED_BONUS_SEC
+        }
+        val newUntil = minOf(
+            baseEpoch + safeMinutes * 60L,
+            nowEpochSec + MAX_STACKED_BONUS_SEC,
+            midnightTailCap
+        ).coerceAtLeast(nowEpochSec + 60L)
+
+        all[packageName] = normalizedApp.copy(
+            cooldownUntilEpochSec = 0L,
+            currentSessionUsedSec = 0,
+            bonusGraceUntilEpochSec = newUntil,
+            bonusExcludeSharedUntilEpochSec = if (excludeFromShared) {
+                maxOf(normalizedApp.bonusExcludeSharedUntilEpochSec, newUntil)
+            } else {
+                normalizedApp.bonusExcludeSharedUntilEpochSec
+            },
+            warnedInCurrentSession = false
+        )
+
+        if (stateKey.isNotBlank() && stateKey != packageName) {
+            val rawCat = all[stateKey]
+            if (rawCat != null) {
+                val catBase = if (rawCat.dateKey != todayKey) {
+                    rawCat.copy(
+                        dateKey = todayKey,
+                        todayUsedSec = 0,
+                        currentSessionUsedSec = 0,
+                        cooldownUntilEpochSec = 0L,
+                        bonusGraceUntilEpochSec = 0L,
+                        bonusExcludeSharedUntilEpochSec = 0L,
+                        warnedInCurrentSession = false
+                    )
+                } else {
+                    rawCat.copy(
+                        cooldownUntilEpochSec = 0L,
+                        currentSessionUsedSec = 0,
+                        warnedInCurrentSession = false
+                    )
+                }
+                all[stateKey] = catBase
+            }
+        }
+        return all
+    }
+}
