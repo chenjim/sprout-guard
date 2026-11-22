@@ -66,6 +66,18 @@ object SessionStateMachine {
                 dateKey = today.toString(),
                 todayUsedSec = 0,
                 currentSessionUsedSec = 0,
+                bonusGraceUntilEpochSec = TemporaryBonusPolicy.normalizeBonusAcrossDay(
+                    stateDateKey = rawState.dateKey,
+                    today = today,
+                    bonusUntilEpochSec = rawState.bonusGraceUntilEpochSec,
+                    nowEpochSec = nowEpochSec
+                ),
+                bonusExcludeSharedUntilEpochSec = TemporaryBonusPolicy.normalizeBonusAcrossDay(
+                    stateDateKey = rawState.dateKey,
+                    today = today,
+                    bonusUntilEpochSec = rawState.bonusExcludeSharedUntilEpochSec,
+                    nowEpochSec = nowEpochSec
+                ),
                 warnedInCurrentSession = false
             )
         } else {
@@ -298,6 +310,18 @@ object SessionStateMachine {
                 dateKey = todayKey,
                 todayUsedSec = 0,
                 currentSessionUsedSec = 0,
+                bonusGraceUntilEpochSec = TemporaryBonusPolicy.normalizeBonusAcrossDay(
+                    stateDateKey = rawState.dateKey,
+                    today = today,
+                    bonusUntilEpochSec = rawState.bonusGraceUntilEpochSec,
+                    nowEpochSec = nowEpochSec
+                ),
+                bonusExcludeSharedUntilEpochSec = TemporaryBonusPolicy.normalizeBonusAcrossDay(
+                    stateDateKey = rawState.dateKey,
+                    today = today,
+                    bonusUntilEpochSec = rawState.bonusExcludeSharedUntilEpochSec,
+                    nowEpochSec = nowEpochSec
+                ),
                 warnedInCurrentSession = false
             )
         } else {

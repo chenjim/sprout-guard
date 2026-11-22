@@ -230,6 +230,8 @@ class WeChatIlinkBotClient(private val appContext: Context) {
         object Help : ParsedCommand()
         object Status : ParsedCommand()
         object LockNow : ParsedCommand()
+        object ApprovePending : ParsedCommand()
+        object RejectPending : ParsedCommand()
         data class HomeworkMode(val enabled: Boolean) : ParsedCommand()
         data class DeviceFreeze(val enabled: Boolean) : ParsedCommand()
         data class GrantBonus(val appHint: String, val minutes: Int) : ParsedCommand()
@@ -422,6 +424,12 @@ class WeChatIlinkBotClient(private val appContext: Context) {
             if (text == "锁屏" || text == "回桌面" || text == "锁定" || lower == "lock") {
                 return ParsedCommand.LockNow
             }
+            if (text == "同意" || text == "允许" || text == "批准" || text == "准了" || lower == "ok" || lower == "agree") {
+                return ParsedCommand.ApprovePending
+            }
+            if (text == "拒绝" || text == "不同意" || text == "不准" || lower == "reject") {
+                return ParsedCommand.RejectPending
+            }
             if (text.contains("退出写作业") || text.contains("关闭写作业") || text.contains("结束写作业")) {
                 return ParsedCommand.HomeworkMode(false)
             }
@@ -448,6 +456,7 @@ class WeChatIlinkBotClient(private val appContext: Context) {
             return when (val cmd = parseNaturalCommand(rawText)) {
                 is ParsedCommand.Help -> {
                     "🌱 青芽守护微信遥控指令：\n" +
+                        "• 同意 / 拒绝 — 一键审批孩子刚发起的加时申请\n" +
                         "• 状态 — 查看今日总时长与受控应用\n" +
                         "• 加时 应用名 15 — 给指定应用临时放行 15 分钟\n" +
                         "• 写作业 / 退出写作业 — 一键仅留学习应用\n" +
@@ -480,6 +489,14 @@ class WeChatIlinkBotClient(private val appContext: Context) {
                 is ParsedCommand.LockNow -> {
                     val res = JSONObject(RemoteRpcEngine.execute(context, """{"action":"lock_now"}"""))
                     res.optString("message", res.optString("error", "已执行锁屏"))
+                }
+                is ParsedCommand.ApprovePending -> {
+                    val res = JSONObject(RemoteRpcEngine.execute(context, """{"action":"approve_bonus_request","excludeShared":true}"""))
+                    res.optString("message", res.optString("error", "暂无可审批的加时申请"))
+                }
+                is ParsedCommand.RejectPending -> {
+                    val res = JSONObject(RemoteRpcEngine.execute(context, """{"action":"reject_bonus_request"}"""))
+                    res.optString("message", res.optString("error", "暂无待处理的加时申请"))
                 }
                 is ParsedCommand.HomeworkMode -> {
                     val res = JSONObject(

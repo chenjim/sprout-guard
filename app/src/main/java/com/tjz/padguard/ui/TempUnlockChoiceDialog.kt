@@ -1,0 +1,470 @@
+package com.tjz.padguard.ui
+
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.core.content.ContextCompat
+import com.tjz.padguard.R
+import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.kiosk.OemCompatibility
+import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.remote.WeChatOfficialPushClient
+import com.tjz.padguard.service.UsageMonitorService
+import java.time.LocalDate
+import java.time.LocalTime
+
+/**
+ * 统一「申请临时解锁」弹窗（与「切换守护模式」九宫格完全同款视觉语言）：
+ * - 圆角浅灰画布 (#F2F2F7) + 3 列图标白卡（彩色圆底徽章 + 简短标题 + 11sp 灰色小字说明）；
+ * - 默认高亮选中第 1 项「微信申请」，下方直接展开 10 / 15 / 30 分钟胶囊与一键发送按钮；
+ * - 发送申请后在弹窗内实时监听家长远程审批，一旦家长点「同意」立即自动关闭弹窗并回调放行！
+ */
+object TempUnlockChoiceDialog {
+
+    fun show(
+        activity: Activity,
+        packageName: String,
+        appLabel: String,
+        onParentFaceOrPinUnlock: () -> Unit,
+        onTotpCodeUnlock: () -> Unit,
+        onConfigureWeChat: (() -> Unit)? = null,
+        onRemoteApproved: (() -> Unit)? = null
+    ) {
+        val store = PolicyStore.get(activity)
+        val density = activity.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+        val isPhone = OemCompatibility.isPhone(activity)
+
+        val brandBlue = ContextCompat.getColor(activity, R.color.brand_primary)
+        val appleGreen = ContextCompat.getColor(activity, R.color.apple_green)
+        val inkPrimary = ContextCompat.getColor(activity, R.color.ink_primary)
+        val inkMuted = ContextCompat.getColor(activity, R.color.ink_muted)
+
+        var selectedMinutes = 15
+        var requestSentWaiting = false
+
+        val sheet = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                if (isPhone) {
+                    val r = dp(26).toFloat()
+                    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                } else {
+                    cornerRadius = dp(22).toFloat()
+                }
+                setColor(Color.parseColor("#F2F2F7"))
+            }
+            if (isPhone) {
+                setPadding(dp(16), dp(10), dp(16), dp(24))
+            } else {
+                setPadding(dp(20), dp(18), dp(20), dp(20))
+            }
+        }
+
+        val dialog = AlertDialog.Builder(activity)
+            .setView(ScrollView(activity).apply { addView(sheet) })
+            .create()
+
+        if (isPhone) {
+            sheet.addView(View(activity).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(Color.parseColor("#D1D1D6"))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(10)
+                }
+            })
+        }
+
+        // 顶部标题栏
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(2), dp(12))
+        }
+        val titleCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(activity).apply {
+            text = "临时解锁「$appLabel」"
+            textSize = 17.5f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(inkPrimary)
+        })
+        titleCol.addView(TextView(activity).apply {
+            text = "默认向家长发送微信申请，点开即可一键同意"
+            textSize = 11.5f
+            setTextColor(inkMuted)
+            setPadding(0, dp(2), 0, 0)
+        })
+        header.addView(titleCol)
+        header.addView(TextView(activity).apply {
+            text = "✕"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(inkMuted)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#E5E5EA"))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+            setOnClickListener { dialog.dismiss() }
+        })
+        sheet.addView(header)
+
+        // 三宫格同族图标卡片（与切换守护模式一致）
+        data class UnlockTile(
+            val id: String,
+            val icon: String,
+            val iconBgHex: String,
+            val title: String,
+            val subtitle: String,
+            val active: Boolean
+        )
+
+        val tiles = listOf(
+            UnlockTile(
+                id = "WECHAT",
+                icon = "💬",
+                iconBgHex = "#E8F8ED",
+                title = "微信申请",
+                subtitle = "家长点同意",
+                active = true
+            ),
+            UnlockTile(
+                id = "PARENT",
+                icon = "👤",
+                iconBgHex = "#E8F2FF",
+                title = "当面解锁",
+                subtitle = "刷脸或密码",
+                active = false
+            ),
+            UnlockTile(
+                id = "TOTP",
+                icon = "🔢",
+                iconBgHex = "#FFF4E5",
+                title = "离线口令",
+                subtitle = "6 位临时码",
+                active = false
+            )
+        )
+
+        val tileRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+
+        tiles.forEachIndexed { idx, tile ->
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(if (tile.active) Color.parseColor("#EEF5FF") else Color.WHITE)
+                    if (tile.active) {
+                        setStroke(dp(2), brandBlue)
+                    }
+                }
+                setPadding(dp(6), dp(13), dp(6), dp(11))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    if (idx > 0) marginStart = dp(8)
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    when (tile.id) {
+                        "WECHAT" -> Unit // 已默认展开在下方
+                        "PARENT" -> {
+                            dialog.dismiss()
+                            onParentFaceOrPinUnlock()
+                        }
+                        "TOTP" -> {
+                            dialog.dismiss()
+                            onTotpCodeUnlock()
+                        }
+                    }
+                }
+            }
+            card.addView(TextView(activity).apply {
+                text = tile.icon
+                textSize = 20f
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor(tile.iconBgHex))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                    bottomMargin = dp(7)
+                }
+            })
+            card.addView(TextView(activity).apply {
+                text = if (tile.active) "${tile.title} ✓" else tile.title
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+                setTextColor(if (tile.active) brandBlue else inkPrimary)
+            })
+            card.addView(TextView(activity).apply {
+                text = tile.subtitle
+                textSize = 10.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+                setTextColor(inkMuted)
+                setPadding(0, dp(2), 0, 0)
+            })
+            tileRow.addView(card)
+        }
+        sheet.addView(tileRow)
+
+        // 默认展开区：微信申请详情白卡
+        val wxCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+        }
+
+        val canRequestWeChat = WeChatOfficialPushClient.canChildRequestBonus(activity)
+        if (canRequestWeChat) {
+            wxCard.addView(TextView(activity).apply {
+                text = "选择申请时长"
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(inkPrimary)
+            })
+            wxCard.addView(TextView(activity).apply {
+                text = "家长收到微信提醒后点击同意，本机将自动解锁"
+                textSize = 11.5f
+                setTextColor(inkMuted)
+                setPadding(0, dp(2), 0, dp(10))
+            })
+
+            val chipRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+
+            val minuteOptions = listOf(10, 15, 30)
+            val chipViews = linkedMapOf<Int, TextView>()
+            val btnSend = TextView(activity).apply {
+                gravity = Gravity.CENTER
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(13).toFloat()
+                    setColor(appleGreen)
+                }
+            }
+            val tvFeedback = TextView(activity).apply {
+                visibility = View.GONE
+                textSize = 12f
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+            }
+
+            fun refreshDurationUi() {
+                chipViews.forEach { (min, tv) ->
+                    val active = min == selectedMinutes
+                    tv.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    tv.setTextColor(if (active) Color.WHITE else inkPrimary)
+                    tv.background = GradientDrawable().apply {
+                        cornerRadius = dp(11).toFloat()
+                        setColor(if (active) brandBlue else Color.parseColor("#EFEFF4"))
+                    }
+                }
+                if (!requestSentWaiting) {
+                    btnSend.text = "发送微信申请（+${selectedMinutes} 分钟）"
+                }
+            }
+
+            minuteOptions.forEachIndexed { idx, min ->
+                val chip = TextView(activity).apply {
+                    text = "${min} 分钟"
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(9), dp(8), dp(9))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx > 0) marginStart = dp(8)
+                    }
+                    setOnClickListener {
+                        if (!requestSentWaiting) {
+                            selectedMinutes = min
+                            refreshDurationUi()
+                        }
+                    }
+                }
+                chipViews[min] = chip
+                chipRow.addView(chip)
+            }
+            wxCard.addView(chipRow)
+            refreshDurationUi()
+
+            btnSend.setOnClickListener {
+                if (requestSentWaiting) return@setOnClickListener
+                val todayUsedSec = AuditLogStore.get(activity)
+                    .getDailyReport(LocalDate.now().toString())
+                    .apps[packageName]?.totalSec ?: 0
+                btnSend.isEnabled = false
+                btnSend.alpha = 0.65f
+                btnSend.text = "正在发送微信通知..."
+
+                WeChatOfficialPushClient.requestBonusFromChildAsync(
+                    context = activity,
+                    appLabel = appLabel,
+                    packageName = packageName,
+                    requestedMinutes = selectedMinutes,
+                    todayUsedMinutes = todayUsedSec / 60
+                ) { res ->
+                    if (activity.isFinishing || activity.isDestroyed) return@requestBonusFromChildAsync
+                    if (res.isSuccess) {
+                        requestSentWaiting = true
+                        btnSend.text = "已发送，等待家长点击同意..."
+                        tvFeedback.visibility = View.VISIBLE
+                        tvFeedback.text = "已通过微信通知家长申请 +${selectedMinutes} 分钟，家长点「同意」后将自动为您打开应用。"
+                        tvFeedback.setTextColor(Color.parseColor("#1D7A36"))
+                        tvFeedback.background = GradientDrawable().apply {
+                            cornerRadius = dp(10).toFloat()
+                            setColor(Color.parseColor("#E8F8ED"))
+                        }
+                    } else {
+                        btnSend.isEnabled = true
+                        btnSend.alpha = 1.0f
+                        refreshDurationUi()
+                        tvFeedback.visibility = View.VISIBLE
+                        tvFeedback.text = res.exceptionOrNull()?.message ?: "发送失败，请检查网络连接"
+                        tvFeedback.setTextColor(ContextCompat.getColor(activity, R.color.apple_red))
+                        tvFeedback.background = GradientDrawable().apply {
+                            cornerRadius = dp(10).toFloat()
+                            setColor(Color.parseColor("#FDECEB"))
+                        }
+                    }
+                }
+            }
+            wxCard.addView(btnSend)
+            wxCard.addView(tvFeedback)
+        } else {
+            wxCard.addView(TextView(activity).apply {
+                text = "尚未绑定家长微信通知"
+                textSize = 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(inkPrimary)
+            })
+            wxCard.addView(TextView(activity).apply {
+                text = "绑定后孩子可一键发微信申请，家长在手机点一下即可远程同意放行（零服务器免费）。"
+                textSize = 11.5f
+                setTextColor(inkMuted)
+                setPadding(0, dp(4), 0, dp(12))
+            })
+            if (onConfigureWeChat != null) {
+                wxCard.addView(TextView(activity).apply {
+                    text = "家长扫码绑定微信通知"
+                    gravity = Gravity.CENTER
+                    textSize = 13.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(brandBlue)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(12).toFloat()
+                        setColor(ContextCompat.getColor(activity, R.color.brand_primary_soft))
+                    }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        onConfigureWeChat()
+                    }
+                })
+            }
+        }
+        sheet.addView(wxCard)
+
+        // 实时监听后台远程放行：一旦该应用变为可用，立即自动关闭弹窗并执行回调
+        val tickReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (!dialog.isShowing) return
+                val rule = store.getAllRules()[packageName] ?: return
+                val cat = store.getCategoryMap()[rule.categoryId]
+                val nowEpoch = System.currentTimeMillis() / 1000L
+                val nowTime = LocalTime.now()
+                val (_, eval) = store.evaluateApp(
+                    rule = rule,
+                    category = cat,
+                    states = store.getAllStates(),
+                    nowEpochSec = nowEpoch,
+                    today = LocalDate.now(),
+                    minuteOfDay = nowTime.hour * 60 + nowTime.minute,
+                    isForegroundTick = false,
+                    deltaSec = 0
+                )
+                if (eval.isAllowedNow) {
+                    dialog.dismiss()
+                    Toast.makeText(activity, "家长已同意放行「$appLabel」", Toast.LENGTH_LONG).show()
+                    onRemoteApproved?.invoke()
+                }
+            }
+        }
+
+        dialog.setOnShowListener {
+            val filter = IntentFilter(UsageMonitorService.ACTION_RUNTIME_STATE_TICK)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    activity.registerReceiver(tickReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    activity.registerReceiver(tickReceiver, filter)
+                }
+            }
+        }
+        dialog.setOnDismissListener {
+            runCatching { activity.unregisterReceiver(tickReceiver) }
+        }
+
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.36f)
+            if (isPhone) {
+                setGravity(Gravity.BOTTOM)
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            } else {
+                val maxW = minOf(dp(460), (activity.resources.displayMetrics.widthPixels * 0.90f).toInt())
+                setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        }
+    }
+}

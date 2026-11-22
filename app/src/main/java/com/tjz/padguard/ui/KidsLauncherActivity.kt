@@ -313,7 +313,7 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         flBlockMaskOverlay.setOnClickListener { hideBlockMask() }
         btnMaskDismiss.setOnClickListener { hideBlockMask() }
-        btnMaskEnterPin.text = "家长临时解锁 / 口令"
+        btnMaskEnterPin.text = "申请临时解锁"
         btnMaskEnterPin.setOnClickListener {
             val targetPkg = activeMaskPkg
             val targetRule = targetPkg?.let { store.getAllRules()[it] }
@@ -323,32 +323,41 @@ class KidsLauncherActivity : AppCompatActivity() {
                 showTotpUnlockDialog(targetRule)
                 return@setOnClickListener
             }
-            AlertDialog.Builder(this)
-                .setTitle("临时解锁「$targetLabel」")
-                .setItems(
-                    arrayOf(
-                        "家长当面验证（刷脸 / 密码，可调时长与不计共享）",
-                        "输入 6 位远程离线口令"
-                    )
-                ) { _, which ->
-                    if (which == 0) {
-                        verifyPinThen("临时放行「$targetLabel」") {
-                            ParentTempUnlockDialog.show(this, targetPkg, targetLabel) { _, _ ->
-                                hideBlockMask()
-                                refreshCards()
-                                val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)
-                                if (launchIntent != null) {
-                                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                                    runCatching { startActivity(launchIntent) }
-                                }
+            TempUnlockChoiceDialog.show(
+                activity = this,
+                packageName = targetPkg,
+                appLabel = targetLabel,
+                onParentFaceOrPinUnlock = {
+                    verifyPinThen("临时放行「$targetLabel」") {
+                        ParentTempUnlockDialog.show(this, targetPkg, targetLabel) { _, _ ->
+                            hideBlockMask()
+                            refreshCards()
+                            val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)
+                            if (launchIntent != null) {
+                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                                runCatching { startActivity(launchIntent) }
                             }
                         }
-                    } else {
-                        showTotpUnlockDialog(targetRule)
+                    }
+                },
+                onTotpCodeUnlock = {
+                    showTotpUnlockDialog(targetRule)
+                },
+                onConfigureWeChat = {
+                    verifyPinThen("配置微信申请通知") {
+                        openParentPage(Intent(this, ParentDashboardActivity::class.java))
+                    }
+                },
+                onRemoteApproved = {
+                    hideBlockMask()
+                    refreshCards()
+                    val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)
+                    if (launchIntent != null) {
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                        runCatching { startActivity(launchIntent) }
                     }
                 }
-                .setNegativeButton("取消", null)
-                .show()
+            )
         }
 
         findViewById<View>(R.id.btnMediaPrev).setOnClickListener {

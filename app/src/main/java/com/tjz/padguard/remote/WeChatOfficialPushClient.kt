@@ -623,32 +623,55 @@ object WeChatOfficialPushClient {
     ) {
         val appCtx = context.applicationContext
         val store = PolicyStore.get(appCtx)
+        val nowSec = System.currentTimeMillis() / 1000L
+        val targetCheck = RemoteAccessPolicy.validateRemoteTargetApp(
+            selfPackageName = appCtx.packageName,
+            targetPackageName = packageName,
+            rulesByPackage = store.getAllRules(),
+            deviceFrozen = store.isDeviceFrozenEffective(nowSec),
+            requireNotFrozen = true
+        )
+        val verifiedRule = when (targetCheck) {
+            is RemoteAccessPolicy.TargetValidation.Allowed -> targetCheck.rule
+            is RemoteAccessPolicy.TargetValidation.Rejected -> {
+                mainHandler.post { onResult(Result.failure(IllegalStateException(targetCheck.reason))) }
+                return
+            }
+        }
         val cfg = store.getWeChatPushConfig()
         if (!cfg.isAnyPushChannelActive() || !cfg.notifyBonusRequest) {
-            mainHandler.post { onResult(Result.failure(IllegalStateException("家长尚未开启微信加时申请"))) }
+            mainHandler.post { onResult(Result.failure(IllegalStateException("家长尚未开启微信申请通知，可在「家长设置 → 安全与家长」扫码绑定"))) }
             return
         }
-        val remainMs = bonusRequestThrottle.tryAcquire("bonus:$packageName")
+        val remainMs = bonusRequestThrottle.tryAcquire("bonus:${verifiedRule.packageName}")
         if (remainMs > 0L) {
             val sec = ((remainMs + 999L) / 1000L).coerceAtLeast(1L)
             mainHandler.post { onResult(Result.failure(IllegalStateException("刚刚已经通知过家长啦，请 ${sec} 秒后再试"))) }
             return
         }
-        val consoleUrl = store.getMqttRemoteConfig().effectiveConsoleBaseUrl()
+        val verifiedLabel = verifiedRule.appLabel.ifBlank { appLabel }
+        val pendingReq = store.createPendingBonusRequest(
+            packageName = verifiedRule.packageName,
+            appLabel = verifiedLabel,
+            requestedMinutes = requestedMinutes,
+            todayUsedMinutes = todayUsedMinutes,
+            nowEpochSec = nowSec
+        )
+        val consoleUrl = sanitizeConsoleUrl(store.getMqttRemoteConfig().effectiveConsoleBaseUrl())
         ioExecutor.execute {
             val res = dispatchNotificationSync(
                 context = appCtx,
                 cfg = cfg,
-                title = "孩子申请「$appLabel」+$requestedMinutes 分",
-                detail = "今日已用 ${todayUsedMinutes} 分钟；点本卡片打开远程控制台一键放行，或在 iLink 回复「加时 $appLabel $requestedMinutes」。",
+                title = "孩子申请「$verifiedLabel」+${pendingReq.requestedMinutes}分",
+                detail = "今日已用 ${pendingReq.todayUsedMinutes} 分钟 · 点卡片打开远程控制台直接点「同意」即可一键放行（15 分钟有效；iLink 也可直接回复「同意」）。",
                 consoleBaseUrl = consoleUrl
             )
             if (res.isSuccess) {
                 AuditLogStore.get(appCtx).logEvent(
                     AuditEventType.POLICY_CHANGE,
-                    "孩子微信申请加时「$appLabel」+${requestedMinutes}分",
-                    "已通过微信官方推送通道通知家长",
-                    packageName
+                    "孩子微信申请加时「$verifiedLabel」+${pendingReq.requestedMinutes}分",
+                    "已生成 15 分钟有效待批单并通知家长",
+                    verifiedRule.packageName
                 )
             }
             mainHandler.post { onResult(res) }

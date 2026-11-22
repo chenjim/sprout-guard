@@ -1455,8 +1455,26 @@ class PolicyStore private constructor(appContext: Context) {
         val singleFocus = getSingleAppFocus()
         val stateKey = stateKeyFor(rule, category)
         val targetState = states[stateKey] ?: AppRuntimeState(stateKey, today.toString())
-        val appOwnBonus = states[rule.packageName]?.bonusGraceUntilEpochSec ?: 0L
-        val appOwnExcludeShared = states[rule.packageName]?.bonusExcludeSharedUntilEpochSec ?: 0L
+        val todayStartEpochSec = today.atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond()
+        val appOwnState = states[rule.packageName]
+        val appOwnBonus = if (appOwnState != null) {
+            com.tjz.padguard.engine.TemporaryBonusPolicy.normalizeBonusAcrossDay(
+                stateDateKey = appOwnState.dateKey,
+                today = today,
+                bonusUntilEpochSec = appOwnState.bonusGraceUntilEpochSec,
+                nowEpochSec = nowEpochSec,
+                todayStartEpochSec = todayStartEpochSec
+            )
+        } else 0L
+        val appOwnExcludeShared = if (appOwnState != null) {
+            com.tjz.padguard.engine.TemporaryBonusPolicy.normalizeBonusAcrossDay(
+                stateDateKey = appOwnState.dateKey,
+                today = today,
+                bonusUntilEpochSec = appOwnState.bonusExcludeSharedUntilEpochSec,
+                nowEpochSec = nowEpochSec,
+                todayStartEpochSec = todayStartEpochSec
+            )
+        } else 0L
         val effectiveSchedule = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
         val frozenNow = isDeviceFrozenEffective(nowEpochSec)
 
@@ -1523,22 +1541,80 @@ class PolicyStore private constructor(appContext: Context) {
         today: LocalDate,
         excludeFromShared: Boolean = false
     ) = synchronized(lock) {
-        val all = getAllStates().toMutableMap()
-        val existing = all[packageName] ?: AppRuntimeState(packageName, today.toString())
-        val baseEpoch = maxOf(nowEpochSec, existing.bonusGraceUntilEpochSec)
-        val newUntil = baseEpoch + minutes * 60L
-        all[packageName] = existing.copy(
-            cooldownUntilEpochSec = 0L,
-            currentSessionUsedSec = 0,
-            bonusGraceUntilEpochSec = newUntil,
-            bonusExcludeSharedUntilEpochSec = if (excludeFromShared) {
-                maxOf(existing.bonusExcludeSharedUntilEpochSec, newUntil)
-            } else {
-                existing.bonusExcludeSharedUntilEpochSec
-            },
-            warnedInCurrentSession = false
+        if (isDeviceFrozenEffective(nowEpochSec)) return@synchronized
+        val rule = getAllRules()[packageName]
+        val category = rule?.let { getCategoryMap()[it.categoryId] }
+        val stateKey = if (rule != null) stateKeyFor(rule, category) else packageName
+        val nextMidnightEpochSec = today.plusDays(1)
+            .atStartOfDay(java.time.ZoneId.systemDefault())
+            .toEpochSecond()
+        val updated = com.tjz.padguard.engine.TemporaryBonusPolicy.applyBoundedBonusGrant(
+            states = getAllStatesLocked(),
+            packageName = packageName,
+            stateKey = stateKey,
+            minutes = minutes,
+            nowEpochSec = nowEpochSec,
+            today = today,
+            nextMidnightEpochSec = nextMidnightEpochSec,
+            excludeFromShared = excludeFromShared,
+            deviceFrozen = false
         )
-        saveStates(all)
+        persistStatesLocked(updated)
+    }
+
+    // ---- 孩子端微信加时待审批单队列（一次性单号 + 15 分钟过期） ----
+
+    fun getPendingBonusRequests(
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): List<com.tjz.padguard.remote.PendingBonusRequest> = synchronized(lock) {
+        val raw = prefs.getString(KEY_PENDING_BONUS_REQUESTS_JSON, null)
+        com.tjz.padguard.remote.PendingBonusRequestLedger.fromJsonArrayString(raw, nowEpochSec)
+    }
+
+    fun createPendingBonusRequest(
+        packageName: String,
+        appLabel: String,
+        requestedMinutes: Int,
+        todayUsedMinutes: Int,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): com.tjz.padguard.remote.PendingBonusRequest = synchronized(lock) {
+        val existing = getPendingBonusRequests(nowEpochSec)
+        val (updated, created) = com.tjz.padguard.remote.PendingBonusRequestLedger.upsertRequest(
+            existing = existing,
+            packageName = packageName,
+            appLabel = appLabel,
+            requestedMinutes = requestedMinutes,
+            todayUsedMinutes = todayUsedMinutes,
+            nowEpochSec = nowEpochSec
+        )
+        prefs.edit()
+            .putString(
+                KEY_PENDING_BONUS_REQUESTS_JSON,
+                com.tjz.padguard.remote.PendingBonusRequestLedger.toJsonArrayString(updated)
+            )
+            .apply()
+        created
+    }
+
+    fun consumePendingBonusRequest(
+        requestIdOrEmpty: String,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): com.tjz.padguard.remote.PendingBonusRequest? = synchronized(lock) {
+        val existing = getPendingBonusRequests(nowEpochSec)
+        val (remaining, matched) = com.tjz.padguard.remote.PendingBonusRequestLedger.consume(
+            existing = existing,
+            requestIdOrEmpty = requestIdOrEmpty,
+            nowEpochSec = nowEpochSec
+        )
+        if (matched != null || remaining.size != existing.size) {
+            prefs.edit()
+                .putString(
+                    KEY_PENDING_BONUS_REQUESTS_JSON,
+                    com.tjz.padguard.remote.PendingBonusRequestLedger.toJsonArrayString(remaining)
+                )
+                .apply()
+        }
+        matched
     }
 
     fun resetAppTodayState(packageName: String, today: LocalDate) = synchronized(lock) {
@@ -1724,6 +1800,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_MQTT_REPLAY_WINDOW_JSON = "mqtt_replay_window_v2_json"
         private const val KEY_MQTT_REMOTE_JSON = "mqtt_remote_config_json"
         private const val KEY_WECHAT_PUSH_CONFIG_JSON = "wechat_official_push_config_json"
+        private const val KEY_PENDING_BONUS_REQUESTS_JSON = "pending_bonus_requests_v1_json"
         private const val KEY_MAX_OBSERVED_WALL_MS = "max_observed_wall_ms"
         const val DEFAULT_LAN_REMOTE_PORT = 8765
         private const val BACKUP_FORMAT_TAG = "pad_time_guard_backup"
