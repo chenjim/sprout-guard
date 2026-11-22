@@ -476,6 +476,28 @@ class WeChatIlinkBotClient(private val appContext: Context) {
                     val blocks = statusObj.optInt("todayBlocks", 0)
                     val hw = if (statusObj.optBoolean("homeworkStudyOnly", false)) "写作业中" else "常规模式"
                     val frozen = if (statusObj.optBoolean("deviceFrozen", false)) "（整机已停用）" else ""
+                    val multiChild = statusObj.optBoolean("multiChildActive", false)
+                    val childSummaryLines = buildString {
+                        if (multiChild) {
+                            val activeName = statusObj.optString("activeChildName", "")
+                            val renewalDue = statusObj.optBoolean("childRenewalRequired", false)
+                            append("\n👨‍👩‍👧‍👦 当前使用人：")
+                            when {
+                                activeName.isBlank() -> append("待刷脸认领")
+                                renewalDue -> append("$activeName（待眨眼复核）")
+                                else -> append(activeName)
+                            }
+                            val childrenArr = statusObj.optJSONArray("children")
+                            if (childrenArr != null && childrenArr.length() > 0) {
+                                for (i in 0 until childrenArr.length()) {
+                                    val c = childrenArr.optJSONObject(i) ?: continue
+                                    append("\n  - ").append(c.optString("name"))
+                                        .append("：今日 ").append(c.optString("todayUsageText", "0秒"))
+                                        .append("（拦截 ").append(c.optInt("todayBlocks", 0)).append(" 次）")
+                                }
+                            }
+                        }
+                    }
                     val apps = statusObj.optJSONArray("apps")
                     val appLines = buildString {
                         if (apps != null) {
@@ -489,7 +511,7 @@ class WeChatIlinkBotClient(private val appContext: Context) {
                             }
                         }
                     }
-                    "🌱 $dev · $hw$frozen\n今日总计：$used（拦截 $blocks 次）$appLines\n\n回复「加时 应用名 15」或「写作业 / 停用 / 锁屏」可直接控制。"
+                    "🌱 $dev · $hw$frozen\n今日总计：$used（拦截 $blocks 次）$childSummaryLines$appLines\n\n回复「加时 应用名 15」或「写作业 / 停用 / 锁屏」可直接控制。"
                 }
                 is ParsedCommand.LockNow -> {
                     val res = JSONObject(RemoteRpcEngine.execute(context, """{"action":"lock_now"}"""))

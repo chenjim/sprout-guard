@@ -695,6 +695,34 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         llSectionContent.addView(summaryCard)
 
+        // 多孩子独立计时开启或当日已有分孩数据时，展示紧凑「今日各孩子独立用时」分组卡（单人模式零展示）
+        if (store.isMultiChildEffective() || report.hasMultiChildData()) {
+            val enrolledPairs = com.tjz.padguard.security.ChildFaceStore.get(this).getProfiles().map { it.id to it.name }
+            val perChild = report.perChildTotals(enrolledPairs)
+            if (perChild.isNotEmpty()) {
+                val activeId = store.getActiveChildProfile()?.id
+                addSectionHeader("今日各孩子独立用时")
+                val childSummaryCard = createGroupedCard()
+                perChild.forEach { c ->
+                    val statusBadge = if (activeId == c.childId) " · 当前使用中" else ""
+                    val topText = if (c.topApps.isNotEmpty()) {
+                        " · 常玩：" + c.topApps.take(2).joinToString("、") { it.appLabel }
+                    } else ""
+                    addCardActionRow(
+                        childSummaryCard,
+                        title = "🧒 ${c.childName}$statusBadge",
+                        subtitle = "启动 ${c.totalLaunches} 次 · 拦截 ${c.totalBlocks} 次$topText",
+                        trailingText = if (c.totalUsageSec > 0) auditStore.formatDurationDetail(c.totalUsageSec) else "今日未用"
+                    ) {
+                        startInternalParentActivity(
+                            Intent(this, UsageReportActivity::class.java)
+                                .putExtra(UsageReportActivity.EXTRA_INITIAL_CHILD_ID, c.childId)
+                        )
+                    }
+                }
+            }
+        }
+
         // 未达强力锁定时，显式展示防护提醒横幅卡片（绝不误导家长以为已锁牢）
         if (tier != KioskController.ProtectionTier.ENTERPRISE_STRONG) {
             val isNotReady = tier == KioskController.ProtectionTier.NOT_READY

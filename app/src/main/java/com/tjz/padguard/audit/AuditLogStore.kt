@@ -1,8 +1,7 @@
 package com.tjz.padguard.audit
 
 import android.content.Context
-import org.json.JSONArray
-import org.json.JSONObject
+import com.tjz.padguard.util.MiniJson
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -34,26 +33,43 @@ data class AuditEvent(
     val type: AuditEventType,
     val title: String,
     val detail: String,
-    val packageName: String = ""
+    val packageName: String = "",
+    val childId: String = "",
+    val childName: String = ""
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("ts", timestampEpochSec)
-        put("timeText", timeText)
-        put("type", type.name)
-        put("title", title)
-        put("detail", detail)
-        if (packageName.isNotBlank()) put("pkg", packageName)
+    fun toJsonString(): String = buildString {
+        append('{')
+        append("\"ts\":").append(timestampEpochSec).append(',')
+        append("\"timeText\":").append(MiniJson.quote(timeText)).append(',')
+        append("\"type\":").append(MiniJson.quote(type.name)).append(',')
+        append("\"title\":").append(MiniJson.quote(title)).append(',')
+        append("\"detail\":").append(MiniJson.quote(detail))
+        if (packageName.isNotBlank()) {
+            append(",\"pkg\":").append(MiniJson.quote(packageName))
+        }
+        if (childId.isNotBlank()) {
+            append(",\"cid\":").append(MiniJson.quote(childId))
+        }
+        if (childName.isNotBlank()) {
+            append(",\"cname\":").append(MiniJson.quote(childName))
+        }
+        append('}')
     }
 
     companion object {
-        fun fromJson(obj: JSONObject): AuditEvent = AuditEvent(
-            timestampEpochSec = obj.optLong("ts", 0L),
-            timeText = obj.optString("timeText", "--:--:--"),
-            type = AuditEventType.fromName(obj.optString("type")),
-            title = obj.optString("title", ""),
-            detail = obj.optString("detail", ""),
-            packageName = obj.optString("pkg", "")
-        )
+        fun fromJsonString(raw: String): AuditEvent? {
+            val obj = MiniJson.parseObject(raw) ?: return null
+            return AuditEvent(
+                timestampEpochSec = MiniJson.optLong(obj, "ts", 0L),
+                timeText = MiniJson.optString(obj, "timeText", "--:--:--"),
+                type = AuditEventType.fromName(MiniJson.optString(obj, "type", "")),
+                title = MiniJson.optString(obj, "title", ""),
+                detail = MiniJson.optString(obj, "detail", ""),
+                packageName = MiniJson.optString(obj, "pkg", ""),
+                childId = MiniJson.optString(obj, "cid", ""),
+                childName = MiniJson.optString(obj, "cname", "")
+            )
+        }
     }
 }
 
@@ -66,26 +82,32 @@ data class AppUsageSummary(
     val launchCount: Int,
     val blockCount: Int
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("pkg", packageName)
-        put("label", appLabel)
-        put("catId", categoryId)
-        put("catName", categoryName)
-        put("totalSec", totalSec)
-        put("launches", launchCount)
-        put("blocks", blockCount)
+    fun toJsonString(): String = buildString {
+        append('{')
+        append("\"pkg\":").append(MiniJson.quote(packageName)).append(',')
+        append("\"label\":").append(MiniJson.quote(appLabel)).append(',')
+        append("\"catId\":").append(MiniJson.quote(categoryId)).append(',')
+        append("\"catName\":").append(MiniJson.quote(categoryName)).append(',')
+        append("\"totalSec\":").append(totalSec.coerceAtLeast(0)).append(',')
+        append("\"launches\":").append(launchCount.coerceAtLeast(0)).append(',')
+        append("\"blocks\":").append(blockCount.coerceAtLeast(0))
+        append('}')
     }
 
     companion object {
-        fun fromJson(obj: JSONObject): AppUsageSummary = AppUsageSummary(
-            packageName = obj.getString("pkg"),
-            appLabel = obj.optString("label", obj.getString("pkg")),
-            categoryId = obj.optString("catId", ""),
-            categoryName = obj.optString("catName", "未分类"),
-            totalSec = obj.optInt("totalSec", 0).coerceAtLeast(0),
-            launchCount = obj.optInt("launches", 0).coerceAtLeast(0),
-            blockCount = obj.optInt("blocks", 0).coerceAtLeast(0)
-        )
+        fun fromMap(obj: Map<String, Any?>): AppUsageSummary? {
+            val pkg = MiniJson.optString(obj, "pkg", "").trim()
+            if (pkg.isEmpty()) return null
+            return AppUsageSummary(
+                packageName = pkg,
+                appLabel = MiniJson.optString(obj, "label", pkg).ifBlank { pkg },
+                categoryId = MiniJson.optString(obj, "catId", ""),
+                categoryName = MiniJson.optString(obj, "catName", "未分类").ifBlank { "未分类" },
+                totalSec = MiniJson.optInt(obj, "totalSec", 0).coerceAtLeast(0),
+                launchCount = MiniJson.optInt(obj, "launches", 0).coerceAtLeast(0),
+                blockCount = MiniJson.optInt(obj, "blocks", 0).coerceAtLeast(0)
+            )
+        }
     }
 }
 
@@ -95,33 +117,61 @@ data class UsageSessionRecord(
     val categoryName: String,
     val startEpochSec: Long,
     val endEpochSec: Long,
-    val durationSec: Int
+    val durationSec: Int,
+    val categoryId: String = "",
+    val childId: String = "",
+    val childName: String = ""
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("pkg", packageName)
-        put("label", appLabel)
-        put("catName", categoryName)
-        put("start", startEpochSec)
-        put("end", endEpochSec)
-        put("dur", durationSec)
+    fun toJsonString(): String = buildString {
+        append('{')
+        append("\"pkg\":").append(MiniJson.quote(packageName)).append(',')
+        append("\"label\":").append(MiniJson.quote(appLabel)).append(',')
+        if (categoryId.isNotBlank()) {
+            append("\"catId\":").append(MiniJson.quote(categoryId)).append(',')
+        }
+        append("\"catName\":").append(MiniJson.quote(categoryName)).append(',')
+        append("\"start\":").append(startEpochSec).append(',')
+        append("\"end\":").append(endEpochSec).append(',')
+        append("\"dur\":").append(durationSec.coerceAtLeast(0))
+        if (childId.isNotBlank()) {
+            append(",\"cid\":").append(MiniJson.quote(childId))
+        }
+        if (childName.isNotBlank()) {
+            append(",\"cname\":").append(MiniJson.quote(childName))
+        }
+        append('}')
     }
 
     companion object {
-        fun fromJson(obj: JSONObject): UsageSessionRecord = UsageSessionRecord(
-            packageName = obj.optString("pkg", ""),
-            appLabel = obj.optString("label", ""),
-            categoryName = obj.optString("catName", "未分类"),
-            startEpochSec = obj.optLong("start", 0L),
-            endEpochSec = obj.optLong("end", 0L),
-            durationSec = obj.optInt("dur", 0).coerceAtLeast(0)
+        fun fromMap(obj: Map<String, Any?>): UsageSessionRecord = UsageSessionRecord(
+            packageName = MiniJson.optString(obj, "pkg", ""),
+            appLabel = MiniJson.optString(obj, "label", ""),
+            categoryId = MiniJson.optString(obj, "catId", ""),
+            categoryName = MiniJson.optString(obj, "catName", "未分类").ifBlank { "未分类" },
+            startEpochSec = MiniJson.optLong(obj, "start", 0L),
+            endEpochSec = MiniJson.optLong(obj, "end", 0L),
+            durationSec = MiniJson.optInt(obj, "dur", 0).coerceAtLeast(0),
+            childId = MiniJson.optString(obj, "cid", ""),
+            childName = MiniJson.optString(obj, "cname", "")
         )
     }
 }
 
+data class ChildDailySummary(
+    val childId: String,
+    val childName: String,
+    val totalUsageSec: Int,
+    val totalLaunches: Int,
+    val totalBlocks: Int,
+    val topApps: List<AppUsageSummary>
+)
+
 data class DailyUsageReport(
     val dateKey: String,
     val apps: Map<String, AppUsageSummary> = emptyMap(),
-    val sessions: List<UsageSessionRecord> = emptyList()
+    val sessions: List<UsageSessionRecord> = emptyList(),
+    val childNames: Map<String, String> = emptyMap(),
+    val childApps: Map<String, Map<String, AppUsageSummary>> = emptyMap()
 ) {
     val totalUsageSec: Int
         get() = apps.values.sumOf { it.totalSec }
@@ -131,6 +181,8 @@ data class DailyUsageReport(
 
     val totalBlocks: Int
         get() = apps.values.sumOf { it.blockCount }
+
+    fun hasMultiChildData(): Boolean = childApps.isNotEmpty() || sessions.any { it.childId.isNotBlank() }
 
     fun categoryBreakdown(): List<Pair<String, Int>> {
         val grouped = linkedMapOf<String, Int>()
@@ -144,33 +196,359 @@ data class DailyUsageReport(
             .sortedByDescending { it.second }
     }
 
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("dateKey", dateKey)
-        val appArr = JSONArray()
-        apps.values.forEach { appArr.put(it.toJson()) }
-        put("apps", appArr)
-        val sessArr = JSONArray()
-        sessions.forEach { sessArr.put(it.toJson()) }
-        put("sessions", sessArr)
+    fun filterByChild(targetChildId: String?): DailyUsageReport {
+        val cid = targetChildId?.trim().orEmpty()
+        if (cid.isEmpty() || cid == "ALL") return this
+        val filteredSessions = sessions.filter { it.childId == cid }
+        val resolvedApps: Map<String, AppUsageSummary> = childApps[cid] ?: run {
+            val fallback = linkedMapOf<String, AppUsageSummary>()
+            filteredSessions.forEach { s ->
+                val prev = fallback[s.packageName]
+                fallback[s.packageName] = AppUsageSummary(
+                    packageName = s.packageName,
+                    appLabel = s.appLabel.ifBlank { s.packageName },
+                    categoryId = s.categoryId,
+                    categoryName = s.categoryName,
+                    totalSec = (prev?.totalSec ?: 0) + s.durationSec,
+                    launchCount = (prev?.launchCount ?: 0) + 1,
+                    blockCount = prev?.blockCount ?: 0
+                )
+            }
+            fallback
+        }
+        return DailyUsageReport(
+            dateKey = dateKey,
+            apps = resolvedApps,
+            sessions = filteredSessions,
+            childNames = childNames,
+            childApps = childApps
+        )
+    }
+
+    fun perChildTotals(enrolledProfiles: List<Pair<String, String>> = emptyList()): List<ChildDailySummary> {
+        val orderedNames = LinkedHashMap<String, String>()
+        for ((id, name) in enrolledProfiles) {
+            val cleanId = id.trim()
+            if (cleanId.isNotEmpty()) {
+                orderedNames[cleanId] = name.trim().ifBlank { "小朋友" }
+            }
+        }
+        for ((id, name) in childNames) {
+            val cleanId = id.trim()
+            if (cleanId.isNotEmpty() && !orderedNames.containsKey(cleanId)) {
+                orderedNames[cleanId] = name.trim().ifBlank { "小朋友" }
+            }
+        }
+        for (id in childApps.keys) {
+            val cleanId = id.trim()
+            if (cleanId.isNotEmpty() && !orderedNames.containsKey(cleanId)) {
+                orderedNames[cleanId] = "小朋友"
+            }
+        }
+        if (orderedNames.isEmpty()) return emptyList()
+        return orderedNames.map { (cid, cname) ->
+            val sub = filterByChild(cid)
+            val top = sub.apps.values
+                .filter { it.totalSec > 0 }
+                .sortedByDescending { it.totalSec }
+                .take(3)
+            ChildDailySummary(
+                childId = cid,
+                childName = cname,
+                totalUsageSec = sub.totalUsageSec,
+                totalLaunches = sub.totalLaunches,
+                totalBlocks = sub.totalBlocks,
+                topApps = top
+            )
+        }
+    }
+
+    fun formatWeChatReportDetail(
+        multiChildEffective: Boolean,
+        enrolledProfiles: List<Pair<String, String>> = emptyList()
+    ): String {
+        val totalText = AuditLogStore.formatDurationStatic(totalUsageSec)
+        if (!multiChildEffective && !hasMultiChildData()) {
+            val topSummary = apps.values
+                .filter { it.totalSec > 0 }
+                .sortedByDescending { it.totalSec }
+                .take(3)
+                .joinToString(" / ") { "${it.appLabel} ${AuditLogStore.formatDurationStatic(it.totalSec)}" }
+                .ifBlank { "当日无使用记录" }
+            return "总计 $totalText（启动 $totalLaunches 次、拦截 $totalBlocks 次）｜Top：$topSummary"
+        }
+        val childSummaries = perChildTotals(enrolledProfiles)
+        if (childSummaries.isEmpty()) {
+            return "总计 $totalText（启动 $totalLaunches 次、拦截 $totalBlocks 次）"
+        }
+        val perChildText = childSummaries.joinToString("；") { c ->
+            if (c.totalUsageSec <= 0 && c.totalBlocks <= 0) {
+                "${c.childName} 今日未用"
+            } else {
+                val top2 = c.topApps.take(2).joinToString("/") {
+                    "${it.appLabel}${(it.totalSec + 59) / 60}分"
+                }
+                val extra = if (top2.isNotEmpty()) {
+                    "（$top2，拦${c.totalBlocks}次）"
+                } else {
+                    "（拦${c.totalBlocks}次）"
+                }
+                "${c.childName} ${AuditLogStore.formatDurationStatic(c.totalUsageSec)}$extra"
+            }
+        }
+        return "合计 $totalText｜$perChildText"
+    }
+
+    fun recordLaunch(
+        packageName: String,
+        appLabel: String,
+        categoryId: String,
+        categoryName: String,
+        childId: String = "",
+        childName: String = ""
+    ): DailyUsageReport {
+        val nextApps = apps.toMutableMap()
+        val prev = nextApps[packageName]
+        nextApps[packageName] = AppUsageSummary(
+            packageName = packageName,
+            appLabel = appLabel,
+            categoryId = categoryId,
+            categoryName = categoryName,
+            totalSec = prev?.totalSec ?: 0,
+            launchCount = (prev?.launchCount ?: 0) + 1,
+            blockCount = prev?.blockCount ?: 0
+        )
+        val cid = childId.trim()
+        if (cid.isEmpty()) return copy(apps = nextApps)
+        val nextNames = childNames.toMutableMap()
+        if (childName.isNotBlank()) nextNames[cid] = childName.trim()
+        val nextChildApps = childApps.mapValues { it.value.toMutableMap() }.toMutableMap()
+        val bucket = nextChildApps.getOrPut(cid) { linkedMapOf() }
+        val cPrev = bucket[packageName]
+        bucket[packageName] = AppUsageSummary(
+            packageName = packageName,
+            appLabel = appLabel,
+            categoryId = categoryId,
+            categoryName = categoryName,
+            totalSec = cPrev?.totalSec ?: 0,
+            launchCount = (cPrev?.launchCount ?: 0) + 1,
+            blockCount = cPrev?.blockCount ?: 0
+        )
+        return copy(apps = nextApps, childNames = nextNames, childApps = nextChildApps)
+    }
+
+    fun recordSessionEnd(
+        packageName: String,
+        appLabel: String,
+        categoryId: String,
+        categoryName: String,
+        startEpochSec: Long,
+        endEpochSec: Long,
+        durationSec: Int,
+        childId: String = "",
+        childName: String = ""
+    ): DailyUsageReport {
+        if (durationSec <= 0) return this
+        val nextApps = apps.toMutableMap()
+        val prev = nextApps[packageName]
+        nextApps[packageName] = AppUsageSummary(
+            packageName = packageName,
+            appLabel = appLabel,
+            categoryId = categoryId,
+            categoryName = categoryName,
+            totalSec = (prev?.totalSec ?: 0) + durationSec,
+            launchCount = (prev?.launchCount ?: 0).coerceAtLeast(1),
+            blockCount = prev?.blockCount ?: 0
+        )
+        val cid = childId.trim()
+        val cname = childName.trim()
+        val nextSessions = sessions.toMutableList().apply {
+            add(
+                UsageSessionRecord(
+                    packageName = packageName,
+                    appLabel = appLabel,
+                    categoryId = categoryId,
+                    categoryName = categoryName,
+                    startEpochSec = startEpochSec,
+                    endEpochSec = endEpochSec,
+                    durationSec = durationSec,
+                    childId = cid,
+                    childName = cname
+                )
+            )
+        }
+        val trimmedSessions = if (nextSessions.size > 500) nextSessions.takeLast(500) else nextSessions
+        if (cid.isEmpty()) {
+            return copy(apps = nextApps, sessions = trimmedSessions)
+        }
+        val nextNames = childNames.toMutableMap()
+        if (cname.isNotEmpty()) nextNames[cid] = cname
+        val nextChildApps = childApps.mapValues { it.value.toMutableMap() }.toMutableMap()
+        val bucket = nextChildApps.getOrPut(cid) { linkedMapOf() }
+        val cPrev = bucket[packageName]
+        bucket[packageName] = AppUsageSummary(
+            packageName = packageName,
+            appLabel = appLabel,
+            categoryId = categoryId,
+            categoryName = categoryName,
+            totalSec = (cPrev?.totalSec ?: 0) + durationSec,
+            launchCount = (cPrev?.launchCount ?: 0).coerceAtLeast(1),
+            blockCount = cPrev?.blockCount ?: 0
+        )
+        return copy(
+            apps = nextApps,
+            sessions = trimmedSessions,
+            childNames = nextNames,
+            childApps = nextChildApps
+        )
+    }
+
+    fun recordBlocked(
+        packageName: String,
+        appLabel: String,
+        categoryId: String,
+        categoryName: String,
+        childId: String = "",
+        childName: String = ""
+    ): DailyUsageReport {
+        val nextApps = apps.toMutableMap()
+        val prev = nextApps[packageName]
+        nextApps[packageName] = AppUsageSummary(
+            packageName = packageName,
+            appLabel = appLabel,
+            categoryId = categoryId,
+            categoryName = categoryName,
+            totalSec = prev?.totalSec ?: 0,
+            launchCount = prev?.launchCount ?: 0,
+            blockCount = (prev?.blockCount ?: 0) + 1
+        )
+        val cid = childId.trim()
+        if (cid.isEmpty()) return copy(apps = nextApps)
+        val nextNames = childNames.toMutableMap()
+        if (childName.isNotBlank()) nextNames[cid] = childName.trim()
+        val nextChildApps = childApps.mapValues { it.value.toMutableMap() }.toMutableMap()
+        val bucket = nextChildApps.getOrPut(cid) { linkedMapOf() }
+        val cPrev = bucket[packageName]
+        bucket[packageName] = AppUsageSummary(
+            packageName = packageName,
+            appLabel = appLabel,
+            categoryId = categoryId,
+            categoryName = categoryName,
+            totalSec = cPrev?.totalSec ?: 0,
+            launchCount = cPrev?.launchCount ?: 0,
+            blockCount = (cPrev?.blockCount ?: 0) + 1
+        )
+        return copy(apps = nextApps, childNames = nextNames, childApps = nextChildApps)
+    }
+
+    fun toJsonString(): String = buildString {
+        append('{')
+        append("\"dateKey\":").append(MiniJson.quote(dateKey)).append(',')
+        append("\"apps\":[")
+        var firstApp = true
+        for (app in apps.values) {
+            if (!firstApp) append(',')
+            firstApp = false
+            append(app.toJsonString())
+        }
+        append("],\"sessions\":[")
+        var firstSess = true
+        for (sess in sessions) {
+            if (!firstSess) append(',')
+            firstSess = false
+            append(sess.toJsonString())
+        }
+        append(']')
+        if (childNames.isNotEmpty()) {
+            append(",\"childNames\":{")
+            var firstName = true
+            for ((cid, cname) in childNames) {
+                if (cid.isBlank()) continue
+                if (!firstName) append(',')
+                firstName = false
+                append(MiniJson.quote(cid)).append(':').append(MiniJson.quote(cname))
+            }
+            append('}')
+        }
+        if (childApps.isNotEmpty()) {
+            append(",\"childApps\":{")
+            var firstChild = true
+            for ((cid, map) in childApps) {
+                if (cid.isBlank()) continue
+                if (!firstChild) append(',')
+                firstChild = false
+                append(MiniJson.quote(cid)).append(":[")
+                var firstItem = true
+                for (a in map.values) {
+                    if (!firstItem) append(',')
+                    firstItem = false
+                    append(a.toJsonString())
+                }
+                append(']')
+            }
+            append('}')
+        }
+        append('}')
     }
 
     companion object {
-        fun fromJson(obj: JSONObject): DailyUsageReport {
-            val dateKey = obj.optString("dateKey", "")
+        fun fromJsonString(raw: String): DailyUsageReport? {
+            val obj = MiniJson.parseObject(raw) ?: return null
+            val dateKey = MiniJson.optString(obj, "dateKey", "")
             val appMap = linkedMapOf<String, AppUsageSummary>()
-            val appArr = obj.optJSONArray("apps") ?: JSONArray()
-            for (i in 0 until appArr.length()) {
-                appArr.optJSONObject(i)?.let {
-                    val a = AppUsageSummary.fromJson(it)
-                    appMap[a.packageName] = a
+            val appArr = obj["apps"] as? List<*>
+            if (appArr != null) {
+                for (item in appArr) {
+                    @Suppress("UNCHECKED_CAST")
+                    val m = item as? Map<String, Any?> ?: continue
+                    val parsed = AppUsageSummary.fromMap(m) ?: continue
+                    appMap[parsed.packageName] = parsed
                 }
             }
             val sessList = mutableListOf<UsageSessionRecord>()
-            val sessArr = obj.optJSONArray("sessions") ?: JSONArray()
-            for (i in 0 until sessArr.length()) {
-                sessArr.optJSONObject(i)?.let { sessList.add(UsageSessionRecord.fromJson(it)) }
+            val sessArr = obj["sessions"] as? List<*>
+            if (sessArr != null) {
+                for (item in sessArr) {
+                    @Suppress("UNCHECKED_CAST")
+                    val m = item as? Map<String, Any?> ?: continue
+                    sessList.add(UsageSessionRecord.fromMap(m))
+                }
             }
-            return DailyUsageReport(dateKey = dateKey, apps = appMap, sessions = sessList)
+            val parsedNames = linkedMapOf<String, String>()
+            @Suppress("UNCHECKED_CAST")
+            val rawNames = obj["childNames"] as? Map<String, Any?>
+            if (rawNames != null) {
+                for ((k, v) in rawNames) {
+                    val ck = k.trim()
+                    val cv = (v as? String)?.trim().orEmpty()
+                    if (ck.isNotEmpty() && cv.isNotEmpty()) parsedNames[ck] = cv
+                }
+            }
+            val parsedChildApps = linkedMapOf<String, Map<String, AppUsageSummary>>()
+            @Suppress("UNCHECKED_CAST")
+            val rawChildApps = obj["childApps"] as? Map<String, Any?>
+            if (rawChildApps != null) {
+                for ((cid, arrVal) in rawChildApps) {
+                    val cleanId = cid.trim()
+                    if (cleanId.isEmpty()) continue
+                    val arr = arrVal as? List<*> ?: continue
+                    val sub = linkedMapOf<String, AppUsageSummary>()
+                    for (item in arr) {
+                        @Suppress("UNCHECKED_CAST")
+                        val m = item as? Map<String, Any?> ?: continue
+                        val a = AppUsageSummary.fromMap(m) ?: continue
+                        sub[a.packageName] = a
+                    }
+                    if (sub.isNotEmpty()) parsedChildApps[cleanId] = sub
+                }
+            }
+            return DailyUsageReport(
+                dateKey = dateKey,
+                apps = appMap,
+                sessions = sessList,
+                childNames = parsedNames,
+                childApps = parsedChildApps
+            )
         }
     }
 }
@@ -187,7 +565,9 @@ class AuditLogStore private constructor(appContext: Context) {
         title: String,
         detail: String,
         packageName: String = "",
-        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+        childId: String = "",
+        childName: String = ""
     ) = synchronized(lock) {
         val zone = ZoneId.systemDefault()
         val zdt = Instant.ofEpochSecond(nowEpochSec).atZone(zone)
@@ -200,11 +580,13 @@ class AuditLogStore private constructor(appContext: Context) {
             type = type,
             title = title,
             detail = detail,
-            packageName = packageName
+            packageName = packageName,
+            childId = childId.trim(),
+            childName = childName.trim()
         )
         runCatching {
             val f = eventFile(dateKey)
-            f.appendText(event.toJson().toString() + "\n", Charsets.UTF_8)
+            f.appendText(event.toJsonString() + "\n", Charsets.UTF_8)
         }
     }
 
@@ -213,28 +595,29 @@ class AuditLogStore private constructor(appContext: Context) {
         appLabel: String,
         categoryId: String,
         categoryName: String,
-        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+        childId: String = "",
+        childName: String = ""
     ) = synchronized(lock) {
         val dateKey = dateKeyOf(nowEpochSec)
-        val report = loadDailyReportLocked(dateKey)
-        val apps = report.apps.toMutableMap()
-        val prev = apps[packageName]
-        apps[packageName] = AppUsageSummary(
+        val report = loadDailyReportLocked(dateKey).recordLaunch(
             packageName = packageName,
             appLabel = appLabel,
             categoryId = categoryId,
             categoryName = categoryName,
-            totalSec = prev?.totalSec ?: 0,
-            launchCount = (prev?.launchCount ?: 0) + 1,
-            blockCount = prev?.blockCount ?: 0
+            childId = childId,
+            childName = childName
         )
-        saveDailyReportLocked(report.copy(apps = apps))
+        saveDailyReportLocked(report)
+        val childPrefix = if (childName.isNotBlank()) "[${childName.trim()}] " else ""
         logEvent(
             type = AuditEventType.APP_START,
-            title = "启动「$appLabel」",
+            title = "${childPrefix}启动「$appLabel」",
             detail = "分类：$categoryName（包名：$packageName）",
             packageName = packageName,
-            nowEpochSec = nowEpochSec
+            nowEpochSec = nowEpochSec,
+            childId = childId,
+            childName = childName
         )
     }
 
@@ -245,44 +628,35 @@ class AuditLogStore private constructor(appContext: Context) {
         categoryName: String,
         startEpochSec: Long,
         endEpochSec: Long,
-        durationSec: Int
+        durationSec: Int,
+        childId: String = "",
+        childName: String = ""
     ) = synchronized(lock) {
         if (durationSec <= 0) return@synchronized
         val dateKey = dateKeyOf(endEpochSec)
-        val report = loadDailyReportLocked(dateKey)
-        val apps = report.apps.toMutableMap()
-        val prev = apps[packageName]
-        apps[packageName] = AppUsageSummary(
+        val report = loadDailyReportLocked(dateKey).recordSessionEnd(
             packageName = packageName,
             appLabel = appLabel,
             categoryId = categoryId,
             categoryName = categoryName,
-            totalSec = (prev?.totalSec ?: 0) + durationSec,
-            launchCount = (prev?.launchCount ?: 0).coerceAtLeast(1),
-            blockCount = prev?.blockCount ?: 0
+            startEpochSec = startEpochSec,
+            endEpochSec = endEpochSec,
+            durationSec = durationSec,
+            childId = childId,
+            childName = childName
         )
-        val sessions = report.sessions.toMutableList()
-        sessions.add(
-            UsageSessionRecord(
-                packageName = packageName,
-                appLabel = appLabel,
-                categoryName = categoryName,
-                startEpochSec = startEpochSec,
-                endEpochSec = endEpochSec,
-                durationSec = durationSec
-            )
-        )
-        // 单日最多保留 500 条会话记录防止文件无限膨胀
-        val trimmedSessions = if (sessions.size > 500) sessions.takeLast(500) else sessions
-        saveDailyReportLocked(report.copy(apps = apps, sessions = trimmedSessions))
+        saveDailyReportLocked(report)
 
         val durDesc = formatDurationDetail(durationSec)
+        val childPrefix = if (childName.isNotBlank()) "[${childName.trim()}] " else ""
         logEvent(
             type = AuditEventType.APP_STOP,
-            title = "离开「$appLabel」（本次 $durDesc）",
+            title = "${childPrefix}离开「$appLabel」（本次 $durDesc）",
             detail = "时段：${formatClock(startEpochSec)} - ${formatClock(endEpochSec)} · 分类：$categoryName",
             packageName = packageName,
-            nowEpochSec = endEpochSec
+            nowEpochSec = endEpochSec,
+            childId = childId,
+            childName = childName
         )
     }
 
@@ -292,28 +666,29 @@ class AuditLogStore private constructor(appContext: Context) {
         categoryId: String,
         categoryName: String,
         reasonDesc: String,
-        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+        childId: String = "",
+        childName: String = ""
     ) = synchronized(lock) {
         val dateKey = dateKeyOf(nowEpochSec)
-        val report = loadDailyReportLocked(dateKey)
-        val apps = report.apps.toMutableMap()
-        val prev = apps[packageName]
-        apps[packageName] = AppUsageSummary(
+        val report = loadDailyReportLocked(dateKey).recordBlocked(
             packageName = packageName,
             appLabel = appLabel,
             categoryId = categoryId,
             categoryName = categoryName,
-            totalSec = prev?.totalSec ?: 0,
-            launchCount = prev?.launchCount ?: 0,
-            blockCount = (prev?.blockCount ?: 0) + 1
+            childId = childId,
+            childName = childName
         )
-        saveDailyReportLocked(report.copy(apps = apps))
+        saveDailyReportLocked(report)
+        val childPrefix = if (childName.isNotBlank()) "[${childName.trim()}] " else ""
         logEvent(
             type = AuditEventType.APP_BLOCKED,
-            title = "拦截「$appLabel」",
+            title = "${childPrefix}拦截「$appLabel」",
             detail = reasonDesc,
             packageName = packageName,
-            nowEpochSec = nowEpochSec
+            nowEpochSec = nowEpochSec,
+            childId = childId,
+            childName = childName
         )
     }
 
@@ -327,7 +702,7 @@ class AuditLogStore private constructor(appContext: Context) {
         runCatching {
             f.readLines(Charsets.UTF_8)
                 .filter { it.isNotBlank() }
-                .mapNotNull { line -> runCatching { AuditEvent.fromJson(JSONObject(line)) }.getOrNull() }
+                .mapNotNull { line -> AuditEvent.fromJsonString(line) }
         }.getOrDefault(emptyList())
     }
 
@@ -362,17 +737,48 @@ class AuditLogStore private constructor(appContext: Context) {
         }
     }
 
-    fun buildPlainTextExport(dateKey: String): String {
-        val report = getDailyReport(dateKey)
-        val events = getEventsForDate(dateKey)
-        val authFails = events.count { it.type == AuditEventType.PIN_FAIL || it.type == AuditEventType.TOTP_FAIL }
+    fun buildPlainTextExport(
+        dateKey: String,
+        filterChildId: String = "",
+        enrolledProfiles: List<Pair<String, String>> = emptyList()
+    ): String {
+        val fullReport = getDailyReport(dateKey)
+        val cleanFilter = filterChildId.trim().takeIf { it.isNotEmpty() && it != "ALL" }
+        val report = if (cleanFilter != null) fullReport.filterByChild(cleanFilter) else fullReport
+        val allEvents = getEventsForDate(dateKey)
+        val events = if (cleanFilter != null) {
+            allEvents.filter { it.childId.isEmpty() || it.childId == cleanFilter }
+        } else {
+            allEvents
+        }
+        val authFails = allEvents.count { it.type == AuditEventType.PIN_FAIL || it.type == AuditEventType.TOTP_FAIL }
+        val scopeLabel = if (cleanFilter != null) {
+            val cname = enrolledProfiles.firstOrNull { it.first == cleanFilter }?.second
+                ?: fullReport.childNames[cleanFilter]
+                ?: cleanFilter
+            " · 专属筛选：$cname"
+        } else ""
 
         return buildString {
-            append("=== 青芽守护 · 每日详尽报表 ($dateKey) ===\n")
+            append("=== 青芽守护 · 每日详尽报表 ($dateKey$scopeLabel) ===\n")
             append("总计使用时长：").append(formatDurationDetail(report.totalUsageSec)).append("\n")
             append("应用启动次数：").append(report.totalLaunches).append(" 次\n")
             append("触发拦截/休息：").append(report.totalBlocks).append(" 次\n")
             append("密码/口令失败：").append(authFails).append(" 次\n\n")
+
+            if (cleanFilter == null && (fullReport.hasMultiChildData() || enrolledProfiles.isNotEmpty())) {
+                val perChild = fullReport.perChildTotals(enrolledProfiles)
+                if (perChild.isNotEmpty()) {
+                    append("--- 各孩子独立用机汇总 ---\n")
+                    perChild.forEach { c ->
+                        append("• ").append(c.childName).append("：")
+                            .append(formatDurationDetail(c.totalUsageSec))
+                            .append("（启动 ").append(c.totalLaunches)
+                            .append(" 次，拦截 ").append(c.totalBlocks).append(" 次）\n")
+                    }
+                    append("\n")
+                }
+            }
 
             append("--- 分类时长分布 ---\n")
             val cats = report.categoryBreakdown()
@@ -401,8 +807,10 @@ class AuditLogStore private constructor(appContext: Context) {
 
             append("\n--- 使用时段明细（共 ").append(report.sessions.size).append(" 段）---\n")
             report.sessions.forEach { s ->
+                val childTag = if (s.childName.isNotBlank()) "[${s.childName}] " else ""
                 append("• ").append(formatClock(s.startEpochSec)).append(" - ").append(formatClock(s.endEpochSec))
-                    .append("  ").append(s.appLabel).append("（").append(formatDurationDetail(s.durationSec)).append("）\n")
+                    .append("  ").append(childTag).append(s.appLabel)
+                    .append("（").append(formatDurationDetail(s.durationSec)).append("）\n")
             }
 
             append("\n--- 完整事件审计日志（共 ").append(events.size).append(" 条）---\n")
@@ -422,13 +830,13 @@ class AuditLogStore private constructor(appContext: Context) {
         val f = dailyFile(dateKey)
         if (!f.exists()) return DailyUsageReport(dateKey = dateKey)
         return runCatching {
-            DailyUsageReport.fromJson(JSONObject(f.readText(Charsets.UTF_8)))
+            DailyUsageReport.fromJsonString(f.readText(Charsets.UTF_8)) ?: DailyUsageReport(dateKey = dateKey)
         }.getOrDefault(DailyUsageReport(dateKey = dateKey))
     }
 
     private fun saveDailyReportLocked(report: DailyUsageReport) {
         runCatching {
-            dailyFile(report.dateKey).writeText(report.toJson().toString(), Charsets.UTF_8)
+            dailyFile(report.dateKey).writeText(report.toJsonString(), Charsets.UTF_8)
         }
     }
 
@@ -438,21 +846,23 @@ class AuditLogStore private constructor(appContext: Context) {
     fun formatClock(epochSec: Long): String =
         Instant.ofEpochSecond(epochSec).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
 
-    fun formatDurationDetail(totalSec: Int): String {
-        val safe = totalSec.coerceAtLeast(0)
-        val h = safe / 3600
-        val m = (safe % 3600) / 60
-        val s = safe % 60
-        return when {
-            h > 0 -> "${h}小时${m}分${s}秒"
-            m > 0 -> "${m}分${s}秒"
-            else -> "${s}秒"
-        }
-    }
+    fun formatDurationDetail(totalSec: Int): String = formatDurationStatic(totalSec)
 
     companion object {
         @Volatile
         private var instance: AuditLogStore? = null
+
+        fun formatDurationStatic(totalSec: Int): String {
+            val safe = totalSec.coerceAtLeast(0)
+            val h = safe / 3600
+            val m = (safe % 3600) / 60
+            val s = safe % 60
+            return when {
+                h > 0 -> "${h}小时${m}分${s}秒"
+                m > 0 -> "${m}分${s}秒"
+                else -> "${s}秒"
+            }
+        }
 
         fun get(context: Context): AuditLogStore {
             return instance ?: synchronized(this) {
