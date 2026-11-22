@@ -46,7 +46,7 @@ branch-verify:
     - |
       set -euo pipefail
       T_START=$(date +%s)
-      $GRADLE --no-daemon --build-cache testDebugUnitTest compileDebugKotlin
+      $GRADLE --no-daemon --build-cache compileDebugKotlin testDebugUnitTest --rerun
       python3 scripts/build_pages.py --out /tmp/sprout-pages-verify --no-fetch
       python3 scripts/verify_security_gates.py /tmp/sprout-pages-verify --require-node
       rm -rf /tmp/sprout-pages-verify
@@ -103,7 +103,7 @@ test-build-publish:
 
       # 单次 Gradle 进程完成单测 + Release 打包，复用构建缓存并跳过耗时的 lintVitalRelease
       T_BUILD_START=$(date +%s)
-      $GRADLE --no-daemon --build-cache testDebugUnitTest assembleRelease -x lintVitalRelease
+      $GRADLE --no-daemon --build-cache assembleRelease -x lintVitalRelease testDebugUnitTest --rerun
       T_BUILD_END=$(date +%s)
       echo "⏱️ Gradle (单测 + Release 打包) 耗时: $((T_BUILD_END - T_BUILD_START))s"
 
