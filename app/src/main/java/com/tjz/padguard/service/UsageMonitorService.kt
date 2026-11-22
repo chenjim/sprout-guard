@@ -380,6 +380,15 @@ class UsageMonitorService : Service() {
                 states[stateKey] = eval.updatedState
                 changedEntries[stateKey] = eval.updatedState
             }
+            val nextFgAppBonus = eval.updatedAppBonusState
+            if (nextFgAppBonus != null && stateKey != fgRule.packageName) {
+                val prevAppBonus = states[fgRule.packageName]
+                if (nextFgAppBonus != prevAppBonus) {
+                    previousSnapshots.putIfAbsent(fgRule.packageName, prevAppBonus)
+                    states[fgRule.packageName] = nextFgAppBonus
+                    changedEntries[fgRule.packageName] = nextFgAppBonus
+                }
+            }
             if ((prevState?.cooldownUntilEpochSec ?: 0L) > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
                 needPolicyResync = true
             }
@@ -421,6 +430,15 @@ class UsageMonitorService : Service() {
                 previousSnapshots.putIfAbsent(stateKey, prevState)
                 states[stateKey] = eval.updatedState
                 changedEntries[stateKey] = eval.updatedState
+            }
+            val nextBgAppBonus = eval.updatedAppBonusState
+            if (nextBgAppBonus != null && stateKey != pkg) {
+                val prevAppBonus = states[pkg]
+                if (nextBgAppBonus != prevAppBonus) {
+                    previousSnapshots.putIfAbsent(pkg, prevAppBonus)
+                    states[pkg] = nextBgAppBonus
+                    changedEntries[pkg] = nextBgAppBonus
+                }
             }
             if ((prevState?.cooldownUntilEpochSec ?: 0L) > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
                 needPolicyResync = true

@@ -151,6 +151,7 @@ class BlockOverlayActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        UsageMonitorService.notifyOwnLauncherResumed(this)
         val filter = IntentFilter(UsageMonitorService.ACTION_RUNTIME_STATE_TICK)
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -282,17 +283,7 @@ class BlockOverlayActivity : AppCompatActivity() {
             onVerified()
             return
         }
-        val faceStore = ParentFaceStore.get(this)
-        if (faceStore.isReadyForFaceUnlock()) {
-            pendingAfterAuthAction = onVerified
-            val intent = Intent(this, FaceAuthActivity::class.java).apply {
-                putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_VERIFY)
-                putExtra(FaceAuthActivity.EXTRA_PURPOSE, purpose)
-            }
-            faceVerifyLauncher.launch(intent)
-        } else {
-            showParentPinForAction(purpose, onVerified)
-        }
+        showParentPinForAction(purpose, onVerified)
     }
 
     private fun showParentPinForAction(purpose: String, onVerified: () -> Unit) {
@@ -445,6 +436,8 @@ class BlockOverlayActivity : AppCompatActivity() {
     private fun relaunchTargetOrHome() {
         val relaunch = packageManager.getLaunchIntentForPackage(targetPkg)
         if (relaunch != null) {
+            KioskController.syncEnforcementPolicies(this)
+            UsageMonitorService.notifyLauncherAppLaunched(this, targetPkg)
             relaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
             startActivity(relaunch)
             finish()

@@ -234,7 +234,7 @@ class TempUnlockAndRemoteSecurityAuditTest {
             )
         )
 
-        // 1. 连续叠加 5 次 120 分钟加时：总豁免时长严格封顶在 now + 180 分钟，绝不无限累加
+        // 1. 连续叠加 5 次 120 分钟加时：前台可用总秒数严格封顶在 180 分钟（10800 秒），绝不无限累加
         var states = initialStates
         repeat(5) {
             states = TemporaryBonusPolicy.applyBoundedBonusGrant(
@@ -250,16 +250,18 @@ class TempUnlockAndRemoteSecurityAuditTest {
             )
         }
         val appState = states["tv.danmaku.bili"]!!
-        assertEquals(tDaytime + TemporaryBonusPolicy.MAX_STACKED_BONUS_SEC, appState.bonusGraceUntilEpochSec)
+        assertEquals(TemporaryBonusPolicy.MAX_STACKED_BONUS_SEC.toInt(), appState.bonusRemainingSec)
+        assertEquals(TemporaryBonusPolicy.MAX_STACKED_BONUS_SEC.toInt(), appState.bonusExcludeSharedRemainingSec)
+        assertEquals(midnightEpoch + TemporaryBonusPolicy.MAX_CROSS_MIDNIGHT_CARRY_SEC, appState.bonusGraceUntilEpochSec)
 
-        // 2. 共享分类键 __cat__video 的冷却与残留 currentSessionUsedSec 已同步清零（保留 todayUsedSec）
+        // 2. 共享分类键 __cat__:REWARD 的残留 currentSessionUsedSec 已清零，但保留分类冷却以防同分类未获批应用（如抖音）搭便车免休息
         val updatedCat = states[catKey]!!
         assertEquals(1195, updatedCat.todayUsedSec)
         assertEquals(0, updatedCat.currentSessionUsedSec)
-        assertEquals(0L, updatedCat.cooldownUntilEpochSec)
+        assertEquals(tDaytime + 1200L, updatedCat.cooldownUntilEpochSec)
         assertFalse(updatedCat.warnedInCurrentSession)
 
-        // 3. 深夜 23:00 授予 180 分钟加时：自动封顶在次日 00:30，次日 01:30 睡眠保护正常生效拦截！
+        // 3. 深夜 23:00 授予 180 分钟加时：有效期封顶在次日 00:30，次日 01:30 睡眠保护正常生效拦截！
         val t2300 = midnightEpoch - 3600L
         val lateStates = TemporaryBonusPolicy.applyBoundedBonusGrant(
             states = emptyMap(),
@@ -272,8 +274,8 @@ class TempUnlockAndRemoteSecurityAuditTest {
             excludeFromShared = true,
             deviceFrozen = false
         )
-        val lateBonusUntil = lateStates["tv.danmaku.bili"]!!.bonusGraceUntilEpochSec
-        assertEquals(midnightEpoch + TemporaryBonusPolicy.MAX_CROSS_MIDNIGHT_CARRY_SEC, lateBonusUntil)
+        val lateBonusState = lateStates["tv.danmaku.bili"]!!
+        assertEquals(midnightEpoch + TemporaryBonusPolicy.MAX_CROSS_MIDNIGHT_CARRY_SEC, lateBonusState.bonusGraceUntilEpochSec)
 
         val t0130 = midnightEpoch + 90 * 60L
         val sleepCfg = SleepScheduleConfig(enabled = true, startMinuteOfDay = 22 * 60 + 30, endMinuteOfDay = 7 * 60)
@@ -281,20 +283,16 @@ class TempUnlockAndRemoteSecurityAuditTest {
             allowedInLauncher = true,
             schedule = ScheduleRule(1200, 1200, 300, 3600),
             rawState = AppRuntimeState(catKey, day1.toString(), todayUsedSec = 600),
-            appBonusGraceUntilEpochSec = TemporaryBonusPolicy.normalizeBonusAcrossDay(
-                stateDateKey = day1.toString(),
-                today = day2,
-                bonusUntilEpochSec = lateBonusUntil,
-                nowEpochSec = t0130,
-                todayStartEpochSec = midnightEpoch
-            ),
+            appBonusGraceUntilEpochSec = 0L,
             sleepSchedule = sleepCfg,
             sleepBypassUntilEpochSec = 0L,
             nowEpochSec = t0130,
             today = day2,
             minuteOfDay = 90,
             isForegroundTick = true,
-            deltaSec = 1
+            deltaSec = 1,
+            rawAppBonusState = lateBonusState,
+            todayStartEpochSec = midnightEpoch
         )
         assertFalse(evalAt0130.isAllowedNow)
         assertTrue(evalAt0130.blockReason is BlockReason.SleepTime)

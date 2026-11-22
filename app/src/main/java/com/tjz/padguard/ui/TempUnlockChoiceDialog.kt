@@ -155,10 +155,10 @@ object TempUnlockChoiceDialog {
             ),
             UnlockTile(
                 id = "PARENT",
-                icon = "👤",
+                icon = "🔑",
                 iconBgHex = "#E8F2FF",
-                title = "当面解锁",
-                subtitle = "刷脸或密码",
+                title = "当面密码",
+                subtitle = "验证家长密码",
                 active = false
             ),
             UnlockTile(

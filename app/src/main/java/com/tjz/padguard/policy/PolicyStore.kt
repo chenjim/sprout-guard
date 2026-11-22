@@ -1430,25 +1430,7 @@ class PolicyStore private constructor(appContext: Context) {
         val stateKey = stateKeyFor(rule, category)
         val targetState = childStates[stateKey] ?: AppRuntimeState(stateKey, today.toString())
         val todayStartEpochSec = today.atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond()
-        val appOwnState = childStates[rule.packageName]
-        val appOwnBonus = if (appOwnState != null) {
-            com.tjz.padguard.engine.TemporaryBonusPolicy.normalizeBonusAcrossDay(
-                stateDateKey = appOwnState.dateKey,
-                today = today,
-                bonusUntilEpochSec = appOwnState.bonusGraceUntilEpochSec,
-                nowEpochSec = nowEpochSec,
-                todayStartEpochSec = todayStartEpochSec
-            )
-        } else 0L
-        val appOwnExcludeShared = if (appOwnState != null) {
-            com.tjz.padguard.engine.TemporaryBonusPolicy.normalizeBonusAcrossDay(
-                stateDateKey = appOwnState.dateKey,
-                today = today,
-                bonusUntilEpochSec = appOwnState.bonusExcludeSharedUntilEpochSec,
-                nowEpochSec = nowEpochSec,
-                todayStartEpochSec = todayStartEpochSec
-            )
-        } else 0L
+        val separateAppBonusState = if (stateKey != rule.packageName) childStates[rule.packageName] else null
         val frozenNow = isDeviceFrozenEffective(nowEpochSec)
         val blockedForChild = MultiChildSessionPolicy.isPackageBlockedForChild(childOverride, rule.packageName)
 
@@ -1457,8 +1439,8 @@ class PolicyStore private constructor(appContext: Context) {
             allowedInLauncher = rule.allowedInLauncher,
             effectiveSchedule = effectiveSchedule,
             rawState = targetState,
-            appBonusGraceUntilEpochSec = appOwnBonus,
-            appBonusExcludeSharedUntilEpochSec = appOwnExcludeShared,
+            appBonusGraceUntilEpochSec = 0L,
+            appBonusExcludeSharedUntilEpochSec = 0L,
             sleepSchedule = effectiveSleep,
             sleepBypassUntilEpochSec = sleepBypassUntilEpochSec,
             deviceFrozen = frozenNow,
@@ -1478,12 +1460,15 @@ class PolicyStore private constructor(appContext: Context) {
             minuteOfDay = minuteOfDay,
             isForegroundTick = false,
             deltaSec = 0,
-            warningLeadSec = warningLeadSec
+            warningLeadSec = warningLeadSec,
+            rawAppBonusState = separateAppBonusState,
+            todayStartEpochSec = todayStartEpochSec
         )
         if (!eval.isAllowedNow || (singleFocus.active && singleFocus.packageName.isNotBlank())) {
             return effectiveSchedule to eval
         }
-        val hasActiveBonus = maxOf(eval.updatedState.bonusGraceUntilEpochSec, appOwnBonus) > nowEpochSec
+        val hasActiveBonus = eval.updatedState.hasActiveBonus(nowEpochSec) ||
+            (eval.updatedAppBonusState?.hasActiveBonus(nowEpochSec) == true)
         if (!hasActiveBonus) {
             val matchingPools = buildList {
                 addAll(getQuotaPools().filter { it.enabled && rule.categoryId in it.categoryIds && it.dailyLimitSec > 0 })
@@ -1840,25 +1825,7 @@ class PolicyStore private constructor(appContext: Context) {
         val stateKey = stateKeyFor(rule, category)
         val targetState = states[stateKey] ?: AppRuntimeState(stateKey, today.toString())
         val todayStartEpochSec = today.atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond()
-        val appOwnState = states[rule.packageName]
-        val appOwnBonus = if (appOwnState != null) {
-            com.tjz.padguard.engine.TemporaryBonusPolicy.normalizeBonusAcrossDay(
-                stateDateKey = appOwnState.dateKey,
-                today = today,
-                bonusUntilEpochSec = appOwnState.bonusGraceUntilEpochSec,
-                nowEpochSec = nowEpochSec,
-                todayStartEpochSec = todayStartEpochSec
-            )
-        } else 0L
-        val appOwnExcludeShared = if (appOwnState != null) {
-            com.tjz.padguard.engine.TemporaryBonusPolicy.normalizeBonusAcrossDay(
-                stateDateKey = appOwnState.dateKey,
-                today = today,
-                bonusUntilEpochSec = appOwnState.bonusExcludeSharedUntilEpochSec,
-                nowEpochSec = nowEpochSec,
-                todayStartEpochSec = todayStartEpochSec
-            )
-        } else 0L
+        val separateAppBonusState = if (stateKey != rule.packageName) states[rule.packageName] else null
         val activeChild = getActiveChildProfile()
         val childOverride = activeChild?.let { getChildPolicyOverride(it.id) }
         val effectiveSchedule = resolveEffectiveAppRuleForActiveChild(rule, category, activeScenario, today, rewardOv)
@@ -1874,8 +1841,8 @@ class PolicyStore private constructor(appContext: Context) {
             allowedInLauncher = rule.allowedInLauncher,
             effectiveSchedule = effectiveSchedule,
             rawState = targetState,
-            appBonusGraceUntilEpochSec = appOwnBonus,
-            appBonusExcludeSharedUntilEpochSec = appOwnExcludeShared,
+            appBonusGraceUntilEpochSec = 0L,
+            appBonusExcludeSharedUntilEpochSec = 0L,
             sleepSchedule = effectiveSleep,
             sleepBypassUntilEpochSec = sleepBypassUntilEpochSec,
             deviceFrozen = frozenNow,
@@ -1895,15 +1862,18 @@ class PolicyStore private constructor(appContext: Context) {
             minuteOfDay = minuteOfDay,
             isForegroundTick = isForegroundTick,
             deltaSec = deltaSec,
-            warningLeadSec = warningLeadSec
+            warningLeadSec = warningLeadSec,
+            rawAppBonusState = separateAppBonusState,
+            todayStartEpochSec = todayStartEpochSec
         )
 
         if (!eval.isAllowedNow || (singleFocus.active && singleFocus.packageName.isNotBlank())) {
             return stateKey to eval
         }
 
-        // 叠加可选的「跨分类总时长上限池」与「当前孩子专属每日娱乐总上限池」约束（口令临时加时期间豁免）
-        val hasActiveBonus = maxOf(eval.updatedState.bonusGraceUntilEpochSec, appOwnBonus) > nowEpochSec
+        // 叠加可选的「跨分类总时长上限池」与「当前孩子专属每日娱乐总上限池」约束（口令临时加时剩余额度 > 0 期间豁免）
+        val hasActiveBonus = eval.updatedState.hasActiveBonus(nowEpochSec) ||
+            (eval.updatedAppBonusState?.hasActiveBonus(nowEpochSec) == true)
         if (!hasActiveBonus) {
             val matchingPools = buildList {
                 addAll(getQuotaPools().filter { it.enabled && rule.categoryId in it.categoryIds && it.dailyLimitSec > 0 })
@@ -2126,6 +2096,9 @@ class PolicyStore private constructor(appContext: Context) {
                 if (outcome.clearAppOwnOverrides && all.containsKey(packageName)) {
                     all[packageName] = all[packageName]!!.copy(
                         cooldownUntilEpochSec = 0L,
+                        bonusRemainingSec = 0,
+                        bonusGrantedTotalSec = 0,
+                        bonusExcludeSharedRemainingSec = 0,
                         bonusGraceUntilEpochSec = 0L,
                         bonusExcludeSharedUntilEpochSec = 0L
                     )
