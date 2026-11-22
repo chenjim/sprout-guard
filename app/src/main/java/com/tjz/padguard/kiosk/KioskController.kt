@@ -25,6 +25,7 @@ import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.service.GuardAccessibilityService
 import com.tjz.padguard.ui.KidsLauncherActivity
 import java.time.LocalDate
@@ -41,8 +42,12 @@ object KioskController {
         ENTERPRISE_STRONG
     }
 
-    @Volatile
-    var isParentSessionActive: Boolean = false
+    fun isParentExemptNow(): Boolean =
+        ParentAuthSessionManager.global.isParentExemptNow(SystemClock.elapsedRealtime())
+
+    fun revokeParentSession() {
+        ParentAuthSessionManager.global.revokeSession()
+    }
 
     fun resolveProtectionTier(context: Context): ProtectionTier {
         val hasUsage = hasUsageStatsPermission(context)
@@ -52,23 +57,6 @@ object KioskController {
         }
         return ProtectionTier.NOT_READY
     }
-
-    private val ESSENTIAL_SYSTEM_ALLOWLIST = setOf(
-        "com.android.systemui",
-        "com.android.permissioncontroller",
-        "com.google.android.permissioncontroller",
-        "com.lbe.security.miui",
-        "com.xiaomi.permissioncontroller",
-        "com.android.documentsui",
-        "com.google.android.documentsui",
-        "com.android.providers.media.module",
-        "com.android.printspooler",
-        "com.miui.securitycenter",
-        "com.google.android.inputmethod.latin",
-        "com.sohu.inputmethod.sogou.xiaomi",
-        "com.baidu.input_mi",
-        "com.iflytek.inputmethod.miui"
-    )
 
     fun isDeviceOwner(context: Context): Boolean {
         val dpm = context.getSystemService(DevicePolicyManager::class.java) ?: return false
@@ -140,6 +128,7 @@ object KioskController {
                     }
                     dpm.addPersistentPreferredActivity(admin, homeIntentFilter(), launcherComp)
                 }
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
             } else {
                 // TEMP_DESKTOP_KEEP_GUARD：把默认桌面交给小米桌面，但保持管控与防篡改限制
                 if (isDefaultHomeApp(context)) {
@@ -191,14 +180,16 @@ object KioskController {
         val categoryMap = store.getCategoryMap()
 
         val allowedPackagesForLockTask = mutableSetOf<String>()
-        allowedPackagesForLockTask.add(context.packageName)
-        allowedPackagesForLockTask.addAll(OemCompatibility.getEssentialSystemPackages(context))
+        allowedPackagesForLockTask.addAll(OemCompatibility.getLockTaskBaseAllowlist(context))
 
         val toSuspend = mutableListOf<String>()
         val toUnsuspend = mutableListOf<String>()
+        val dialerPkgs = OemCompatibility.resolveSystemDialerAndTelecomPackages(context)
+        dialerPkgs.filter { it != context.packageName }.forEach { toUnsuspend.add(it) }
 
-        // 首页时钟联动 App 自动内置进白名单与解挂列表，确保孩子点时间即可用闹钟/计时器
-        val clockPkg = store.resolveEffectiveClockPackage(context)
+        // 首页时钟联动 App：仅在非整机停用态下纳入白名单与解挂列表
+        val frozenNow = store.isDeviceFrozenEffective(nowEpoch)
+        val clockPkg = if (!frozenNow) store.resolveEffectiveClockPackage(context) else null
         if (!clockPkg.isNullOrBlank() && clockPkg != context.packageName) {
             allowedPackagesForLockTask.add(clockPkg)
             toUnsuspend.add(clockPkg)
@@ -454,7 +445,7 @@ object KioskController {
     }
 
     fun activateChildGuardNow(context: Context) {
-        isParentSessionActive = false
+        revokeParentSession()
         val store = PolicyStore.get(context)
         store.guardMode = GuardMode.LOCKED
         syncEnforcementPolicies(context)

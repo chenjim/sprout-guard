@@ -652,7 +652,7 @@ data class AppRule(
                 }
             }
             val resolvedCatId = obj.optString("categoryId", "").ifBlank { CategoryConfig.ID_REWARD }
-            val mode = AppPolicyInheritance.fromName(obj.optString("policyMode", null))
+            val mode = AppPolicyInheritance.fromName(obj.optString("policyMode", ""))
             return AppRule(
                 packageName = obj.getString("packageName"),
                 appLabel = obj.optString("appLabel", obj.getString("packageName")),

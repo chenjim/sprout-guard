@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.tjz.padguard.PadGuardApp
@@ -35,6 +36,7 @@ import com.tjz.padguard.remote.MqttRemoteClient
 import com.tjz.padguard.remote.WeChatIlinkBotClient
 import com.tjz.padguard.remote.WeChatOfficialPushClient
 import com.tjz.padguard.security.CrashGuardHandler
+import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.ui.BlockOverlayActivity
 import com.tjz.padguard.ui.KidsLauncherActivity
 import com.tjz.padguard.updater.SilentApkUpdater
@@ -120,13 +122,13 @@ class UsageMonitorService : Service() {
         startTickLoop()
         if (intent?.getBooleanExtra(EXTRA_FORCE_RELOCK_LAUNCHER, false) == true) {
             val store = PolicyStore.get(this)
-            if (store.isKioskLockedMode && !KioskController.isParentSessionActive) {
+            if (store.isKioskLockedMode && !KioskController.isParentExemptNow()) {
                 KioskController.syncEnforcementPolicies(this)
                 KioskController.launchKidsLauncherFromBackground(this)
                 // 延迟 1.2 秒二次校验：防止覆盖安装刚完成时系统桌面尚未切稳导致首次拉起丢失
                 mainHandler.postDelayed({
                     if (PolicyStore.get(this).isKioskLockedMode &&
-                        !KioskController.isParentSessionActive &&
+                        !KioskController.isParentExemptNow() &&
                         !KioskController.isInLockTaskMode(this)
                     ) {
                         KioskController.syncEnforcementPolicies(this)
@@ -202,7 +204,25 @@ class UsageMonitorService : Service() {
     private fun onOneSecondTick() {
         val store = PolicyStore.get(this)
         val nowMs = System.currentTimeMillis()
+        val nowElapsedMs = SystemClock.elapsedRealtime()
         val nowEpochSec = nowMs / 1000L
+
+        // VULN-13：轻量辅助模式/非锁死场景下的系统时钟人为跳变（调表）检测
+        val clockDriftSec = store.checkSystemClockTamper(nowMs, nowElapsedMs)
+        if (clockDriftSec != null) {
+            val directionText = if (clockDriftSec > 0) "向后快进 ${clockDriftSec} 秒" else "向前回拨 ${kotlin.math.abs(clockDriftSec)} 秒"
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.PERM_ACTION,
+                "检测到系统时间异常跳变",
+                "系统挂钟相对单调时钟发生突变（$directionText）"
+            )
+            WeChatOfficialPushClient.sendSecurityAlertAsync(
+                this,
+                alertKey = "clock_tamper",
+                title = "检测到设备系统时间被异常修改",
+                detail = "系统时间瞬间$directionText，疑似尝试调表绕过时段或配额管控"
+            )
+        }
 
         val hasUsagePerm = KioskController.hasUsageStatsPermission(this)
         val fgPkg = if (hasUsagePerm) resolveCurrentForegroundPackage(nowMs) else null
@@ -214,14 +234,28 @@ class UsageMonitorService : Service() {
             updateAuditSessionTracking(fgPkg, rules, categoryMap, nowEpochSec)
         }
 
-        if (!store.isGuardActive || KioskController.isParentSessionActive) {
+        // VULN-02：若家长跳转外部系统设置的 3 分钟维护窗口刚刚到期，立即拉回受控桌面重锁
+        if (ParentAuthSessionManager.global.consumeExpiredExternalGraceRelock(nowElapsedMs) &&
+            store.isKioskLockedMode
+        ) {
+            KioskController.syncEnforcementPolicies(this)
+            KioskController.launchKidsLauncherFromBackground(this)
             return
         }
 
-        // LockTask 异常掉出自动自愈守护（如静默自更新杀进程、异常崩溃或系统桌面抢焦后，2 秒内自动拉回重锁）
+        if (!store.isGuardActive || KioskController.isParentExemptNow()) {
+            return
+        }
+
+        val inEmergencyRecovery = ParentAuthSessionManager.global.isEmergencyRecoveryWindowActive(nowElapsedMs)
+        val inEmergencyCallNow = fgPkg != null && OemCompatibility.isActiveCallOrEmergencyDialAllowed(this, fgPkg, nowElapsedMs)
+
+        // LockTask 异常掉出自动自愈守护（急救逃生页 90s 前台窗口期与紧急通话中暂停拉回抢焦，绝不卡死急救与 110/120）
         if (store.isKioskLockedMode &&
             KioskController.isDeviceOwner(this) &&
             !KioskController.isInLockTaskMode(this) &&
+            !inEmergencyRecovery &&
+            !inEmergencyCallNow &&
             (nowEpochSec - lastRelockAttemptEpochSec) >= 2L
         ) {
             lastRelockAttemptEpochSec = nowEpochSec
@@ -315,21 +349,23 @@ class UsageMonitorService : Service() {
             (OemCompatibility.isSystemHomePackage(this, fgPkg) || (systemHomePkg != null && fgPkg == systemHomePkg))
 
         val isSingleFocusTarget = singleFocus.active && fgPkg == singleFocus.packageName
-        val clockPkg = store.resolveEffectiveClockPackage(this)
-        val isAllowedClockApp = !singleFocus.active && !clockPkg.isNullOrBlank() && fgPkg == clockPkg
+        val isFrozenNow = store.isDeviceFrozenEffective(nowEpochSec)
+        val clockPkg = if (!isFrozenNow) store.resolveEffectiveClockPackage(this) else null
+        val isAllowedClockApp = !singleFocus.active && !isFrozenNow && !clockPkg.isNullOrBlank() && fgPkg == clockPkg
         if (fgPkg != null &&
             fgPkg != packageName &&
             !allowSystemHomeNow &&
             !isSystemEssentialPackage(fgPkg) &&
+            !inEmergencyCallNow &&
             !isSingleFocusTarget &&
             !isAllowedClockApp &&
-            (singleFocus.active || rules[fgPkg]?.allowedInLauncher != true)
+            (isFrozenNow || singleFocus.active || rules[fgPkg]?.allowedInLauncher != true)
         ) {
             val label = resolveAppLabel(fgPkg, rules)
-            val reason = if (singleFocus.active) {
-                BlockReason.SingleAppFocusOnly(singleFocus.appLabel)
-            } else {
-                BlockReason.NotAllowlisted
+            val reason = when {
+                isFrozenNow -> BlockReason.DeviceFrozen
+                singleFocus.active -> BlockReason.SingleAppFocusOnly(singleFocus.appLabel)
+                else -> BlockReason.NotAllowlisted
             }
             enforceImmediateBlock(fgPkg, label, rules[fgPkg]?.categoryId ?: "", categoryMap[rules[fgPkg]?.categoryId]?.name ?: "未开放", reason)
         }
@@ -563,19 +599,7 @@ class UsageMonitorService : Service() {
     }
 
     private fun isSystemEssentialPackage(pkg: String): Boolean {
-        if (OemCompatibility.isEssentialSystemPackage(this, pkg)) return true
-        return pkg == "android" ||
-            pkg == "com.android.systemui" ||
-            pkg == "com.android.permissioncontroller" ||
-            pkg == "com.google.android.permissioncontroller" ||
-            pkg == "com.lbe.security.miui" ||
-            pkg == "com.xiaomi.permissioncontroller" ||
-            pkg == "com.android.documentsui" ||
-            pkg == "com.google.android.documentsui" ||
-            pkg == "com.android.providers.media.module" ||
-            pkg == "com.android.printspooler" ||
-            pkg == "com.miui.securitycenter" ||
-            pkg.contains("inputmethod")
+        return OemCompatibility.isForegroundExemptEssentialPackage(this, pkg)
     }
 
     private fun syncLanRemoteServerLocked() {

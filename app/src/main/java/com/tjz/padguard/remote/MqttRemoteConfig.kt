@@ -4,10 +4,58 @@ import org.json.JSONObject
 import java.security.SecureRandom
 
 /**
+ * 反向扫码签发的短期独立客户端授权记录（可单点撤销、7 天过期、最多保留 5 台，绝不下发主 e2eeKeyHex）
+ */
+data class PairedRemoteGrant(
+    val grantId: String,
+    val grantKeyHex: String,
+    val deviceLabel: String,
+    val createdAtEpochSec: Long,
+    val expiresAtEpochSec: Long
+) {
+    fun isExpired(nowEpochSec: Long): Boolean = nowEpochSec >= expiresAtEpochSec
+
+    override fun toString(): String {
+        return "PairedRemoteGrant(grantId=$grantId, grantKeyHex=***, deviceLabel=$deviceLabel, expiresAtEpochSec=$expiresAtEpochSec)"
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("grantId", grantId)
+        put("grantKeyHex", grantKeyHex)
+        put("deviceLabel", deviceLabel)
+        put("createdAtEpochSec", createdAtEpochSec)
+        put("expiresAtEpochSec", expiresAtEpochSec)
+    }
+
+    companion object {
+        const val DEFAULT_TTL_SEC = 7 * 24 * 3600L
+        const val MAX_ACTIVE_GRANTS = 5
+
+        fun fromJson(obj: JSONObject): PairedRemoteGrant? {
+            val id = obj.optString("grantId", "").trim().lowercase()
+            val key = obj.optString("grantKeyHex", "").trim().lowercase()
+            val label = obj.optString("deviceLabel", "网页扫码客户端").trim().ifBlank { "网页扫码客户端" }
+            val created = obj.optLong("createdAtEpochSec", 0L)
+            val expires = obj.optLong("expiresAtEpochSec", 0L)
+            if (id.length < 8 || key.length != 64 || LanRemoteCrypto.hexToBytes(key) == null || expires <= 0L) {
+                return null
+            }
+            return PairedRemoteGrant(
+                grantId = id,
+                grantKeyHex = key,
+                deviceLabel = label.take(32),
+                createdAtEpochSec = created,
+                expiresAtEpochSec = expires
+            )
+        }
+    }
+}
+
+/**
  * 可插拔公网 MQTT 远程通道配置（零私有服务器 + 纵深安全加固）：
  * - 控制台网址 consoleBaseUrl 完全可自定义（支持 Cloudflare Pages / GitLab Pages / Vercel / 自建 NAS），不写死任何域名；
  * - 使用 256-bit 随机 channelKey（64 位十六进制）混淆主题，并独立于平板 6 位 PIN 采用「独立公网强口令 + PBKDF2-HMAC-SHA256 15 万轮」派生 E2EE 密钥；
- * - 二维码/配对链接绝不含公网口令或派生密钥（Split-Secret）。
+ * - 二维码/配对链接绝不含公网口令或派生根密钥（Split-Secret）。
  */
 data class MqttRemoteConfig(
     val enabled: Boolean = false,
@@ -25,6 +73,13 @@ data class MqttRemoteConfig(
     val kdfIterations: Int = DEFAULT_KDF_ITERATIONS,
     val remotePassphrase: String = ""
 ) {
+    override fun toString(): String {
+        return "MqttRemoteConfig(enabled=$enabled, presetName=$presetName, host=$host, tcpPort=$tcpPort, " +
+            "useTls=$useTls, wssUrl=$wssUrl, username=$username, password=***, " +
+            "channelKey=${if (channelKey.isBlank()) "" else "${channelKey.take(6)}***"}, " +
+            "consoleBaseUrl=$consoleBaseUrl, e2eeKeyHex=***, kdfIterations=$kdfIterations, remotePassphrase=***)"
+    }
+
     fun effectiveChannelKey(): String = channelKey.ifBlank { "DEFAULTKEY000000" }
 
     fun effectiveConsoleBaseUrl(): String {
@@ -67,6 +122,11 @@ data class MqttRemoteConfig(
         const val PRESET_HIVEMQ_NAME = "HiveMQ 公共免费节点"
         const val PRESET_HIVEMQ_HOST = "broker.hivemq.com"
         const val PRESET_HIVEMQ_WSS = "wss://broker.hivemq.com:8884/mqtt"
+
+        val BUILTIN_TRUSTED_HOSTS: Set<String> = setOf(
+            PRESET_EMQX_HOST,
+            PRESET_HIVEMQ_HOST
+        )
 
         const val DEFAULT_CONSOLE_BASE_URL = "https://altjz.gitlab.io/sprout-guard/remote/"
         const val DEFAULT_KDF_ITERATIONS = 150_000
@@ -165,4 +225,3 @@ data class MqttRemoteConfig(
         }
     }
 }
-

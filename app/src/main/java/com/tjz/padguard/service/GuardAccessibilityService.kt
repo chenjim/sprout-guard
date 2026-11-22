@@ -100,7 +100,7 @@ class GuardAccessibilityService : AccessibilityService() {
         if (pkg == packageName) return
 
         val store = PolicyStore.get(this)
-        if (!store.isGuardActive || KioskController.isParentSessionActive) return
+        if (!store.isGuardActive || KioskController.isParentExemptNow()) return
 
         if (KioskController.isDeviceOwner(this) && KioskController.isInLockTaskMode(this)) {
             return
@@ -115,10 +115,11 @@ class GuardAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 轻量辅助守护模式：放行系统基础组件、默认桌面、电话/通话及无桌面入口的后台组件，防误杀
-        if (OemCompatibility.isEssentialSystemPackage(this, pkg) ||
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        // VULN-05：严格校验 FLAG_SYSTEM 核心组件与活跃紧急通话，彻底删除子串模糊白名单
+        if (OemCompatibility.isForegroundExemptEssentialPackage(this, pkg) ||
             OemCompatibility.isSystemHomePackage(this, pkg) ||
-            isPhoneOrEmergencyPackage(pkg)
+            OemCompatibility.isActiveCallOrEmergencyDialAllowed(this, pkg, nowElapsedMs)
         ) {
             return
         }
@@ -127,14 +128,25 @@ class GuardAccessibilityService : AccessibilityService() {
         }.getOrDefault(false)
         if (!hasLauncherEntry) return
 
-        // 允许已绑定的时钟应用
-        if (store.clockAppEnabled && pkg == store.resolveEffectiveClockPackage(this)) return
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        val isFrozenNow = store.isDeviceFrozenEffective(nowEpoch)
+        // 允许已绑定的时钟应用（整机停用态除外）
+        if (!isFrozenNow && store.clockAppEnabled && pkg == store.resolveEffectiveClockPackage(this)) return
 
         val rule = store.getAllRules()[pkg]
         val appLabel = rule?.appLabel?.takeIf { it.isNotBlank() } ?: runCatching {
             val ai = packageManager.getApplicationInfo(pkg, 0)
             ai.loadLabel(packageManager).toString()
         }.getOrDefault(pkg)
+
+        if (isFrozenNow) {
+            triggerLightweightIntercept(
+                pkg = pkg,
+                label = appLabel,
+                reason = "设备已开启「整机停用锁」，仅支持紧急呼叫，需家长手动解开"
+            )
+            return
+        }
 
         if (rule == null || !rule.allowedInLauncher) {
             triggerLightweightIntercept(
@@ -147,7 +159,6 @@ class GuardAccessibilityService : AccessibilityService() {
 
         val today = LocalDate.now()
         val nowTime = LocalTime.now()
-        val nowEpoch = System.currentTimeMillis() / 1000L
         val cat = store.getCategoryMap()[rule.categoryId]
         val (_, eval) = store.evaluateApp(
             rule = rule,
@@ -174,16 +185,6 @@ class GuardAccessibilityService : AccessibilityService() {
             }
             triggerLightweightIntercept(pkg = pkg, label = appLabel, reason = reasonText)
         }
-    }
-
-    private fun isPhoneOrEmergencyPackage(pkg: String): Boolean {
-        val lower = pkg.lowercase()
-        return lower.contains("dialer") ||
-            lower.contains("telecom") ||
-            lower.contains("incallui") ||
-            lower.contains("contacts") ||
-            lower.contains("emergency") ||
-            lower.contains("phone") && lower.startsWith("com.android.")
     }
 
     private fun triggerLightweightIntercept(pkg: String, label: String, reason: String) {

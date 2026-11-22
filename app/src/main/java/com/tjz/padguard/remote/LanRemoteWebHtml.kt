@@ -2,8 +2,10 @@ package com.tjz.padguard.remote
 
 /**
  * 青芽守护（SproutGuard）局域网 / Tailscale 远程控制台（单文件 iPhone 风格 PWA 网页）：
- * - 纯 JS 实现 SHA-256 / HMAC-SHA256 / SHA-256-CTR 端到端加密，无需 HTTPS 证书警告，http:// 内网直开
- * - URL 锚点 #k=<lanSecret> 自动填入配对密钥（锚点永不通过 HTTP 请求发送到网络）
+ * - 纯 JS 实现 SHA-256 / HMAC-SHA256 / Protocol v2 方向密钥隔离 + 完整上下文 AAD 端到端加密；
+ * - 强制使用 window.crypto.getRandomValues 安全随机源（彻底移除 Math.random）；
+ * - 全面使用 createElement / textContent / addEventListener 与 CSP，零 innerHTML、零内联事件拼接；
+ * - 严格校验 isSafeHttpLanUrl（仅允许 RFC1918 私网 / Tailscale 100.64-127.x.x / .local 且端口 1024..65535）。
  */
 object LanRemoteWebHtml {
 
@@ -14,6 +16,7 @@ object LanRemoteWebHtml {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss: ws: https: http:; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'">
 <title>青芽守护 · 远程控制台</title>
 <style>
 :root{--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--sub:#6E6E73;--blue:#007AFF;--green:#34C759;--orange:#FF9500;--red:#FF3B30;--line:#E5E5EA}
@@ -52,11 +55,11 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
   <div class="top">
     <div>
       <div class="title">青芽守护 · 远程控制</div>
-      <div class="sub" id="devSub">应用层端到端加密连接（零明文传输）</div>
+      <div class="sub" id="devSub">应用层端到端加密连接（Protocol v2）</div>
     </div>
     <div class="row" style="gap:6px">
-      <a class="mini-btn hide" id="btnOnlineSwitch" style="text-decoration:none;background:#E8F8ED;color:var(--green)" target="_blank">公网版</a>
-      <button class="mini-btn hide" id="btnRefresh" onclick="refreshStatus()">刷新</button>
+      <a class="mini-btn hide" id="btnOnlineSwitch" style="text-decoration:none;background:#E8F8ED;color:var(--green)" target="_blank" rel="noopener">公网版</a>
+      <button type="button" class="mini-btn hide" id="btnRefresh">刷新</button>
     </div>
   </div>
 
@@ -64,8 +67,8 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
     <div style="font-size:16px;font-weight:700;margin-bottom:4px">家长安全验证</div>
     <div class="sub" style="margin-bottom:14px">密码仅在本地计算挑战签名，绝不通过局域网明文传输</div>
     <input id="inSecret" placeholder="访问密钥（扫码/链接自动填入）" autocomplete="off">
-    <input id="inPin" type="password" inputmode="numeric" placeholder="输入家长管理密码（PIN）">
-    <button class="btn btn-primary" onclick="doLogin()">加密连接设备</button>
+    <input id="inPin" type="password" placeholder="输入家长管理密码（PIN 或自定义密码）">
+    <button type="button" class="btn btn-primary" id="btnLogin">加密连接设备</button>
     <div id="loginErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
   </div>
 
@@ -84,20 +87,20 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
       </div>
       <div class="row" style="margin-bottom:10px">
         <select id="selScenario" style="margin:0;flex:1"></select>
-        <button class="btn btn-soft" style="width:auto;white-space:nowrap" onclick="switchScenario()">切换情景</button>
+        <button type="button" class="btn btn-soft" id="btnSwitchScenario" style="width:auto;white-space:nowrap">切换情景</button>
       </div>
       <div class="row" style="margin-bottom:10px">
-        <button class="btn btn-primary" id="btnFreeze" onclick="toggleFreeze()" style="background:#1C1C1E">一键整机停用锁（含学习全锁）</button>
+        <button type="button" class="btn btn-primary" id="btnFreeze" style="background:#1C1C1E">一键整机停用锁（含学习全锁）</button>
       </div>
       <div class="row" style="margin-bottom:10px">
-        <button class="btn btn-primary" id="btnHomework" onclick="toggleHomework()" style="background:var(--green)">一键写作业模式（仅留学习）</button>
+        <button type="button" class="btn btn-primary" id="btnHomework" style="background:var(--green)">一键写作业模式（仅留学习）</button>
       </div>
       <div class="row">
-        <button class="btn btn-primary" onclick="rpc({action:'lock_now'})">立即锁回桌面</button>
-        <button class="btn btn-gray" onclick="rpc({action:'set_guard_mode',mode:'TEMP_DESKTOP_UNLOCKED'})">临时解锁一次</button>
+        <button type="button" class="btn btn-primary" id="btnLockNow">立即锁回桌面</button>
+        <button type="button" class="btn btn-gray" id="btnTempUnlock">临时解锁一次</button>
       </div>
       <div id="focusRow" class="hide" style="margin-top:10px">
-        <button class="btn btn-red" id="btnClearFocus" onclick="rpc({action:'clear_single_focus'})">结束单应用专注</button>
+        <button type="button" class="btn btn-red" id="btnClearFocus">结束单应用专注</button>
       </div>
     </div>
 
@@ -117,20 +120,71 @@ input,select{width:100%;padding:12px 14px;border:1px solid var(--line);border-ra
 <div class="toast" id="toast"></div>
 
 <script>
-// 纯 JS SHA-256 / HMAC-SHA256 / SHA-256-CTR（无需 HTTPS WebCrypto）
 const SHA256=(()=>{const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
 function rotr(x,n){return(x>>>n)|(x<<(32-n))}
 function digest(bytes){const l=bytes.length,bl=l*8,pl=((l+9+63)&~63),b=new Uint8Array(pl);b.set(bytes);b[l]=0x80;const dv=new DataView(b.buffer);dv.setUint32(pl-8,Math.floor(bl/4294967296),false);dv.setUint32(pl-4,bl>>>0,false);let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a,h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;const w=new Uint32Array(64);for(let i=0;i<pl;i+=64){for(let j=0;j<16;j++)w[j]=dv.getUint32(i+j*4,false);for(let j=16;j<64;j++){const s0=rotr(w[j-15],7)^rotr(w[j-15],18)^(w[j-15]>>>3);const s1=rotr(w[j-2],17)^rotr(w[j-2],19)^(w[j-2]>>>10);w[j]=(w[j-16]+s0+w[j-7]+s1)>>>0}let a=h0,bb=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;for(let j=0;j<64;j++){const S1=rotr(e,6)^rotr(e,11)^rotr(e,25),ch=(e&f)^((~e)&g),t1=(h+S1+ch+K[j]+w[j])>>>0,S0=rotr(a,2)^rotr(a,13)^rotr(a,22),maj=(a&bb)^(a&c)^(bb&c),t2=(S0+maj)>>>0;h=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=bb;bb=a;a=(t1+t2)>>>0}h0=(h0+a)>>>0;h1=(h1+bb)>>>0;h2=(h2+c)>>>0;h3=(h3+d)>>>0;h4=(h4+e)>>>0;h5=(h5+f)>>>0;h6=(h6+g)>>>0;h7=(h7+h)>>>0}const out=new Uint8Array(32),ov=new DataView(out.buffer);[h0,h1,h2,h3,h4,h5,h6,h7].forEach((v,idx)=>ov.setUint32(idx*4,v,false));return out}
 return{digest}})();
 const enc=new TextEncoder(),dec=new TextDecoder();
 const toHex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
-const fromHex=h=>{const a=new Uint8Array(h.length/2);for(let i=0;i<a.length;i++)a[i]=parseInt(h.substr(i*2,2),16);return a};
+const fromHex=h=>{if(typeof h!=='string'||h.length%2!==0)return null;const a=new Uint8Array(h.length/2);for(let i=0;i<a.length;i++){const v=parseInt(h.substr(i*2,2),16);if(Number.isNaN(v))return null;a[i]=v}return a};
 function concatU8(...arrs){let n=0;arrs.forEach(a=>n+=a.length);const r=new Uint8Array(n);let o=0;arrs.forEach(a=>{r.set(a,o);o+=a.length});return r}
 function hmacBytes(keyBytes,msgStr){const k=keyBytes.length>64?SHA256.digest(keyBytes):keyBytes;const ipad=new Uint8Array(64),opad=new Uint8Array(64);for(let i=0;i<64;i++){const kb=i<k.length?k[i]:0;ipad[i]=kb^0x36;opad[i]=kb^0x5c}return SHA256.digest(concatU8(opad,SHA256.digest(concatU8(ipad,enc.encode(msgStr)))))}
+function constEq(a,b){if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0}
 function xorStream(keyBytes,ivHex,data){const out=new Uint8Array(data.length),ivB=enc.encode(ivHex);let off=0,ctr=0;while(off<data.length){const blk=SHA256.digest(concatU8(keyBytes,ivB,enc.encode(':'+ctr)));const take=Math.min(blk.length,data.length-off);for(let i=0;i<take;i++)out[off+i]=data[off+i]^blk[i];off+=take;ctr++}return out}
-function randHex(n){const a=new Uint8Array(n);for(let i=0;i<n;i++)a[i]=Math.floor(Math.random()*256);return toHex(a)}
-function encryptEnv(keyBytes,obj,seq){const iv=randHex(12),ct=toHex(xorStream(keyBytes,iv,enc.encode(JSON.stringify(obj)))),mac=toHex(hmacBytes(keyBytes,iv+':'+seq+':'+ct));return{iv,seq,ct,mac}}
-function decryptEnv(keyBytes,env){const exp=toHex(hmacBytes(keyBytes,env.iv+':'+env.seq+':'+env.ct));if(exp!==env.mac)throw new Error('密文校验失败');return JSON.parse(dec.decode(xorStream(keyBytes,env.iv,fromHex(env.ct))))}
+function randHex(n){if(!window.crypto||!window.crypto.getRandomValues)throw new Error('当前浏览器不支持安全随机数 crypto.getRandomValues');const a=new Uint8Array(n);window.crypto.getRandomValues(a);return toHex(a)}
+function deriveDirEncKey(rk,dir){return hmacBytes(rk,'Sprout-v2-'+dir+'-enc')}
+function deriveDirMacKey(rk,dir){return hmacBytes(rk,'Sprout-v2-'+dir+'-mac')}
+function encryptV2(rk,dir,ctxId,reqId,seq,plainObj){
+  const iv=randHex(12);
+  const encK=deriveDirEncKey(rk,dir),macK=deriveDirMacKey(rk,dir);
+  const pktK=hmacBytes(encK,'pkt:'+iv+':'+seq+':'+reqId);
+  const ct=toHex(xorStream(pktK,iv,enc.encode(JSON.stringify(plainObj))));
+  const aad='v2|'+dir+'|'+ctxId+'|'+reqId+'|'+seq+'|'+iv+'|'+ct;
+  const mac=toHex(hmacBytes(macK,aad));
+  return{v:2,reqId:reqId,iv:iv,seq:seq,ct:ct,mac:mac};
+}
+function decryptV2(rk,expDir,expCtxId,env,expReqId,expSeq){
+  if(!env||env.v!==2||!env.reqId||!env.iv||env.iv.length!==24||!env.mac||env.mac.length!==64)return null;
+  if(expReqId&&env.reqId!==expReqId)return null;
+  if(expSeq!==undefined&&expSeq!==null&&env.seq!==expSeq)return null;
+  const ivL=String(env.iv).toLowerCase(),ctL=String(env.ct||'').toLowerCase(),macL=String(env.mac).toLowerCase();
+  const macK=deriveDirMacKey(rk,expDir);
+  const aad='v2|'+expDir+'|'+expCtxId+'|'+env.reqId+'|'+env.seq+'|'+ivL+'|'+ctL;
+  if(!constEq(toHex(hmacBytes(macK,aad)),macL))return null;
+  const ctBytes=fromHex(ctL);if(!ctBytes)return null;
+  const encK=deriveDirEncKey(rk,expDir);
+  const pktK=hmacBytes(encK,'pkt:'+ivL+':'+env.seq+':'+env.reqId);
+  return JSON.parse(dec.decode(xorStream(pktK,ivL,ctBytes)));
+}
+
+function isSafeHttpLanUrl(raw){
+  if(typeof raw!=='string'||!raw.trim())return false;
+  let u;
+  try{u=new URL(raw.trim())}catch(_){return false}
+  if(u.protocol!=='http:'&&u.protocol!=='https:')return false;
+  if(u.username||u.password)return false;
+  const p=Number(u.port);
+  if(!u.port||!Number.isInteger(p)||p<1024||p>65535)return false;
+  const h=u.hostname.toLowerCase();
+  if(/^[a-z0-9-]+(\.[a-z0-9-]+)*\.local$/.test(h))return true;
+  const m=h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if(!m)return false;
+  const o=[Number(m[1]),Number(m[2]),Number(m[3]),Number(m[4])];
+  if(o.some(x=>x<0||x>255))return false;
+  if(o[0]===10)return true;
+  if(o[0]===192&&o[1]===168)return true;
+  if(o[0]===172&&o[1]>=16&&o[1]<=31)return true;
+  if(o[0]===100&&o[1]>=64&&o[1]<=127)return true;
+  return false;
+}
+
+function el(tag,cls,txt){
+  const n=document.createElement(tag);
+  if(cls)n.className=cls;
+  if(txt!==undefined&&txt!==null)n.textContent=String(txt);
+  return n;
+}
+function clearEl(node){while(node&&node.firstChild)node.removeChild(node.firstChild)}
 
 let sessionId='',sessionKey=null,seqNo=1,homeworkOn=false,deviceFrozen=false;
 function showToast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2200)}
@@ -146,10 +200,10 @@ async function doLogin(){
     if(!ch.pinConfigured){errEl.textContent='设备尚未设置家长密码';return}
     const pinHash=toHex(SHA256.digest(enc.encode(ch.pinSalt+':'+pin)));
     const proof=toHex(hmacBytes(enc.encode(pinHash),ch.nonce+':'+secret));
-    const res=await(await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nonce:ch.nonce,proof})})).json();
+    const res=await(await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nonce:ch.nonce,proof:proof})})).json();
     if(!res.ok){errEl.textContent=res.error||'验证失败';return}
     sessionId=res.sessionId;
-    sessionKey=SHA256.digest(enc.encode('SproutTime-Session-v1:'+pinHash+':'+ch.nonce+':'+secret));
+    sessionKey=SHA256.digest(enc.encode('SproutTime-Session-v2:'+pinHash+':'+ch.nonce+':'+secret));
     seqNo=1;
     document.getElementById('loginBox').classList.add('hide');
     document.getElementById('dashBox').classList.remove('hide');
@@ -160,10 +214,12 @@ async function doLogin(){
 
 async function rpc(payload,silent){
   try{
-    const env=encryptEnv(sessionKey,payload,seqNo++);
+    const reqId=randHex(6),seq=seqNo++;
+    const env=encryptV2(sessionKey,'c2s',sessionId,reqId,seq,payload);
     const resp=await(await fetch('/api/rpc',{method:'POST',headers:{'Content-Type':'application/json','X-Session-Id':sessionId},body:JSON.stringify(env)})).json();
     if(!resp.ok){if(resp.error)showToast(resp.error);return null}
-    const data=decryptEnv(sessionKey,resp.envelope);
+    const data=decryptV2(sessionKey,'s2c',sessionId,resp.envelope,reqId,seq);
+    if(!data)throw new Error('回执密文或上下文校验失败');
     if(!data.ok){showToast(data.error||'操作失败');return null}
     if(data.message&&!silent)showToast(data.message);
     if(payload.action!=='get_status')await refreshStatus();
@@ -174,47 +230,131 @@ async function rpc(payload,silent){
 async function refreshStatus(){
   const d=await rpc({action:'get_status'},true);
   if(!d)return;
-  document.getElementById('devSub').textContent=d.deviceModel+' · '+d.appVersion+' · 局域网直连';
-  if(d.onlineConsoleUrl){const bo=document.getElementById('btnOnlineSwitch');bo.href=d.onlineConsoleUrl;bo.classList.remove('hide')}
-  document.getElementById('kUsage').textContent=d.todayUsageText;
-  document.getElementById('kCount').textContent=d.todayLaunches+' / '+d.todayBlocks;
+  document.getElementById('devSub').textContent=(d.deviceModel||'')+' · '+(d.appVersion||'')+' · 局域网直连';
+  if(d.onlineConsoleUrl){
+    try{
+      const ou=new URL(d.onlineConsoleUrl);
+      if(ou.protocol==='https:'){
+        const bo=document.getElementById('btnOnlineSwitch');
+        bo.href=ou.href;
+        bo.classList.remove('hide');
+      }
+    }catch(_){}
+  }
+  document.getElementById('kUsage').textContent=d.todayUsageText||'-';
+  document.getElementById('kCount').textContent=(d.todayLaunches||0)+' / '+(d.todayBlocks||0);
   const kt=document.getElementById('kTier');
   kt.textContent=d.protectionTier==='ENTERPRISE_STRONG'?'强力锁定':(d.protectionTier==='LIGHTWEIGHT_ACCESSIBILITY'?'轻量辅助':'未就绪');
   kt.style.color=d.protectionTier==='ENTERPRISE_STRONG'?'var(--green)':(d.protectionTier==='LIGHTWEIGHT_ACCESSIBILITY'?'var(--orange)':'var(--red)');
-  document.getElementById('curScenario').textContent=d.activeScenarioDesc;
+  document.getElementById('curScenario').textContent=d.activeScenarioDesc||'-';
   const mp=document.getElementById('curModePill');
   mp.textContent=d.guardMode==='LOCKED'?'锁定中':(d.guardMode==='PERMANENT_UNLOCKED'?'永久解开':'临时解锁');
+
   const sel=document.getElementById('selScenario');
-  sel.innerHTML='';
-  (d.scenarios||[]).forEach(s=>{const o=document.createElement('option');o.value=s.id;o.textContent=s.name;sel.appendChild(o)});
+  clearEl(sel);
+  (d.scenarios||[]).forEach(s=>{
+    const o=el('option','',s.name);
+    o.value=s.id;
+    sel.appendChild(o);
+  });
+
   homeworkOn=!!d.homeworkStudyOnly;
   const bh=document.getElementById('btnHomework');
   bh.textContent=homeworkOn?'结束写作业模式（当前仅留学习）':'一键写作业模式（仅留学习）';
   bh.style.background=homeworkOn?'var(--orange)':'var(--green)';
+
   deviceFrozen=!!d.deviceFrozen;
   const bf=document.getElementById('btnFreeze');
   bf.textContent=deviceFrozen?'解除整机停用锁（当前含学习全锁）':'一键整机停用锁（含学习全锁）';
   bf.style.background=deviceFrozen?'var(--red)':'#1C1C1E';
+
   const pl=document.getElementById('peerList');
-  const peers=d.lanPeers||[];
-  pl.innerHTML=peers.length?peers.map(p=>'<div class="app-row"><div><div class="app-name">'+p.name+' '+(p.appVersion||'')+'</div><div class="app-meta">'+p.url+'</div></div><a class="mini-btn" style="text-decoration:none" href="'+p.url+'" target="_blank">打开</a></div>').join(''):'暂未发现同 Wi-Fi 下其他开启局域网远程的青芽设备';
+  clearEl(pl);
+  const safePeers=(d.lanPeers||[]).filter(p=>p&&isSafeHttpLanUrl(p.url));
+  if(!safePeers.length){
+    pl.textContent='暂未发现同 Wi-Fi 下其他开启局域网远程的青芽设备';
+  }else{
+    safePeers.forEach(p=>{
+      const row=el('div','app-row');
+      const left=el('div');
+      left.appendChild(el('div','app-name',((p.name||'青芽设备')+' '+(p.appVersion||'')).trim()));
+      left.appendChild(el('div','app-meta',p.url));
+      const link=el('a','mini-btn','打开');
+      link.style.textDecoration='none';
+      link.href=p.url;
+      link.target='_blank';
+      link.rel='noopener';
+      row.appendChild(left);
+      row.appendChild(link);
+      pl.appendChild(row);
+    });
+  }
+
   const fr=document.getElementById('focusRow');
-  if(d.singleFocusActive){fr.classList.remove('hide');document.getElementById('btnClearFocus').textContent='结束专注（'+d.singleFocusLabel+'）'}else{fr.classList.add('hide')}
-  const al=document.getElementById('appList');al.innerHTML='';
+  if(d.singleFocusActive){
+    fr.classList.remove('hide');
+    document.getElementById('btnClearFocus').textContent='结束专注（'+(d.singleFocusLabel||'')+'）';
+  }else{
+    fr.classList.add('hide');
+  }
+
+  const al=document.getElementById('appList');
+  clearEl(al);
   (d.apps||[]).forEach(a=>{
-    const div=document.createElement('div');div.className='app-row';
+    const row=el('div','app-row');
     const rem=a.remainMin>=0?('剩 '+a.remainMin+'分'):'不限时';
-    div.innerHTML='<div><div class="app-name">'+a.label+'</div><div class="app-meta">'+a.categoryName+' · 今日 '+a.todayUsedMin+'分 · '+(a.allowedNow?rem:'已受限')+'</div></div><div class="row" style="gap:6px"><button class="mini-btn" onclick="bonusApp(\''+a.packageName+'\','+a.defaultBonusMin+')">+'+a.defaultBonusMin+'分</button><button class="mini-btn" style="background:#EFEFF4;color:var(--ink)" onclick="focusApp(\''+a.packageName+'\')">专注</button></div>';
-    al.appendChild(div);
+    const left=el('div');
+    left.appendChild(el('div','app-name',a.label||a.packageName||''));
+    left.appendChild(el('div','app-meta',(a.categoryName||'未分组')+' · 今日 '+(a.todayUsedMin||0)+'分 · '+(a.allowedNow?rem:'已受限')));
+    const right=el('div','row');
+    right.style.gap='6px';
+    const bonusMin=Number(a.defaultBonusMin)||15;
+    const btnBonus=el('button','mini-btn','+'+bonusMin+'分');
+    btnBonus.type='button';
+    btnBonus.addEventListener('click',()=>bonusApp(String(a.packageName||''),bonusMin));
+    const btnFocus=el('button','mini-btn','专注');
+    btnFocus.type='button';
+    btnFocus.style.background='#EFEFF4';
+    btnFocus.style.color='var(--ink)';
+    btnFocus.addEventListener('click',()=>focusApp(String(a.packageName||'')));
+    right.appendChild(btnBonus);
+    right.appendChild(btnFocus);
+    row.appendChild(left);
+    row.appendChild(right);
+    al.appendChild(row);
   });
+
   const ll=document.getElementById('logList');
-  ll.innerHTML=(d.recentLogs||[]).map(l=>'<div><b>'+l.time+'</b> '+l.title+(l.detail?' · '+l.detail:'')+'</div>').join('')||'暂无日志';
+  clearEl(ll);
+  const logs=d.recentLogs||[];
+  if(!logs.length){
+    ll.textContent='暂无日志';
+  }else{
+    logs.forEach(l=>{
+      const line=el('div');
+      const b=el('b','',l.time||'');
+      line.appendChild(b);
+      line.appendChild(document.createTextNode(' '+(l.title||'')+(l.detail?(' · '+l.detail):'')));
+      ll.appendChild(line);
+    });
+  }
 }
+
 function toggleFreeze(){rpc({action:'set_device_freeze',enabled:!deviceFrozen})}
 function toggleHomework(){rpc({action:'set_homework_mode',enabled:!homeworkOn})}
 function bonusApp(pkg,min){const ex=document.getElementById('chkExcludeShared').checked;rpc({action:'grant_bonus',packageName:pkg,minutes:min,excludeShared:ex})}
 function focusApp(pkg){rpc({action:'set_single_focus',packageName:pkg,unlimited:true})}
 function switchScenario(){rpc({action:'switch_scenario',scenarioId:document.getElementById('selScenario').value})}
+
+document.getElementById('btnRefresh').addEventListener('click',refreshStatus);
+document.getElementById('btnLogin').addEventListener('click',doLogin);
+document.getElementById('inPin').addEventListener('keydown',ev=>{if(ev.key==='Enter')doLogin()});
+document.getElementById('btnSwitchScenario').addEventListener('click',switchScenario);
+document.getElementById('btnFreeze').addEventListener('click',toggleFreeze);
+document.getElementById('btnHomework').addEventListener('click',toggleHomework);
+document.getElementById('btnLockNow').addEventListener('click',()=>rpc({action:'lock_now'}));
+document.getElementById('btnTempUnlock').addEventListener('click',()=>rpc({action:'set_guard_mode',mode:'TEMP_DESKTOP_UNLOCKED'}));
+document.getElementById('btnClearFocus').addEventListener('click',()=>rpc({action:'clear_single_focus'}));
 </script>
 </body>
 </html>

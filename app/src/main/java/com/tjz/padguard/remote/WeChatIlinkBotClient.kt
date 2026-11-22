@@ -258,6 +258,7 @@ class WeChatIlinkBotClient(private val appContext: Context) {
             }
         }
 
+        @Suppress("UNUSED_PARAMETER")
         fun sendTextToBoundParentSync(
             context: Context,
             bot: WeChatIlinkBotConfig,

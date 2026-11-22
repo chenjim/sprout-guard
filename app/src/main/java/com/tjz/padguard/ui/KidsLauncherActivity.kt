@@ -62,6 +62,8 @@ import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.ScheduleRule
 import com.tjz.padguard.policy.SpecialScenario
 import com.tjz.padguard.policy.TotpVerifyOutcome
+import com.tjz.padguard.remote.WeChatOfficialPushClient
+import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.TotpAction
 import com.tjz.padguard.security.TripleBackExitDetector
@@ -233,10 +235,10 @@ class KidsLauncherActivity : AppCompatActivity() {
         btnEmptyOpenParent.setOnClickListener {
             if (store.isPinConfigured()) {
                 verifyPinThen("进入家长设置") {
-                    startActivity(Intent(this, ParentDashboardActivity::class.java))
+                    openParentPage(Intent(this, ParentDashboardActivity::class.java))
                 }
             } else {
-                startActivity(Intent(this, ParentDashboardActivity::class.java))
+                promptInitialPinSetup()
             }
         }
         tvHeaderDate = findViewById(R.id.tvHeaderDate)
@@ -375,14 +377,14 @@ class KidsLauncherActivity : AppCompatActivity() {
             } else if (KioskController.resolveProtectionTier(this) == KioskController.ProtectionTier.NOT_READY) {
                 if (store.isPinConfigured()) {
                     verifyPinThen("选择守护模式") {
-                        startActivity(Intent(this, GuardModeGuideActivity::class.java))
+                        openParentPage(Intent(this, GuardModeGuideActivity::class.java))
                     }
                 } else {
-                    startActivity(Intent(this, GuardModeGuideActivity::class.java))
+                    promptInitialPinSetup()
                 }
             } else {
                 verifyPinThen("进入家长设置") {
-                    startActivity(Intent(this, ParentDashboardActivity::class.java))
+                    openParentPage(Intent(this, ParentDashboardActivity::class.java))
                 }
             }
         }
@@ -568,7 +570,6 @@ class KidsLauncherActivity : AppCompatActivity() {
             }
         }
 
-        val density = resources.displayMetrics.density
         tvMaskBadge.text = badgeText
         tvMaskBadge.setTextColor(ContextCompat.getColor(this, badgeColorRes))
         tvMaskBadge.background = GradientDrawable().apply {
@@ -621,7 +622,7 @@ class KidsLauncherActivity : AppCompatActivity() {
             return
         }
         hideNativeStatusBar()
-        KioskController.isParentSessionActive = false
+        KioskController.revokeParentSession()
         if (KioskController.shouldAutoRelockOnLauncherResume(this)) {
             val prevMode = store.guardMode
             store.guardMode = GuardMode.LOCKED
@@ -720,7 +721,7 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun refreshIntegratedStatusHeader(today: LocalDate) {
-        val weekday = when (today.dayOfWeek) {
+        val weekday = when (today.dayOfWeek!!) {
             DayOfWeek.MONDAY -> "周一"
             DayOfWeek.TUESDAY -> "周二"
             DayOfWeek.WEDNESDAY -> "周三"
@@ -985,7 +986,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                 valueText = "完整配置"
             ) {
                 verifyPinThen("进入家长设置") {
-                    startActivity(Intent(this, ParentDashboardActivity::class.java))
+                    openParentPage(Intent(this, ParentDashboardActivity::class.java))
                 }
             },
             AppleMenuAction(
@@ -1487,6 +1488,12 @@ class KidsLauncherActivity : AppCompatActivity() {
                         "入口：${targetRule?.appLabel ?: "限制遮罩"}（剩余冷却 ${outcome.remainingSec} 秒）",
                         targetRule?.packageName.orEmpty()
                     )
+                    WeChatOfficialPushClient.sendSecurityAlertAsync(
+                        context = this,
+                        alertKey = "totp_lockout_launcher",
+                        title = "6 位离线口令连续输错已锁定",
+                        detail = "受控桌面（${targetRule?.appLabel ?: "限制遮罩"}）连续输错口令触发 ${outcome.remainingSec} 秒冷却"
+                    )
                     showError("连续输错过多，请 ${outcome.remainingSec} 秒后再试")
                 }
                 is TotpVerifyOutcome.Invalid -> {
@@ -1560,13 +1567,18 @@ class KidsLauncherActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun openParentPage(intent: Intent) {
+        ParentAuthSessionManager.global.grantSession(SystemClock.elapsedRealtime())
+        startActivity(intent)
+    }
+
     private fun promptInitialPinSetup() {
         ParentPinSetupDialog.show(
             context = this,
             store = store,
             isInitialSetup = true
         ) {
-            startActivity(Intent(this, ParentDashboardActivity::class.java))
+            openParentPage(Intent(this, ParentDashboardActivity::class.java))
         }
     }
 
@@ -1608,6 +1620,12 @@ class KidsLauncherActivity : AppCompatActivity() {
                 }
                 is PinVerifyOutcome.LockedOut -> {
                     AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "家长密码连续输错已锁定", "用途：$purpose（剩余 ${outcome.remainingSec} 秒）")
+                    WeChatOfficialPushClient.sendSecurityAlertAsync(
+                        context = this,
+                        alertKey = "pin_lockout_launcher",
+                        title = "家长密码连续输错已锁定",
+                        detail = "受控桌面「$purpose」连续输错密码触发 ${outcome.remainingSec} 秒冷却"
+                    )
                     showError("连续输错过多，请 ${outcome.remainingSec} 秒后再试")
                 }
                 is PinVerifyOutcome.Invalid -> {

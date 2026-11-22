@@ -29,6 +29,8 @@ data class DiscoveredLanPeer(
 object LanNsdDiscoveryManager {
 
     const val SERVICE_TYPE = "_sproutguard._tcp."
+    const val MAX_PEERS = 16
+    const val MAX_FIELD_LEN = 32
 
     private val active = AtomicBoolean(false)
     private val peers = ConcurrentHashMap<String, DiscoveredLanPeer>()
@@ -36,6 +38,17 @@ object LanNsdDiscoveryManager {
     private var regListener: NsdManager.RegistrationListener? = null
     private var discListener: NsdManager.DiscoveryListener? = null
     private var ownServiceName: String = ""
+
+    fun sanitizePeerText(raw: String, maxLen: Int = MAX_FIELD_LEN): String {
+        val sb = StringBuilder()
+        for (ch in raw.trim()) {
+            if (ch.code < 0x20 || ch.code == 0x7F) continue
+            if (ch == '<' || ch == '>' || ch == '"' || ch == '\'' || ch == '&') continue
+            sb.append(ch)
+            if (sb.length >= maxLen) break
+        }
+        return sb.toString().trim()
+    }
 
     fun start(context: Context, port: Int) {
         if (!active.compareAndSet(false, true)) return
@@ -106,18 +119,27 @@ object LanNsdDiscoveryManager {
                     if (resolved.serviceName == ownServiceName) return
                     val host = resolved.host?.hostAddress ?: return
                     val port = resolved.port
-                    if (port <= 0) return
+                    if (port !in 1024..65535) return
                     val attrs = resolved.attributes
-                    val model = attrs["model"]?.toString(StandardCharsets.UTF_8)?.trim()
+                    val rawModel = attrs["model"]?.toString(StandardCharsets.UTF_8)?.trim()
                         ?.takeIf { it.isNotBlank() } ?: resolved.serviceName
-                    val ver = attrs["ver"]?.toString(StandardCharsets.UTF_8)?.trim().orEmpty()
-                    peers[resolved.serviceName] = DiscoveredLanPeer(
-                        serviceName = resolved.serviceName,
-                        deviceModel = model,
-                        appVersion = ver,
+                    val rawVer = attrs["ver"]?.toString(StandardCharsets.UTF_8)?.trim().orEmpty()
+                    val safeName = sanitizePeerText(resolved.serviceName, 48).ifBlank { return }
+                    val safeModel = sanitizePeerText(rawModel, MAX_FIELD_LEN).ifBlank { "SproutGuard" }
+                    val safeVer = sanitizePeerText(rawVer, MAX_FIELD_LEN)
+                    val now = System.currentTimeMillis()
+                    peers.entries.removeIf { now - it.value.lastSeenMs > 30 * 60 * 1000L }
+                    if (!peers.containsKey(safeName) && peers.size >= MAX_PEERS) {
+                        val oldestKey = peers.entries.minByOrNull { it.value.lastSeenMs }?.key
+                        if (oldestKey != null) peers.remove(oldestKey)
+                    }
+                    peers[safeName] = DiscoveredLanPeer(
+                        serviceName = safeName,
+                        deviceModel = safeModel,
+                        appVersion = safeVer,
                         host = host,
                         port = port,
-                        lastSeenMs = System.currentTimeMillis()
+                        lastSeenMs = now
                     )
                 }
             })

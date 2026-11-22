@@ -138,7 +138,41 @@ class ParentFaceStore private constructor(appContext: Context) {
 
     fun hasEnrolledFace(): Boolean = getProfiles().isNotEmpty()
 
-    fun isReadyForFaceUnlock(): Boolean = faceUnlockEnabled && hasEnrolledFace()
+    fun isTemporarilyLockedOut(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean = synchronized(lock) {
+        val until = prefs.getLong(KEY_LOCKOUT_UNTIL_EPOCH, 0L)
+        if (until <= 0L) return false
+        if (nowEpochSec >= until) {
+            prefs.edit()
+                .putLong(KEY_LOCKOUT_UNTIL_EPOCH, 0L)
+                .putInt(KEY_FAILED_SESSIONS, 0)
+                .apply()
+            return false
+        }
+        true
+    }
+
+    fun recordFaceVerifySessionFailure(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean = synchronized(lock) {
+        val fails = prefs.getInt(KEY_FAILED_SESSIONS, 0) + 1
+        if (fails >= FaceLivenessVerifier.DEFAULT_MAX_FAILED_SESSIONS) {
+            prefs.edit()
+                .putInt(KEY_FAILED_SESSIONS, 0)
+                .putLong(KEY_LOCKOUT_UNTIL_EPOCH, nowEpochSec + FaceLivenessVerifier.DEFAULT_FACE_LOCKOUT_SEC)
+                .apply()
+            return true
+        }
+        prefs.edit().putInt(KEY_FAILED_SESSIONS, fails).apply()
+        false
+    }
+
+    fun recordFaceVerifySessionSuccess() = synchronized(lock) {
+        prefs.edit()
+            .putInt(KEY_FAILED_SESSIONS, 0)
+            .putLong(KEY_LOCKOUT_UNTIL_EPOCH, 0L)
+            .apply()
+    }
+
+    fun isReadyForFaceUnlock(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean =
+        faceUnlockEnabled && hasEnrolledFace() && !isTemporarilyLockedOut(nowEpochSec)
 
     fun matchAgainstProfiles(probe: FloatArray): FaceMatchResult {
         val profiles = getProfiles()
@@ -206,6 +240,8 @@ class ParentFaceStore private constructor(appContext: Context) {
         private const val KEY_ENABLED = "face_unlock_enabled"
         private const val KEY_BLINK_LIVENESS = "require_blink_liveness"
         private const val KEY_THRESHOLD = "match_threshold"
+        private const val KEY_FAILED_SESSIONS = "face_failed_sessions"
+        private const val KEY_LOCKOUT_UNTIL_EPOCH = "face_lockout_until_epoch"
 
         const val THRESHOLD_STRICT = 0.85f
         const val THRESHOLD_STANDARD = 0.80f

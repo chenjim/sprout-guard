@@ -1,5 +1,6 @@
 package com.tjz.padguard.security
 
+import com.tjz.padguard.util.MiniJson
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -53,8 +54,83 @@ object TotpExtensionVerifier {
         TotpAction.RewardDailyQuota(0)
     )
 
-    private const val STEP_SECONDS = 300L
+    const val STEP_SECONDS = 300L
     private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+    /**
+     * 纯 JVM 有序按时间步防重放账本（修复旧版 StringSet 满 64 条无序删 first() 误淘汰当前有效窗令牌的漏洞）：
+     * - 每次校验前仅清理 tokenStep < currentStep - 2 的已彻底过期记录；
+     * - 处于 [currentStep - 1, currentStep + 1] 有效验证窗内的已消费令牌绝对不会因容量被淘汰；
+     * - 同步原子校验并记录，序列化为确定性 JSON 数组保存。
+     */
+    class ReplayLedger(initialTokens: Iterable<String> = emptyList()) {
+        private val lock = Any()
+        private val consumed = LinkedHashSet<String>().apply {
+            initialTokens.forEach { t ->
+                val clean = t.trim()
+                if (clean.isNotEmpty()) add(clean)
+            }
+        }
+
+        fun insertRawTokenForTest(token: String) = synchronized(lock) {
+            if (token.isNotBlank()) consumed.add(token.trim())
+        }
+
+        fun snapshot(): Set<String> = synchronized(lock) {
+            LinkedHashSet(consumed)
+        }
+
+        fun pruneExpired(nowEpochSec: Long) = synchronized(lock) {
+            pruneExpiredLocked(nowEpochSec / STEP_SECONDS)
+        }
+
+        fun verifyAndConsume(
+            secret: String,
+            inputCode: String,
+            nowEpochSec: Long
+        ): TotpAction? = synchronized(lock) {
+            val currentStep = nowEpochSec / STEP_SECONDS
+            pruneExpiredLocked(currentStep)
+            val matched = verifyActionCode(secret, inputCode, nowEpochSec, consumed) ?: return null
+            val (action, replayToken) = matched
+            if (!consumed.add(replayToken)) return null
+            action
+        }
+
+        private fun pruneExpiredLocked(currentStep: Long) {
+            val minKeepStep = currentStep - 2L
+            val iter = consumed.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                val stepPart = entry.substringBefore(':', "")
+                val tokenStep = stepPart.toLongOrNull()
+                if (tokenStep == null || tokenStep < minKeepStep) {
+                    iter.remove()
+                }
+            }
+        }
+
+        fun toJsonArrayString(): String = synchronized(lock) {
+            MiniJson.encodeStringArray(consumed)
+        }
+
+        companion object {
+            fun fromJsonOrLegacySet(rawJson: String?, legacySet: Set<String>? = null): ReplayLedger {
+                val merged = LinkedHashSet<String>()
+                legacySet?.forEach { if (it.isNotBlank()) merged.add(it.trim()) }
+                if (!rawJson.isNullOrBlank()) {
+                    val arr = MiniJson.parseArray(rawJson)
+                    if (arr != null) {
+                        for (elem in arr) {
+                            val v = (elem as? String)?.trim().orEmpty()
+                            if (v.isNotEmpty()) merged.add(v)
+                        }
+                    }
+                }
+                return ReplayLedger(merged)
+            }
+        }
+    }
 
     fun generateRandomSecret(length: Int = 16): String {
         val rng = SecureRandom()

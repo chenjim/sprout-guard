@@ -10,12 +10,13 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.net.ssl.SSLSocketFactory
 
 /**
- * 后台轻量级 MQTT 3.1.1 可插拔公网远程客户端：
- * - 支持 TLS(8883) / TCP(1883)，自动保活心跳（45s）与指数退避断线重连；
- * - 收到加密指令后用家长 PIN 哈希 + channelKey 派生密钥验签解密，复用 RemoteRpcEngine 执行并加密回传结果。
+ * 后台轻量级 MQTT 3.1.1 可插拔公网远程客户端（VULN-09 / VULN-10 / VULN-11 加固版）：
+ * - TLS(8883) 强制通过 VerifiedTlsSocketFactory 执行 HTTPS 端点域名校验与显式 SNI；
+ * - 采用 Protocol v2 方向子密钥隔离（c2s / s2c）与完整上下文绑定（cmdTopic + reqId + seq）；
+ * - 结合 PolicyStore 持久化滑动窗口防跨重启重放与幂等重复执行；
+ * - 采用非阻塞令牌桶限流抗 DoS（垃圾报文仅限流丢弃并节流告警，绝不断开合法 MQTT 连接），支持 PairedRemoteGrant 独立单点冻结。
  */
 class MqttRemoteClient(private val appContext: Context) {
 
@@ -34,8 +35,7 @@ class MqttRemoteClient(private val appContext: Context) {
     var activeConfigSignature: String = ""
         private set
 
-    private var lastProcessedTsMs: Long = 0L
-    private val bruteForceGuard = MqttBruteForceGuard()
+    private val rateGuard = MqttBruteForceGuard()
 
     fun isRunning(): Boolean = running.get()
 
@@ -77,27 +77,16 @@ class MqttRemoteClient(private val appContext: Context) {
                 break
             }
             activeConfigSignature = "${cfg.host}:${cfg.tcpPort}:${cfg.cmdTopic()}:${cfg.e2eeKeyHex}"
-            val nowMs = System.currentTimeMillis()
-            if (bruteForceGuard.isLockedOut(nowMs)) {
-                isConnected = false
-                val remainSec = bruteForceGuard.remainingLockoutSec(nowMs)
-                lastStatusText = "防爆破静默锁定中（剩余 ${remainSec}s）"
-                try {
-                    Thread.sleep(minOf(remainSec * 1000L, 15_000L))
-                } catch (_: InterruptedException) {
-                    break
-                }
-                continue
-            }
 
             try {
                 lastStatusText = "正在连接 ${cfg.host}:${cfg.tcpPort}..."
                 val sock: Socket = if (cfg.useTls) {
-                    val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                    factory.createSocket().apply {
-                        connect(InetSocketAddress(cfg.host, cfg.tcpPort), 10_000)
-                        soTimeout = 25_000
-                    }
+                    VerifiedTlsSocketFactory.connectTls(
+                        host = cfg.host,
+                        port = cfg.tcpPort,
+                        connectTimeoutMs = 10_000,
+                        readTimeoutMs = 25_000
+                    )
                 } else {
                     Socket().apply {
                         connect(InetSocketAddress(cfg.host, cfg.tcpPort), 10_000)
@@ -133,18 +122,13 @@ class MqttRemoteClient(private val appContext: Context) {
                     val pkt = try {
                         MqttPacketCodec.readPacket(input)
                     } catch (_: java.net.SocketTimeoutException) {
-                        // 超时用于定期发 PINGREQ，不是断线
                         continue
                     } ?: break
 
                     if (pkt.type == MqttPacketCodec.TYPE_PUBLISH) {
                         val msg = MqttPacketCodec.decodePublish(pkt)
                         if (msg != null && msg.topic == cfg.cmdTopic()) {
-                            val tripped = handleEncryptedCommand(cfg, msg.payloadUtf8, out)
-                            if (tripped) {
-                                // 触发 5 次非法密文熔断：立刻断开 MQTT 连接进入 10 分钟静默锁定
-                                break
-                            }
+                            handleEncryptedCommand(msg.payloadUtf8, out)
                         }
                     }
                 }
@@ -167,62 +151,103 @@ class MqttRemoteClient(private val appContext: Context) {
         }
     }
 
-    /** 处理加密指令；返回 true 表示触发了 5 次非法密文熔断需要立即断连 */
-    private fun handleEncryptedCommand(cfg: MqttRemoteConfig, rawPayload: String, out: OutputStream): Boolean {
+    private fun handleEncryptedCommand(rawPayload: String, out: OutputStream) {
+        if (rawPayload.length > 32 * 1024) return
         val nowMs = System.currentTimeMillis()
-        if (bruteForceGuard.isLockedOut(nowMs)) return true
-
-        val latestCfg = PolicyStore.get(appContext).getMqttRemoteConfig()
-        if (!latestCfg.hasHardenedPassphrase()) return false
-        val e2eeKey: ByteArray = LanRemoteCrypto.hexToBytes(latestCfg.e2eeKeyHex) ?: return false
-
-        val reqObj = runCatching { JSONObject(rawPayload) }.getOrNull() ?: return false
-        val reqId = reqObj.optString("reqId", "")
-        val env = LanRemoteCrypto.EncryptedEnvelope(
-            ivHex = reqObj.optString("iv", ""),
-            seq = reqObj.optLong("seq", 0L),
-            ctHex = reqObj.optString("ct", ""),
-            macHex = reqObj.optString("mac", "")
-        )
-        // 严格防重放：要求 seq（毫秒时间戳）严格递增且在当前时间 ±180 秒内（容忍电脑与平板轻微时钟偏差）
-        if (env.seq <= lastProcessedTsMs || kotlin.math.abs(nowMs - env.seq) > 180_000L) {
-            return false
+        // 非阻塞令牌桶限流：超出每秒 5 次直接丢弃，绝不断开合法 MQTT 连接
+        if (!rateGuard.tryAcquireVerifyPermit(nowMs)) {
+            maybeEmitAnomalyAlert(nowMs)
+            return
         }
-        val plaintext = LanRemoteCrypto.decrypt(e2eeKey, env)
+
+        val store = PolicyStore.get(appContext)
+        val latestCfg = store.getMqttRemoteConfig()
+        val reqObj = runCatching { JSONObject(rawPayload) }.getOrNull() ?: return
+        val env = LanRemoteCrypto.EnvelopeV2.fromJson(reqObj) ?: run {
+            maybeEmitAnomalyAlert(nowMs)
+            return
+        }
+
+        // 先做无副作用滑动窗口与去重预检（防未认证报文污染去重表）
+        if (!store.canAcceptMqttRequest(env.reqId, env.seq, nowMs)) {
+            return
+        }
+
+        val gid = reqObj.optString("gid", "").trim().lowercase()
+        val rootKey: ByteArray = if (gid.isNotEmpty()) {
+            if (rateGuard.isGrantFrozen(gid, nowMs)) return
+            val grant = store.findValidPairedRemoteGrant(gid, nowMs / 1000L) ?: run {
+                maybeEmitAnomalyAlert(nowMs)
+                return
+            }
+            LanRemoteCrypto.hexToBytes(grant.grantKeyHex) ?: return
+        } else {
+            if (!latestCfg.hasHardenedPassphrase()) return
+            LanRemoteCrypto.hexToBytes(latestCfg.e2eeKeyHex) ?: return
+        }
+
+        val cmdTopic = latestCfg.cmdTopic()
+        val plaintext = LanRemoteCrypto.decryptV2(
+            rootKey = rootKey,
+            expectedDirection = LanRemoteCrypto.DIR_C2S,
+            expectedContextId = cmdTopic,
+            envelope = env
+        )
         if (plaintext == null) {
-            val tripped = bruteForceGuard.recordFailure(nowMs)
-            if (tripped) {
+            if (gid.isNotEmpty() && rateGuard.recordGrantFailure(gid, nowMs)) {
                 AuditLogStore.get(appContext).logEvent(
                     AuditEventType.PIN_FAIL,
-                    "公网远程通道触发防爆破熔断",
-                    "连续收到 5 次非法密文，已自动断开 MQTT 并静默锁定 10 分钟"
+                    "公网扫码授权客户端触发独立冻结",
+                    "grantId=$gid 连续验签失败，已单独冻结 10 分钟（不影响主口令通道）"
                 )
                 WeChatOfficialPushClient.sendSecurityAlertAsync(
                     appContext,
-                    alertKey = "mqtt_brute_force_tripped",
-                    title = "公网远程通道触发防爆破熔断",
-                    detail = "连续收到 5 次非法密文，已自动断开公网 MQTT 并静默锁定 10 分钟"
+                    alertKey = "mqtt_grant_frozen_$gid",
+                    title = "远程扫码授权客户端异常已冻结",
+                    detail = "授权 ID ($gid) 连续收到非法密文，已单独冻结 10 分钟，主远程通道保持正常在线"
                 )
-                return true
             }
-            return false
+            maybeEmitAnomalyAlert(nowMs)
+            return
         }
-        bruteForceGuard.recordSuccess()
-        lastProcessedTsMs = env.seq
+
+        if (gid.isNotEmpty()) {
+            rateGuard.recordGrantSuccess(gid)
+        }
+
+        // 验签通过后原子写入持久化去重窗口（跨进程重启同样防重放）
+        if (!store.recordAcceptedMqttRequest(env.reqId, env.seq, nowMs)) {
+            return
+        }
 
         val resultJson = RemoteRpcEngine.execute(appContext, plaintext)
-        val respEnv = LanRemoteCrypto.encrypt(e2eeKey, resultJson, env.seq)
-        val wrapper = JSONObject().apply {
-            put("reqId", reqId)
-            put("iv", respEnv.ivHex)
-            put("seq", respEnv.seq)
-            put("ct", respEnv.ctHex)
-            put("mac", respEnv.macHex)
-        }.toString()
+        val respEnv = LanRemoteCrypto.encryptV2(
+            rootKey = rootKey,
+            direction = LanRemoteCrypto.DIR_S2C,
+            contextId = cmdTopic,
+            reqId = env.reqId,
+            seq = env.seq,
+            plaintextUtf8 = resultJson
+        )
         runCatching {
-            writeSync(out, MqttPacketCodec.encodePublish(latestCfg.respTopic(), wrapper))
+            writeSync(out, MqttPacketCodec.encodePublish(latestCfg.respTopic(), respEnv.toJson().toString()))
         }
-        return false
+    }
+
+    private fun maybeEmitAnomalyAlert(nowMs: Long) {
+        if (rateGuard.recordAnomalyAndShouldAlert(nowMs)) {
+            AuditLogStore.get(appContext).logEvent(
+                AuditEventType.PIN_FAIL,
+                "公网远程通道检测到高频异常报文",
+                "1 分钟内已自动限流丢弃超过 30 条非法报文，MQTT 长连接保持正常可用"
+            )
+            WeChatOfficialPushClient.sendSecurityAlertAsync(
+                appContext,
+                alertKey = "mqtt_rate_limit_alert",
+                title = "公网远程通道拦截到异常流量",
+                detail = "1 分钟内已自动限流丢弃超过 30 条非法密文报文，设备远程通道保持正常在线"
+            )
+        }
     }
 
     @Synchronized

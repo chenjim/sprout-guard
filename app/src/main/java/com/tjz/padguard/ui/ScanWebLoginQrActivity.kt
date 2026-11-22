@@ -31,19 +31,24 @@ import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.remote.LanRemoteCrypto
 import com.tjz.padguard.remote.LanRemoteServer
+import com.tjz.padguard.remote.MqttRemoteConfig
 import com.tjz.padguard.remote.MqttRemoteWebExporter
 import com.tjz.padguard.remote.ReverseQrPairingProtocol
+import com.tjz.padguard.security.ParentSessionGuard
+import com.tjz.padguard.service.UsageMonitorService
 import com.tjz.padguard.updater.SilentApkUpdater
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 反向扫码授权页：家长在电脑浏览器打开远程控制台后，用平板/孩子手机扫描电脑屏幕上的临时配对二维码，
- * 一键把本设备加密配对参数推送给电脑端（零复制粘贴、不含明文口令）。
+ * 签发可单点撤销、7 天自动过期的独立短期授权记录（PairedRemoteGrant），绝不下发主 e2eeKeyHex。
  */
 class ScanWebLoginQrActivity : AppCompatActivity() {
 
+    private lateinit var sessionGuard: ParentSessionGuard
     private lateinit var previewView: PreviewView
     private lateinit var tvStatus: TextView
     private val cameraExecutor = Executors.newSingleThreadExecutor()
@@ -63,6 +68,9 @@ class ScanWebLoginQrActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        sessionGuard = ParentSessionGuard(this).also { it.onCreate() }
+        if (isFinishing) return
+
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density + 0.5f).toInt()
 
@@ -152,6 +160,21 @@ class ScanWebLoginQrActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::sessionGuard.isInitialized && sessionGuard.onResume()) return
+    }
+
+    override fun onPause() {
+        if (::sessionGuard.isInitialized) sessionGuard.onPause()
+        super.onPause()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (::sessionGuard.isInitialized) sessionGuard.onUserInteraction()
+    }
+
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
@@ -196,7 +219,8 @@ class ScanWebLoginQrActivity : AppCompatActivity() {
             val bitmap = BinaryBitmap(HybridBinarizer(source))
             val result = runCatching { qrReader.decode(bitmap) }.getOrNull() ?: return
             qrReader.reset()
-            val req = ReverseQrPairingProtocol.parsePairingQr(result.text) ?: return
+            val configuredHost = PolicyStore.get(this).getMqttRemoteConfig().host
+            val req = ReverseQrPairingProtocol.parsePairingQr(result.text, configuredHost) ?: return
             if (handled.compareAndSet(false, true)) {
                 runOnUiThread { confirmAndPushPairing(req) }
             }
@@ -208,28 +232,24 @@ class ScanWebLoginQrActivity : AppCompatActivity() {
     private fun confirmAndPushPairing(req: ReverseQrPairingProtocol.WebPairingRequest) {
         tvStatus.text = "已识别电脑配对二维码，等待确认..."
         AlertDialog.Builder(this)
-            .setTitle("授权电脑网页免密登录本设备？")
-            .setMessage("确认后将通过一次性 256-bit 加密通道把本设备的远程连接授权推送给该电脑浏览器，电脑端将自动进入控制台（无需手动输入 12 位口令）。")
+            .setTitle("授权电脑网页短期免密登录？")
+            .setMessage("确认后将为该浏览器签发独立的 7 天短期授权凭证（不下发主远程密钥，随时可在高级远程设置中单点撤销），并通过强校验 TLS 加密通道推送给电脑端。")
             .setCancelable(false)
             .setPositiveButton("确认授权登录") { _, _ ->
-                tvStatus.text = "正在通过加密通道授权电脑登录..."
+                tvStatus.text = "正在通过强校验 TLS 加密通道授权电脑登录..."
                 val store = PolicyStore.get(this)
                 var mqttCfg = store.getMqttRemoteConfig()
                 var changed = false
-                if (!store.lanRemoteEnabled) {
-                    store.lanRemoteEnabled = true
-                    changed = true
-                }
                 if (!mqttCfg.enabled) {
                     mqttCfg = mqttCfg.copy(enabled = true)
                     changed = true
                 }
                 if (!mqttCfg.hasHardenedPassphrase()) {
-                    val autoPass = com.tjz.padguard.remote.MqttRemoteConfig.generateStrongPassphrase(12)
-                    val ck = mqttCfg.channelKey.ifBlank { com.tjz.padguard.remote.MqttRemoteConfig.generateChannelKey256Hex() }
-                    val salt = mqttCfg.passphraseSalt.ifBlank { com.tjz.padguard.remote.LanRemoteCrypto.randomHex(16) }
-                    val keyHex = com.tjz.padguard.remote.LanRemoteCrypto.bytesToHex(
-                        com.tjz.padguard.remote.MqttRemoteConfig.deriveHardenedE2eeKey(autoPass, salt, ck, mqttCfg.kdfIterations)
+                    val autoPass = MqttRemoteConfig.generateStrongPassphrase(12)
+                    val ck = mqttCfg.channelKey.ifBlank { MqttRemoteConfig.generateChannelKey256Hex() }
+                    val salt = mqttCfg.passphraseSalt.ifBlank { LanRemoteCrypto.randomHex(16) }
+                    val keyHex = LanRemoteCrypto.bytesToHex(
+                        MqttRemoteConfig.deriveHardenedE2eeKey(autoPass, salt, ck, mqttCfg.kdfIterations)
                     )
                     mqttCfg = mqttCfg.copy(
                         channelKey = ck,
@@ -241,14 +261,21 @@ class ScanWebLoginQrActivity : AppCompatActivity() {
                 }
                 if (changed) {
                     store.saveMqttRemoteConfig(mqttCfg)
-                    com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
+                    UsageMonitorService.syncLanRemoteServer(this)
                 }
+                val grant = store.issuePairedRemoteGrant(deviceLabel = "电脑扫码浏览器")
                 val salt = store.getPinSaltAndHash()?.first.orEmpty()
                 val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
-                val primaryIp = LanRemoteServer.listLocalAccessIps().firstOrNull()?.second
+                val primaryIp = if (store.lanRemoteEnabled) {
+                    LanRemoteServer.listLocalAccessIps().firstOrNull()?.second
+                } else {
+                    null
+                }
                 val lanUrl = if (primaryIp != null) {
                     "http://$primaryIp:${store.lanRemotePort}/#k=${store.getLanRemoteSecret()}"
-                } else ""
+                } else {
+                    ""
+                }
                 val cfgJson = MqttRemoteWebExporter.buildOnlineConfigJson(
                     cfg = mqttCfg,
                     pinSalt = salt,
@@ -257,7 +284,7 @@ class ScanWebLoginQrActivity : AppCompatActivity() {
                     appVersion = "v$verName",
                     versionCode = verCode,
                     lanUrl = lanUrl,
-                    sessionKeyHex = mqttCfg.e2eeKeyHex
+                    grant = grant
                 )
                 val env = ReverseQrPairingProtocol.buildEncryptedPairingEnvelope(req, cfgJson)
                 if (env == null) {
@@ -271,10 +298,10 @@ class ScanWebLoginQrActivity : AppCompatActivity() {
                         if (res.isSuccess) {
                             AuditLogStore.get(this).logEvent(
                                 AuditEventType.POLICY_CHANGE,
-                                "反向扫码授权电脑网页免密登录",
-                                "已通过一次性加密通道推送设备授权"
+                                "反向扫码签发电脑短期远程授权",
+                                "grantId=${grant.grantId}（7天有效，可在高级远程设置随时撤销）"
                             )
-                            Toast.makeText(this, "已授权电脑网页免密登录！电脑将自动进入控制台", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, "已签发短期授权！电脑端将自动进入控制台", Toast.LENGTH_LONG).show()
                             finish()
                         } else {
                             tvStatus.text = "推送失败，请检查网络后重新扫码"
@@ -292,6 +319,7 @@ class ScanWebLoginQrActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::sessionGuard.isInitialized) sessionGuard.onDestroy()
         cameraExecutor.shutdown()
         super.onDestroy()
     }

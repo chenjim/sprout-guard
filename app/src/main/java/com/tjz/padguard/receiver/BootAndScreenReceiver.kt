@@ -25,7 +25,7 @@ class BootAndScreenReceiver : BroadcastReceiver() {
                 runCatching {
                     File(context.filesDir, "padguard_update/update.apk").delete()
                 }
-                KioskController.isParentSessionActive = false
+                KioskController.revokeParentSession()
                 KioskController.syncEnforcementPolicies(context)
                 UsageMonitorService.start(context, forceRelockLauncher = isLocked)
                 if (isLocked) {

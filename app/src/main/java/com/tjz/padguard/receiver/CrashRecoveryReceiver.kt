@@ -24,7 +24,7 @@ class CrashRecoveryReceiver : BroadcastReceiver() {
                 return
             }
             val isLocked = PolicyStore.get(context).isKioskLockedMode
-            KioskController.isParentSessionActive = false
+            KioskController.revokeParentSession()
             KioskController.syncEnforcementPolicies(context)
             UsageMonitorService.start(context, forceRelockLauncher = isLocked)
             if (isLocked) {

@@ -2,6 +2,13 @@
 
 本文件由 CI 在发版时自动解析并同步到下载门户的 `history.json` 与 `version.json`。新增版本时按 `## [x.y.z] - YYYY-MM-DD` 格式追加在顶部即可；若未手动编写，CI 将自动提取非 Merge 提交标题作为更新摘要。
 
+## [3.26.1] - 2026-11-22
+- 全面完成安全审计深度加固（VULN-01 ~ VULN-14）：
+  - **本机核心管控与会话状态机**：修复单应用专注击穿整机停用锁问题（`DeviceFrozen` 最高一票否决）；重构纯 JVM `ParentAuthSessionManager`（`credentialEpoch` 凭证纪元、空闲 5m / 硬上限 20m / 系统设置 3m 受限宽限、禁止页面重建续期、8 类高危操作强制 60s 密码二次重验、改密立即吊销远控会话）
+  - **白名单收口、紧急呼叫与活体追踪**：抽离 `EssentialPackagePolicy` 彻底移除包名子串放行并强校验系统签名；补齐系统拨号器 LockTask 白名单与急救恢复页 90s 防抢焦窗口；`FaceLivenessVerifier` 严格绑定单一 `trackingId`、多人/丢脸/姿态超界/比对失败立即清零活体并增加失败熔断
+  - **远控前端隔离、Split-Secret 与协议 v2**：三处远控端与官网生成器全面改用安全 DOM 构建与 CSP、移除 `Math.random` 回退、校验私网/Tailscale `lanUrl`；配对链接 `#cfg=` 不再携带长期根密钥（反向扫码签发 7 天可单点撤销的 `PairedRemoteGrant`，局域网监听默认关闭）；新增 `VerifiedTlsSocketFactory` 强制 SNI + HTTPS 域名校验；加密信封升级 Protocol v2（方向密钥分离 + 完整上下文 AAD + 持久化防重放）与非阻塞令牌桶限流抗 DoS
+  - **TOTP、OTA、配置导入与构建隔离**：TOTP 按时间步精准清理防误删、离线导出改用独立 12 位口令 + PBKDF2 15 万轮；OTA 全跳强制 HTTPS、强校验 64 位 SHA-256 与包签名、升级备份迁入私有目录并新增轻量模式防调表告警；构建按需挂载签名、移除硬编码回退密码并收窄 R8 keep 规则
+
 ## [3.26.0] - 2026-11-22
 - 全面升级为**腾讯官方零服务器双通道微信推送**（移除不再支持微信内看正文的第三方 WxPusher）：
   - **方案 A（推荐主力）微信公众平台官方测试号**：平板直连 `api.weixin.qq.com`（`stable_token` 多设备不互顶、每日 10 万免费额度、原生微信卡片直跳远程控制台），支持平板出码扫码自动抓回 OpenID 与「一键同步已关注家长」、自动匹配模板 ID；支持通过 GitLab CI 变量 `WECHAT_SANDBOX_APP_ID` / `WECHAT_SANDBOX_APP_SECRET` 编译期 XOR 混淆注入

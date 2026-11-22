@@ -2,24 +2,35 @@ package com.tjz.padguard.remote
 
 import android.content.Context
 import android.os.Build
+import com.tjz.padguard.audit.AuditEventType
+import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 极轻零依赖内嵌局域网 / Tailscale HTTP 服务器：
- * - 监听 0.0.0.0:8765，天然同时支持家庭 Wi-Fi 局域网与 Tailscale / EasyTier 虚拟内网
- * - 全部敏感交互均通过 LanRemoteCrypto 做应用层端到端加密，零证书红屏警告
+ * 极轻零依赖内嵌局域网 / Tailscale HTTP 服务器（VULN-03 / VULN-10 / VULN-11 加固版）：
+ * - 默认关闭（仅当家长显式开启手机远程控制时启动）；
+ * - 使用有界线程池（2..6 线程 + 16 队列）与单连接 6s 硬截止时间，彻底防止慢速连接耗尽线程/FD；
+ * - challenges（上限 64）与 sessions（上限 8）有界 LRU/FIFO 淘汰，修改密码或重置密钥立即清空全部会话；
+ * - /api/login 统一接入 5 次错误锁定 60 秒防爆破并触发微信安全告警；
+ * - /api/rpc 升级为 Protocol v2 方向子密钥分离 + sessionId/reqId/seq 完整 AAD 绑定。
  */
 class LanRemoteServer(private val appContext: Context) {
 
@@ -31,26 +42,44 @@ class LanRemoteServer(private val appContext: Context) {
     private var workerPool: ExecutorService? = null
     private var acceptThread: Thread? = null
 
-    private val challenges = ConcurrentHashMap<String, ChallengeEntry>()
-    private val sessions = ConcurrentHashMap<String, SessionEntry>()
+    private val stateLock = Any()
+    private val challenges = LinkedHashMap<String, ChallengeEntry>()
+    private val sessions = LinkedHashMap<String, SessionEntry>()
 
     fun isRunning(): Boolean = running.get()
 
     fun start(port: Int) {
         if (!running.compareAndSet(false, true)) return
-        workerPool = Executors.newCachedThreadPool()
+        activeInstance = this
+        val threadSeq = AtomicInteger(1)
+        val factory = ThreadFactory { r ->
+            Thread(r, "SproutGuard-LanWorker-${threadSeq.getAndIncrement()}").apply { isDaemon = true }
+        }
+        val pool = ThreadPoolExecutor(
+            2,
+            6,
+            30L,
+            TimeUnit.SECONDS,
+            ArrayBlockingQueue(16),
+            factory
+        )
+        workerPool = pool
         acceptThread = Thread {
             runCatching {
                 val ss = ServerSocket(port)
                 serverSocket = ss
                 while (running.get() && !ss.isClosed) {
                     val client = runCatching { ss.accept() }.getOrNull() ?: break
-                    workerPool?.execute { handleClient(client) }
+                    try {
+                        pool.execute { handleClient(client) }
+                    } catch (_: RejectedExecutionException) {
+                        runCatching { client.close() }
+                    }
                 }
             }
             running.set(false)
         }.apply {
-            name = "SproutGuard-LanRemote"
+            name = "SproutGuard-LanAccept"
             isDaemon = true
             start()
         }
@@ -58,19 +87,29 @@ class LanRemoteServer(private val appContext: Context) {
 
     fun stop() {
         running.set(false)
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         runCatching { serverSocket?.close() }
         serverSocket = null
         runCatching { workerPool?.shutdownNow() }
         workerPool = null
-        challenges.clear()
-        sessions.clear()
+        clearSessions()
+    }
+
+    fun clearSessions() {
+        synchronized(stateLock) {
+            challenges.clear()
+            sessions.clear()
+        }
     }
 
     private fun handleClient(socket: Socket) {
         socket.use { s ->
-            s.soTimeout = 8000
+            s.soTimeout = SOCKET_SO_TIMEOUT_MS
+            val deadlineNano = System.nanoTime() + CONNECTION_DEADLINE_NS
             val input = BufferedInputStream(s.getInputStream())
-            val headerBytes = readUntilHeadersEnd(input) ?: return
+            val headerBytes = readUntilHeadersEnd(input, deadlineNano) ?: return
             val headerText = String(headerBytes, StandardCharsets.ISO_8859_1)
             val lines = headerText.split("\r\n")
             if (lines.isEmpty()) return
@@ -87,8 +126,12 @@ class LanRemoteServer(private val appContext: Context) {
                 }
             }
 
-            val contentLen = (headers["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 256 * 1024)
-            val bodyBytes = if (contentLen > 0) readExact(input, contentLen) else ByteArray(0)
+            val contentLen = (headers["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, MAX_BODY_BYTES)
+            val bodyBytes = if (contentLen > 0) {
+                readExactWithDeadline(input, contentLen, deadlineNano) ?: return
+            } else {
+                ByteArray(0)
+            }
             val bodyStr = String(bodyBytes, StandardCharsets.UTF_8)
 
             val (status, contentType, respBody) = when {
@@ -105,7 +148,7 @@ class LanRemoteServer(private val appContext: Context) {
                     Triple("200 OK", "application/json; charset=utf-8", handleLogin(bodyStr))
                 }
                 method == "POST" && path == "/api/rpc" -> {
-                    val sid = headers["x-session-id"].orEmpty()
+                    val sid = headers["x-session-id"].orEmpty().trim()
                     Triple("200 OK", "application/json; charset=utf-8", handleRpc(sid, bodyStr))
                 }
                 else -> Triple("404 Not Found", "text/plain; charset=utf-8", "Not Found")
@@ -116,6 +159,7 @@ class LanRemoteServer(private val appContext: Context) {
             val head = "HTTP/1.1 $status\r\n" +
                 "Content-Type: $contentType\r\n" +
                 "Content-Length: ${respBytes.size}\r\n" +
+                "X-Content-Type-Options: nosniff\r\n" +
                 "Cache-Control: no-store\r\n" +
                 "Connection: close\r\n\r\n"
             out.write(head.toByteArray(StandardCharsets.ISO_8859_1))
@@ -143,11 +187,20 @@ class LanRemoteServer(private val appContext: Context) {
 
     private fun handleChallenge(): String {
         val now = System.currentTimeMillis()
-        challenges.entries.removeIf { it.value.expiresAtMs < now }
         val store = PolicyStore.get(appContext)
         val saltAndHash = store.getPinSaltAndHash()
         val nonce = LanRemoteCrypto.randomHex(16)
-        challenges[nonce] = ChallengeEntry(nonce, now + 60_000L)
+        synchronized(stateLock) {
+            val iter = challenges.entries.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().value.expiresAtMs < now) iter.remove()
+            }
+            while (challenges.size >= MAX_CHALLENGES) {
+                val oldestKey = challenges.keys.firstOrNull() ?: break
+                challenges.remove(oldestKey)
+            }
+            challenges[nonce] = ChallengeEntry(nonce, now + 60_000L)
+        }
         return JSONObject().apply {
             put("nonce", nonce)
             put("pinConfigured", saltAndHash != null)
@@ -159,27 +212,72 @@ class LanRemoteServer(private val appContext: Context) {
     private fun handleLogin(body: String): String {
         val req = runCatching { JSONObject(body) }.getOrNull()
             ?: return """{"ok":false,"error":"请求格式错误"}"""
-        val nonce = req.optString("nonce", "")
-        val proof = req.optString("proof", "")
-        val entry = challenges.remove(nonce)
-        if (entry == null || entry.expiresAtMs < System.currentTimeMillis()) {
+        val nonce = req.optString("nonce", "").trim()
+        val proof = req.optString("proof", "").trim()
+        val nowMs = System.currentTimeMillis()
+        val entry = synchronized(stateLock) {
+            challenges.remove(nonce)
+        }
+        if (entry == null || entry.expiresAtMs < nowMs) {
             return """{"ok":false,"error":"登录挑战已过期，请重试"}"""
         }
         val store = PolicyStore.get(appContext)
-        val (_, expectedPinHash) = store.getPinSaltAndHash()
+        val saltAndHash = store.getPinSaltAndHash()
             ?: return """{"ok":false,"error":"设备尚未设置家长密码"}"""
-        val lanSecret = store.getLanRemoteSecret()
-        val expectedProof = LanRemoteCrypto.computeLoginProof(expectedPinHash, nonce, lanSecret)
-        if (!LanRemoteCrypto.constantTimeEquals(expectedProof, proof)) {
-            return """{"ok":false,"error":"家长密码或访问密钥错误"}"""
+
+        when (val outcome = store.verifyLanLoginProofWithLockout(nonce, proof, nowMs / 1000L)) {
+            is PinVerifyOutcome.LockedOut -> {
+                AuditLogStore.get(appContext).logEvent(
+                    AuditEventType.PIN_FAIL,
+                    "局域网远程登录连错已锁定",
+                    "剩余冷却 ${outcome.remainingSec} 秒"
+                )
+                WeChatOfficialPushClient.sendSecurityAlertAsync(
+                    appContext,
+                    alertKey = "lan_login_lockout",
+                    title = "局域网远程控制台登录连错锁定",
+                    detail = "检测到局域网 /api/login 连续密码或密钥错误，已自动锁定 ${outcome.remainingSec} 秒"
+                )
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "连续验证失败过多，请 ${outcome.remainingSec} 秒后再试")
+                }.toString()
+            }
+            is PinVerifyOutcome.Invalid -> {
+                AuditLogStore.get(appContext).logEvent(
+                    AuditEventType.PIN_FAIL,
+                    "局域网远程登录验证失败",
+                    "剩余机会 ${outcome.remainingAttempts} 次"
+                )
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "家长密码或访问密钥错误（还可重试 ${outcome.remainingAttempts} 次）")
+                }.toString()
+            }
+            is PinVerifyOutcome.Success -> Unit
         }
+
         val sessionId = LanRemoteCrypto.randomHex(16)
-        val sessionKey = LanRemoteCrypto.deriveSessionKey(expectedPinHash, nonce, lanSecret)
-        sessions[sessionId] = SessionEntry(
-            sessionKey = sessionKey,
-            lastSeq = 0L,
-            expiresAtMs = System.currentTimeMillis() + 30 * 60 * 1000L
+        val sessionKey = LanRemoteCrypto.deriveSessionKey(
+            saltAndHash.second,
+            nonce,
+            store.getLanRemoteSecret()
         )
+        synchronized(stateLock) {
+            val iter = sessions.entries.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().value.expiresAtMs < nowMs) iter.remove()
+            }
+            while (sessions.size >= MAX_SESSIONS) {
+                val oldestKey = sessions.keys.firstOrNull() ?: break
+                sessions.remove(oldestKey)
+            }
+            sessions[sessionId] = SessionEntry(
+                sessionKey = sessionKey,
+                lastSeq = 0L,
+                expiresAtMs = nowMs + SESSION_TTL_MS
+            )
+        }
         return JSONObject().apply {
             put("ok", true)
             put("sessionId", sessionId)
@@ -187,45 +285,63 @@ class LanRemoteServer(private val appContext: Context) {
     }
 
     private fun handleRpc(sessionId: String, body: String): String {
+        if (sessionId.isEmpty() || sessionId.contains('|')) {
+            return """{"ok":false,"error":"无效会话标识"}"""
+        }
         val now = System.currentTimeMillis()
-        sessions.entries.removeIf { it.value.expiresAtMs < now }
-        val session = sessions[sessionId]
-            ?: return """{"ok":false,"error":"会话已过期，请刷新重新验证"}"""
+        val session = synchronized(stateLock) {
+            val s = sessions[sessionId]
+            if (s != null && s.expiresAtMs < now) {
+                sessions.remove(sessionId)
+                null
+            } else {
+                s
+            }
+        } ?: return """{"ok":false,"error":"会话已过期，请刷新重新验证"}"""
+
         val reqObj = runCatching { JSONObject(body) }.getOrNull()
             ?: return """{"ok":false,"error":"加密请求格式错误"}"""
-        val env = LanRemoteCrypto.EncryptedEnvelope(
-            ivHex = reqObj.optString("iv", ""),
-            seq = reqObj.optLong("seq", -1L),
-            ctHex = reqObj.optString("ct", ""),
-            macHex = reqObj.optString("mac", "")
-        )
+        val env = LanRemoteCrypto.EnvelopeV2.fromJson(reqObj)
+            ?: return """{"ok":false,"error":"加密协议版本不兼容或字段非法，请刷新页面"}"""
+
         synchronized(session) {
             if (env.seq <= session.lastSeq) {
                 return """{"ok":false,"error":"检测到重放请求，已拒绝"}"""
             }
-            val plaintext = LanRemoteCrypto.decrypt(session.sessionKey, env)
-                ?: return """{"ok":false,"error":"密文校验失败，已拒绝"}"""
+            val plaintext = LanRemoteCrypto.decryptV2(
+                rootKey = session.sessionKey,
+                expectedDirection = LanRemoteCrypto.DIR_C2S,
+                expectedContextId = sessionId,
+                envelope = env
+            ) ?: return """{"ok":false,"error":"密文校验失败，已拒绝"}"""
             session.lastSeq = env.seq
 
             val resultJson = RemoteRpcEngine.execute(appContext, plaintext)
-            val respEnv = LanRemoteCrypto.encrypt(session.sessionKey, resultJson, env.seq)
+            val respEnv = LanRemoteCrypto.encryptV2(
+                rootKey = session.sessionKey,
+                direction = LanRemoteCrypto.DIR_S2C,
+                contextId = sessionId,
+                reqId = env.reqId,
+                seq = env.seq,
+                plaintextUtf8 = resultJson
+            )
             return JSONObject().apply {
                 put("ok", true)
-                put("envelope", JSONObject().apply {
-                    put("iv", respEnv.ivHex)
-                    put("seq", respEnv.seq)
-                    put("ct", respEnv.ctHex)
-                    put("mac", respEnv.macHex)
-                })
+                put("envelope", respEnv.toJson())
             }.toString()
         }
     }
 
-    private fun readUntilHeadersEnd(input: BufferedInputStream): ByteArray? {
+    private fun readUntilHeadersEnd(input: BufferedInputStream, deadlineNano: Long): ByteArray? {
         val baos = ByteArrayOutputStream()
         var state = 0
-        while (baos.size() < 16384) {
-            val b = input.read()
+        while (baos.size() < MAX_HEADER_BYTES) {
+            if (System.nanoTime() > deadlineNano) return null
+            val b = try {
+                input.read()
+            } catch (_: IOException) {
+                return null
+            }
             if (b == -1) return null
             baos.write(b)
             state = when (state) {
@@ -239,18 +355,38 @@ class LanRemoteServer(private val appContext: Context) {
         return null
     }
 
-    private fun readExact(input: BufferedInputStream, len: Int): ByteArray {
+    private fun readExactWithDeadline(input: BufferedInputStream, len: Int, deadlineNano: Long): ByteArray? {
         val buf = ByteArray(len)
         var offset = 0
         while (offset < len) {
-            val n = input.read(buf, offset, len - offset)
-            if (n <= 0) break
+            if (System.nanoTime() > deadlineNano) return null
+            val n = try {
+                input.read(buf, offset, len - offset)
+            } catch (_: IOException) {
+                return null
+            }
+            if (n <= 0) return null
             offset += n
         }
-        return if (offset == len) buf else buf.copyOf(offset)
+        return buf
     }
 
     companion object {
+        private const val SOCKET_SO_TIMEOUT_MS = 5_000
+        private const val CONNECTION_DEADLINE_NS = 6_000_000_000L
+        private const val MAX_HEADER_BYTES = 16 * 1024
+        private const val MAX_BODY_BYTES = 128 * 1024
+        private const val MAX_CHALLENGES = 64
+        private const val MAX_SESSIONS = 8
+        private const val SESSION_TTL_MS = 30 * 60 * 1000L
+
+        @Volatile
+        private var activeInstance: LanRemoteServer? = null
+
+        fun clearAllActiveSessions() {
+            activeInstance?.clearSessions()
+        }
+
         /** 枚举本机可用的局域网 IPv4（含 Tailscale 100.x.y.z 地址） */
         fun listLocalAccessIps(): List<Pair<String, String>> {
             val result = mutableListOf<Pair<String, String>>()

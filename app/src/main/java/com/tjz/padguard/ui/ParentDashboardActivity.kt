@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
@@ -56,6 +57,8 @@ import com.tjz.padguard.policy.TimeWindow
 import com.tjz.padguard.remote.LanRemoteServer
 import com.tjz.padguard.remote.MqttRemoteConfig
 import com.tjz.padguard.remote.MqttRemoteWebExporter
+import com.tjz.padguard.remote.WeChatOfficialPushClient
+import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.security.ParentFaceStore
 import com.tjz.padguard.security.ParentSessionGuard
 import com.tjz.padguard.security.TotpAction
@@ -114,26 +117,6 @@ class ParentDashboardActivity : AppCompatActivity() {
     private var showAdvancedRemote: Boolean = false
     private var showAdvancedSecurity: Boolean = false
     private var showAdvancedMaintenance: Boolean = false
-
-    private var pendingHighRiskPurpose: String = ""
-    private var pendingHighRiskCallback: (() -> Unit)? = null
-
-    private val highRiskFaceVerifyLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val callback = pendingHighRiskCallback
-        val purpose = pendingHighRiskPurpose
-        pendingHighRiskCallback = null
-        pendingHighRiskPurpose = ""
-        when (result.resultCode) {
-            RESULT_OK -> callback?.invoke()
-            FaceAuthActivity.RESULT_FALLBACK_PIN -> {
-                if (callback != null) {
-                    showHighRiskPinDialog(purpose, callback)
-                }
-            }
-        }
-    }
 
     private val exportBackupDocLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -223,6 +206,8 @@ class ParentDashboardActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        sessionGuard = ParentSessionGuard(this).also { it.onCreate() }
+        if (isFinishing) return
         setContentView(R.layout.activity_parent_dashboard)
 
         findViewById<View?>(R.id.llDashboardRoot)?.let { root ->
@@ -230,7 +215,6 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
 
         store = PolicyStore.get(this)
-        sessionGuard = ParentSessionGuard(this).also { it.onCreate() }
 
         llSidebarNav = findViewById(R.id.llSidebarNav)
         tvSidebarVersion = findViewById(R.id.tvSidebarVersion)
@@ -334,7 +318,6 @@ class ParentDashboardActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (sessionGuard.onResume()) return
-        KioskController.isParentSessionActive = true
         renderCurrentSection()
     }
 
@@ -694,7 +677,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             accentRes = tierColorRes,
             addLeftDivider = true
         ) {
-            startActivity(Intent(this, GuardModeGuideActivity::class.java))
+            startInternalParentActivity(Intent(this, GuardModeGuideActivity::class.java))
         }
         llSectionContent.addView(summaryCard)
 
@@ -716,7 +699,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
-                    startActivity(Intent(this@ParentDashboardActivity, GuardModeGuideActivity::class.java))
+                    startInternalParentActivity(Intent(this@ParentDashboardActivity, GuardModeGuideActivity::class.java))
                 }
             }
             val textCol = LinearLayout(this).apply {
@@ -783,7 +766,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
-                    startActivity(Intent(this@ParentDashboardActivity, UsageReportActivity::class.java))
+                    startInternalParentActivity(Intent(this@ParentDashboardActivity, UsageReportActivity::class.java))
                 }
             }
             alertBar.addView(TextView(this).apply {
@@ -805,7 +788,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             subtitle = "每日分类时长、应用明细与安全审计记录",
             trailingText = "${todayEvents.size} 条"
         ) {
-            startActivity(Intent(this, UsageReportActivity::class.java))
+            startInternalParentActivity(Intent(this, UsageReportActivity::class.java))
         }
         addCardActionRow(
             quickCard,
@@ -840,7 +823,12 @@ class ParentDashboardActivity : AppCompatActivity() {
             trailingText = if (remoteReady) "扫码绑定" else "一键开启",
             addTopDivider = true
         ) {
-            showUnifiedRemoteQrFlow()
+            requireHighRiskStepUp(
+                ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                "开启或查看手机远程控制配对码"
+            ) {
+                showUnifiedRemoteQrFlow()
+            }
         }
         val emergencyContacts = store.getEmergencyContacts()
         addCardActionRow(
@@ -1376,42 +1364,68 @@ class ParentDashboardActivity : AppCompatActivity() {
         addCardSwitchRow(
             remoteCard,
             title = "开启手机远程控制",
-            subtitle = "自动启用局域网直连与公网加密双通道，无需分辨网络",
+            subtitle = "启用局域网直连与公网加密双通道（默认关闭，需密码确认开启）",
             checked = remoteOn
         ) { checked ->
-            store.lanRemoteEnabled = checked
-            var nextMqtt = store.getMqttRemoteConfig().copy(enabled = checked)
-            if (checked && !nextMqtt.hasHardenedPassphrase()) {
-                val autoPass = MqttRemoteConfig.generateStrongPassphrase(12)
-                val ck = nextMqtt.channelKey.ifBlank { MqttRemoteConfig.generateChannelKey256Hex() }
-                val salt = nextMqtt.passphraseSalt.ifBlank { com.tjz.padguard.remote.LanRemoteCrypto.randomHex(16) }
-                val keyHex = com.tjz.padguard.remote.LanRemoteCrypto.bytesToHex(
-                    MqttRemoteConfig.deriveHardenedE2eeKey(autoPass, salt, ck, nextMqtt.kdfIterations)
+            if (checked) {
+                renderCurrentSection()
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                    "开启手机远程控制通道"
+                ) {
+                    store.lanRemoteEnabled = true
+                    var nextMqtt = store.getMqttRemoteConfig().copy(enabled = true)
+                    if (!nextMqtt.hasHardenedPassphrase()) {
+                        val autoPass = MqttRemoteConfig.generateStrongPassphrase(12)
+                        val ck = nextMqtt.channelKey.ifBlank { MqttRemoteConfig.generateChannelKey256Hex() }
+                        val salt = nextMqtt.passphraseSalt.ifBlank { com.tjz.padguard.remote.LanRemoteCrypto.randomHex(16) }
+                        val keyHex = com.tjz.padguard.remote.LanRemoteCrypto.bytesToHex(
+                            MqttRemoteConfig.deriveHardenedE2eeKey(autoPass, salt, ck, nextMqtt.kdfIterations)
+                        )
+                        nextMqtt = nextMqtt.copy(channelKey = ck, passphraseSalt = salt, e2eeKeyHex = keyHex, remotePassphrase = autoPass)
+                    }
+                    store.saveMqttRemoteConfig(nextMqtt)
+                    regrantForegroundParentSessionAfterCredentialUpdate()
+                    com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        "开启手机远程控制（双通道）",
+                        "局域网:${store.lanRemotePort} + ${nextMqtt.presetName}"
+                    )
+                    Toast.makeText(
+                        this,
+                        "手机远程控制已开启，点击下方「扫码绑定手机」即可连接",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    renderCurrentSection()
+                }
+            } else {
+                store.lanRemoteEnabled = false
+                val nextMqtt = store.getMqttRemoteConfig().copy(enabled = false)
+                store.saveMqttRemoteConfig(nextMqtt)
+                com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "关闭手机远程控制",
+                    "已停用局域网与公网远程服务"
                 )
-                nextMqtt = nextMqtt.copy(channelKey = ck, passphraseSalt = salt, e2eeKeyHex = keyHex, remotePassphrase = autoPass)
+                Toast.makeText(this, "已关闭手机远程控制", Toast.LENGTH_SHORT).show()
+                renderCurrentSection()
             }
-            store.saveMqttRemoteConfig(nextMqtt)
-            com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
-            AuditLogStore.get(this).logEvent(
-                AuditEventType.POLICY_CHANGE,
-                if (checked) "开启手机远程控制（双通道）" else "关闭手机远程控制",
-                if (checked) "局域网:${store.lanRemotePort} + ${nextMqtt.presetName}" else "已停用局域网与公网远程服务"
-            )
-            Toast.makeText(
-                this,
-                if (checked) "手机远程控制已开启，点击下方「扫码绑定手机」即可连接" else "已关闭手机远程控制",
-                Toast.LENGTH_SHORT
-            ).show()
-            renderCurrentSection()
         }
         addCardActionRow(
             remoteCard,
             title = "扫码绑定手机",
-            subtitle = "用家长手机相机扫一扫即可控制；网页顶部可一键在「局域网直连」与「公网版」间切换",
+            subtitle = "展示配对二维码与 12 位专属口令（配对链接不含长期密钥，安全分离）",
             trailingText = "展示二维码",
             addTopDivider = true
         ) {
-            showUnifiedRemoteQrFlow()
+            requireHighRiskStepUp(
+                ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                "展示手机远程控制配对码与口令"
+            ) {
+                showUnifiedRemoteQrFlow()
+            }
         }
         val wxCfg = store.getWeChatPushConfig()
         addCardActionRow(
@@ -1445,24 +1459,53 @@ class ParentDashboardActivity : AppCompatActivity() {
             addCardActionRow(
                 remoteCard,
                 title = "扫电脑二维码登录",
-                subtitle = "电脑浏览器点「反向扫码登录」后，用本机一扫即可免复制绑定",
+                subtitle = "电脑浏览器点「反向扫码登录」后签发 7 天可单点撤销的短期授权",
                 trailingText = "立即扫码",
                 addTopDivider = true
             ) {
-                startActivity(Intent(this, ScanWebLoginQrActivity::class.java))
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                    "扫电脑二维码签发远程授权"
+                ) {
+                    startInternalParentActivity(Intent(this, ScanWebLoginQrActivity::class.java))
+                }
+            }
+            val activeGrants = store.listPairedRemoteGrants()
+            addCardActionRow(
+                remoteCard,
+                title = "已授权扫码客户端",
+                subtitle = if (activeGrants.isEmpty()) {
+                    "当前无反向扫码短期授权客户端（最多保留 5 台，7 天自动过期）"
+                } else {
+                    "当前有效 ${activeGrants.size} 台 · 点击可单个踢出或一键清空"
+                },
+                trailingText = "${activeGrants.size} 台",
+                addTopDivider = true
+            ) {
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                    "查看或撤销扫码授权客户端"
+                ) {
+                    showManagePairedRemoteGrantsDialog()
+                }
             }
             addCardActionRow(
                 remoteCard,
                 title = "公网远程强口令",
                 subtitle = if (mqttCfg.hasHardenedPassphrase()) {
-                    "已启用 256-bit 密钥 + PBKDF2 15 万轮防穷举 + 5 次错误熔断"
+                    "已启用 256-bit 密钥 + PBKDF2 15 万轮防穷举 + 非阻塞令牌桶限流"
                 } else {
                     "首次扫码将自动生成 12 位随机强口令，也可手动自定义"
                 },
                 trailingText = if (mqttCfg.hasHardenedPassphrase()) "已加固" else "去设置",
                 addTopDivider = true
             ) {
-                showMqttHardenedPassphraseDialog(mqttCfg)
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                    "修改或轮换公网远程强口令"
+                ) {
+                    showMqttHardenedPassphraseDialog(mqttCfg)
+                }
             }
             addCardActionRow(
                 remoteCard,
@@ -1471,7 +1514,12 @@ class ParentDashboardActivity : AppCompatActivity() {
                 trailingText = "配置",
                 addTopDivider = true
             ) {
-                showMqttConfigDialog(mqttCfg)
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                    "修改 MQTT 节点与网址"
+                ) {
+                    showMqttConfigDialog(mqttCfg)
+                }
             }
             val ips = LanRemoteServer.listLocalAccessIps()
             val primaryIp = ips.firstOrNull()?.second
@@ -1479,7 +1527,9 @@ class ParentDashboardActivity : AppCompatActivity() {
             addCardActionRow(
                 remoteCard,
                 title = "局域网地址与附近设备",
-                subtitle = if (primaryIp != null) {
+                subtitle = if (!store.lanRemoteEnabled) {
+                    "局域网远程当前未开启（默认关闭以收敛内网暴露面）"
+                } else if (primaryIp != null) {
                     "http://$primaryIp:${store.lanRemotePort} · 同 Wi-Fi 已发现 ${discoveredPeers.size} 台"
                 } else {
                     "暂未检测到局域网 IP，请确认已连接 Wi-Fi 或 Tailscale"
@@ -1487,7 +1537,12 @@ class ParentDashboardActivity : AppCompatActivity() {
                 trailingText = "查看",
                 addTopDivider = true
             ) {
-                showLanRemoteInfoDialog(ips, store.lanRemotePort, store.getLanRemoteSecret())
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                    "查看或重置局域网访问密钥"
+                ) {
+                    showLanRemoteInfoDialog(ips, store.lanRemotePort, store.getLanRemoteSecret())
+                }
             }
             addCardActionRow(
                 remoteCard,
@@ -1496,17 +1551,23 @@ class ParentDashboardActivity : AppCompatActivity() {
                 trailingText = "导出",
                 addTopDivider = true
             ) {
-                val saltAndHash = store.getPinSaltAndHash()
-                if (saltAndHash == null) {
-                    Toast.makeText(this, "请先设置家长管理密码后再导出远程网页", Toast.LENGTH_LONG).show()
-                } else if (!mqttCfg.hasHardenedPassphrase()) {
-                    Toast.makeText(this, "请先在「扫码绑定手机」中生成 12 位专属远程口令后再导出", Toast.LENGTH_LONG).show()
-                } else {
-                    pendingMqttWebHtml = MqttRemoteWebExporter.buildStandaloneHtml(mqttCfg, saltAndHash.first)
-                    runCatching {
-                        exportMqttHtmlLauncher.launch("青芽守护-公网远程控制台.html")
-                    }.onFailure {
-                        Toast.makeText(this, "无法调起系统保存器：${it.message}", Toast.LENGTH_LONG).show()
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                    "导出离线远程网页"
+                ) {
+                    val saltAndHash = store.getPinSaltAndHash()
+                    if (saltAndHash == null) {
+                        Toast.makeText(this, "请先设置家长管理密码后再导出远程网页", Toast.LENGTH_LONG).show()
+                    } else if (!mqttCfg.hasHardenedPassphrase()) {
+                        Toast.makeText(this, "请先在「扫码绑定手机」中生成 12 位专属远程口令后再导出", Toast.LENGTH_LONG).show()
+                    } else {
+                        pendingMqttWebHtml = MqttRemoteWebExporter.buildStandaloneHtml(mqttCfg, saltAndHash.first)
+                        grantExternalMaintenanceWindow()
+                        runCatching {
+                            exportMqttHtmlLauncher.launch("青芽守护-公网远程控制台.html")
+                        }.onFailure {
+                            Toast.makeText(this, "无法调起系统保存器：${it.message}", Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }
@@ -1522,7 +1583,12 @@ class ParentDashboardActivity : AppCompatActivity() {
                 trailingText = "管理",
                 addTopDivider = idx > 0
             ) {
-                showManageFaceProfileDialog(profile)
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                    "管理家长人脸（${profile.name}）"
+                ) {
+                    showManageFaceProfileDialog(profile)
+                }
             }
         }
         addCardActionRow(
@@ -1532,7 +1598,12 @@ class ParentDashboardActivity : AppCompatActivity() {
             trailingText = if (profiles.isEmpty()) "未录入" else "共 ${profiles.size} 位",
             addTopDivider = profiles.isNotEmpty()
         ) {
-            showAddParentFaceDialog()
+            requireHighRiskStepUp(
+                ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                "录入家长人脸"
+            ) {
+                showAddParentFaceDialog()
+            }
         }
         if (profiles.isNotEmpty()) {
             addCardSwitchRow(
@@ -1542,8 +1613,15 @@ class ParentDashboardActivity : AppCompatActivity() {
                 checked = faceStore.faceUnlockEnabled,
                 addTopDivider = true
             ) { checked ->
-                faceStore.faceUnlockEnabled = checked
-                Toast.makeText(this, if (checked) "已开启家长刷脸验证" else "已暂停刷脸，仅使用密码", Toast.LENGTH_SHORT).show()
+                renderCurrentSection()
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                    if (checked) "开启家长刷脸验证" else "关闭家长刷脸验证"
+                ) {
+                    faceStore.faceUnlockEnabled = checked
+                    Toast.makeText(this, if (checked) "已开启家长刷脸验证" else "已暂停刷脸，仅使用密码", Toast.LENGTH_SHORT).show()
+                    renderCurrentSection()
+                }
             }
         }
         val pinModeDesc = if (store.getPinInputMode() == com.tjz.padguard.security.PinInputMode.CUSTOM) {
@@ -1557,7 +1635,12 @@ class ParentDashboardActivity : AppCompatActivity() {
             subtitle = "$pinModeDesc · 错 5 次锁定 60 秒",
             addTopDivider = true
         ) {
-            showChangePinDialog()
+            requireHighRiskStepUp(
+                ParentAuthSessionManager.HighRiskAction.CHANGE_PIN,
+                "修改家长管理密码"
+            ) {
+                showChangePinDialog()
+            }
         }
         val secQConfigured = store.isSecurityQuestionsConfigured()
         addCardActionRow(
@@ -1571,8 +1654,14 @@ class ParentDashboardActivity : AppCompatActivity() {
             trailingText = if (secQConfigured) "已设置" else "去设置",
             addTopDivider = true
         ) {
-            SecurityQuestionDialog.showSetupDialog(this, store) {
-                renderCurrentSection()
+            requireHighRiskStepUp(
+                ParentAuthSessionManager.HighRiskAction.CHANGE_SECURITY_QUESTIONS,
+                "配置或修改安全问题"
+            ) {
+                SecurityQuestionDialog.showSetupDialog(this, store) {
+                    regrantForegroundParentSessionAfterCredentialUpdate()
+                    renderCurrentSection()
+                }
             }
         }
 
@@ -1581,19 +1670,26 @@ class ParentDashboardActivity : AppCompatActivity() {
         addCardSwitchRow(
             guardCard,
             title = "永久解开管控",
-            subtitle = "暂停锁屏与时长拦截，随时可关闭恢复受控桌面",
+            subtitle = "暂停锁屏与时长拦截（高危操作需验证当前家长密码）",
             checked = store.isPermanentUnlocked
         ) { checked ->
             if (checked) {
-                KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = false)
-                Toast.makeText(this, "已永久解开管控", Toast.LENGTH_SHORT).show()
+                renderCurrentSection()
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.ENABLE_PERMANENT_UNLOCK,
+                    "开启永久解开管控"
+                ) {
+                    KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = false)
+                    Toast.makeText(this, "已永久解开管控", Toast.LENGTH_SHORT).show()
+                    renderCurrentSection()
+                }
             } else {
                 store.guardMode = GuardMode.LOCKED
                 AuditLogStore.get(this).logEvent(AuditEventType.UNLOCK_MODE, "管理台关闭永久解开开关", "已恢复受控锁定模式")
                 KioskController.syncEnforcementPolicies(this)
                 Toast.makeText(this, "已恢复受控锁定模式", Toast.LENGTH_SHORT).show()
+                renderCurrentSection()
             }
-            renderCurrentSection()
         }
 
         addSectionHeader("高级安全与急救")
@@ -1618,7 +1714,14 @@ class ParentDashboardActivity : AppCompatActivity() {
                     checked = faceStore.requireBlinkLiveness,
                     addTopDivider = true
                 ) { checked ->
-                    faceStore.requireBlinkLiveness = checked
+                    renderCurrentSection()
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                        "修改眨眼活体检测设置"
+                    ) {
+                        faceStore.requireBlinkLiveness = checked
+                        renderCurrentSection()
+                    }
                 }
                 addCardActionRow(
                     advSecCard,
@@ -1627,19 +1730,24 @@ class ParentDashboardActivity : AppCompatActivity() {
                     trailingText = faceStore.describeThreshold(),
                     addTopDivider = true
                 ) {
-                    val labels = arrayOf("严格（最高安全性）", "标准（推荐）", "宽松（暗光更易通过）")
-                    val values = floatArrayOf(
-                        ParentFaceStore.THRESHOLD_STRICT,
-                        ParentFaceStore.THRESHOLD_STANDARD,
-                        ParentFaceStore.THRESHOLD_RELAXED
-                    )
-                    AlertDialog.Builder(this)
-                        .setTitle("选择人脸匹配严格度")
-                        .setItems(labels) { _, which ->
-                            faceStore.matchThreshold = values[which]
-                            renderCurrentSection()
-                        }
-                        .show()
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                        "修改人脸匹配严格度"
+                    ) {
+                        val labels = arrayOf("严格（最高安全性）", "标准（推荐）", "宽松（暗光更易通过）")
+                        val values = floatArrayOf(
+                            ParentFaceStore.THRESHOLD_STRICT,
+                            ParentFaceStore.THRESHOLD_STANDARD,
+                            ParentFaceStore.THRESHOLD_RELAXED
+                        )
+                        AlertDialog.Builder(this)
+                            .setTitle("选择人脸匹配严格度")
+                            .setItems(labels) { _, which ->
+                                faceStore.matchThreshold = values[which]
+                                renderCurrentSection()
+                            }
+                            .show()
+                    }
                 }
                 addCardActionRow(
                     advSecCard,
@@ -1649,10 +1757,15 @@ class ParentDashboardActivity : AppCompatActivity() {
                     showChevron = false,
                     addTopDivider = true
                 ) {
-                    faceStore.clearTemplates()
-                    AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除全部家长人脸数据", "已删除所有本地人脸特征向量")
-                    renderCurrentSection()
-                    Toast.makeText(this, "已清除全部家长人脸数据", Toast.LENGTH_SHORT).show()
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                        "清除全部家长人脸数据"
+                    ) {
+                        faceStore.clearTemplates()
+                        AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除全部家长人脸数据", "已删除所有本地人脸特征向量")
+                        renderCurrentSection()
+                        Toast.makeText(this, "已清除全部家长人脸数据", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
             addCardActionRow(
@@ -1661,7 +1774,12 @@ class ParentDashboardActivity : AppCompatActivity() {
                 subtitle = "查看 16 位密钥与 5 分钟实时离线口令",
                 addTopDivider = true
             ) {
-                showTotpSecretDialog()
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_TOTP_SECRET,
+                    "查看或重置离线口令密钥"
+                ) {
+                    showTotpSecretDialog()
+                }
             }
             addCardActionRow(
                 advSecCard,
@@ -1670,7 +1788,12 @@ class ParentDashboardActivity : AppCompatActivity() {
                 trailingText = "导出",
                 addTopDivider = true
             ) {
-                startExportTotpWebPageFlow()
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.MANAGE_TOTP_SECRET,
+                    "导出离线口令生成器网页"
+                ) {
+                    startExportTotpWebPageFlow()
+                }
             }
             addCardSwitchRow(
                 advSecCard,
@@ -1685,24 +1808,30 @@ class ParentDashboardActivity : AppCompatActivity() {
                         .setTitle("开启无后门模式前必须设置安全问题")
                         .setMessage("「极致防破解（无后门模式）」会禁用 USB 调试与外部后门通道。\n\n为防止日后忘记家长密码导致无法管理平板，请先设置 2 道只有大人知道的安全问题。")
                         .setPositiveButton("立即设置安全问题") { _, _ ->
-                            SecurityQuestionDialog.showSetupDialog(
-                                context = this,
-                                store = store,
-                                mandatoryReason = "无后门模式强制要求：请先完成 2 道安全问题配置，保存后将自动为您开启极致防破解模式。"
+                            requireHighRiskStepUp(
+                                ParentAuthSessionManager.HighRiskAction.CHANGE_SECURITY_QUESTIONS,
+                                "配置安全问题并开启无后门模式"
                             ) {
-                                store.strictAntiBypassEnabled = true
-                                KioskController.syncEnforcementPolicies(this)
-                                AuditLogStore.get(this).logEvent(
-                                    AuditEventType.POLICY_CHANGE,
-                                    "开启极致防破解模式（无后门）",
-                                    "已完成安全问题前置校验，锁定态已禁用 USB 调试与外接存储"
-                                )
-                                Toast.makeText(
-                                    this,
-                                    "已开启极致防破解模式（紧急时可同时长按音量上下 5 秒逃生）",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                                renderCurrentSection()
+                                SecurityQuestionDialog.showSetupDialog(
+                                    context = this,
+                                    store = store,
+                                    mandatoryReason = "无后门模式强制要求：请先完成 2 道安全问题配置，保存后将自动为您开启极致防破解模式。"
+                                ) {
+                                    regrantForegroundParentSessionAfterCredentialUpdate()
+                                    store.strictAntiBypassEnabled = true
+                                    KioskController.syncEnforcementPolicies(this)
+                                    AuditLogStore.get(this).logEvent(
+                                        AuditEventType.POLICY_CHANGE,
+                                        "开启极致防破解模式（无后门）",
+                                        "已完成安全问题前置校验，锁定态已禁用 USB 调试与外接存储"
+                                    )
+                                    Toast.makeText(
+                                        this,
+                                        "已开启极致防破解模式（紧急时可同时长按音量上下 5 秒逃生）",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    renderCurrentSection()
+                                }
                             }
                         }
                         .setNegativeButton("暂不开启", null)
@@ -1754,10 +1883,6 @@ class ParentDashboardActivity : AppCompatActivity() {
         var mqttCfg = store.getMqttRemoteConfig()
         var generatedPassphrase: String? = null
         var changed = false
-        if (!store.lanRemoteEnabled) {
-            store.lanRemoteEnabled = true
-            changed = true
-        }
         if (!mqttCfg.enabled) {
             mqttCfg = mqttCfg.copy(enabled = true)
             changed = true
@@ -1776,11 +1901,12 @@ class ParentDashboardActivity : AppCompatActivity() {
         val displayPassphrase = generatedPassphrase ?: mqttCfg.remotePassphrase.ifBlank { null }
         if (changed) {
             store.saveMqttRemoteConfig(mqttCfg)
+            regrantForegroundParentSessionAfterCredentialUpdate()
             com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
             renderCurrentSection()
         }
 
-        val ips = LanRemoteServer.listLocalAccessIps()
+        val ips = if (store.lanRemoteEnabled) LanRemoteServer.listLocalAccessIps() else emptyList()
         val primaryIp = ips.firstOrNull()?.second
         val port = store.lanRemotePort
         val secret = store.getLanRemoteSecret()
@@ -1801,16 +1927,16 @@ class ParentDashboardActivity : AppCompatActivity() {
             title = "扫码绑定家长手机",
             primaryTabLabel = "通用码（家里/出门）",
             primaryUrl = onlineUrl,
-            primaryHint = "手机相机扫一扫即可直接连接控制（免输口令，家里 Wi-Fi 与出门 4G/5G 通用）；网页顶部可一键切「局域网直连」",
+            primaryHint = "手机相机扫一扫打开在线控制台，输入下方 12 位专属远程口令即可连接（配对链接绝不含长期根密钥，口令可由手机系统密码管理器安全记住）",
             secondaryTabLabel = "纯局域网直连",
             secondaryUrl = lanUrl.ifBlank { null },
             secondaryHint = if (primaryIp != null) {
                 "同 Wi-Fi / Tailscale 下毫秒级直连，不走公网；网页顶部也可一键切「公网版」"
             } else {
-                "暂未检测到局域网 IP"
+                "局域网远程未开启或暂未检测到局域网 IP"
             },
-            generatedPassphrase = null,
-            extraInfo = "256-bit 端到端加密（#cfg 参数仅存手机浏览器本地，绝不上传服务器；随时可在高级远程设置一键重置密钥作废旧码）"
+            generatedPassphrase = displayPassphrase,
+            extraInfo = "Split-Secret 安全隔离：#cfg 仅含公开通道元数据，长期口令与密钥绝不写入浏览器 localStorage；随时可在高级远程设置轮换口令作废旧授权。"
         )
     }
 
@@ -1913,7 +2039,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             addTopDivider = true
         ) {
             if (!hasUsage) {
-                AuditLogStore.get(this).logEvent(AuditEventType.PERM_ACTION, "申请使用情况统计权限", "跳转系统使用情况访问设置页")
+                AuditLogStore.get(this).logEvent(AuditEventType.PERM_ACTION, "申请使用情况统计权限", "跳转系统使用情况访问设置页（3分钟维护宽限）")
+                grantExternalMaintenanceWindow()
                 startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             }
         }
@@ -1926,11 +2053,12 @@ class ParentDashboardActivity : AppCompatActivity() {
             addTopDivider = true
         ) {
             if (!a11yRunning) {
-                AuditLogStore.get(this).logEvent(AuditEventType.PERM_ACTION, "申请开启内置边缘手势无障碍服务", "临时放行并跳转系统无障碍设置页")
+                AuditLogStore.get(this).logEvent(AuditEventType.PERM_ACTION, "申请开启内置边缘手势无障碍服务", "临时放行并跳转系统无障碍设置页（3分钟维护宽限）")
+                grantExternalMaintenanceWindow()
                 if (KioskController.isInLockTaskMode(this)) {
                     KioskController.switchToDesktopUnlockOnce(this)
                 }
-                Toast.makeText(this, "请在无障碍里开启「青芽守护」，完成后点回本软件即自动恢复锁定", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "请在 3 分钟内开启「青芽守护」无障碍，完成后返回即自动恢复锁定", Toast.LENGTH_LONG).show()
                 runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             }
         }
@@ -1943,11 +2071,12 @@ class ParentDashboardActivity : AppCompatActivity() {
             addTopDivider = true
         ) {
             if (!hasMediaAccess) {
-                AuditLogStore.get(this).logEvent(AuditEventType.PERM_ACTION, "申请通知使用权", "跳转系统通知使用权页以启用歌名显示")
+                AuditLogStore.get(this).logEvent(AuditEventType.PERM_ACTION, "申请通知使用权", "跳转系统通知使用权页以启用歌名显示（3分钟维护宽限）")
+                grantExternalMaintenanceWindow()
                 if (KioskController.isInLockTaskMode(this)) {
                     KioskController.switchToDesktopUnlockOnce(this)
                 }
-                Toast.makeText(this, "请勾选「青芽守护（后台歌名与播控）」，完成后点回本软件", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "请在 3 分钟内勾选「青芽守护（后台歌名与播控）」，完成后返回本软件", Toast.LENGTH_LONG).show()
                 runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
             }
         }
@@ -1978,11 +2107,16 @@ class ParentDashboardActivity : AppCompatActivity() {
             addCardActionRow(
                 advMaintCard,
                 title = "导入恢复设置",
-                subtitle = "从 .json 备份文件或剪贴板恢复全部策略",
+                subtitle = "从 .json 备份文件或剪贴板恢复全部策略（高危操作需验证密码）",
                 trailingText = "导入",
                 addTopDivider = true
             ) {
-                showImportBackupDialog()
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.IMPORT_CONFIG_BACKUP,
+                    "导入并恢复策略备份"
+                ) {
+                    showImportBackupDialog()
+                }
             }
             val hasSimBackup = store.hasSimulationBackup(LocalDate.now())
             val crashRecords = CrashLogStore.get(this).getRecords()
@@ -2041,9 +2175,14 @@ class ParentDashboardActivity : AppCompatActivity() {
                         finish()
                     }
                     else -> {
-                        KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = true)
-                        Toast.makeText(this, "已永久解开管控", Toast.LENGTH_LONG).show()
-                        finish()
+                        requireHighRiskStepUp(
+                            ParentAuthSessionManager.HighRiskAction.ENABLE_PERMANENT_UNLOCK,
+                            "永久解开管控并返回系统桌面"
+                        ) {
+                            KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = true)
+                            Toast.makeText(this, "已永久解开管控", Toast.LENGTH_LONG).show()
+                            finish()
+                        }
                     }
                 }
             }
@@ -2556,6 +2695,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             .setItems(options) { _, which ->
                 if (which == 0) {
                     val filename = "padguard-backup-${LocalDate.now()}.json"
+                    grantExternalMaintenanceWindow()
                     runCatching {
                         exportBackupDocLauncher.launch(filename)
                     }.onFailure {
@@ -2590,6 +2730,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             .setTitle("导入并恢复设置")
             .setItems(options) { _, which ->
                 if (which == 0) {
+                    grantExternalMaintenanceWindow()
                     runCatching {
                         importBackupDocLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                     }.onFailure {
@@ -2724,12 +2865,21 @@ class ParentDashboardActivity : AppCompatActivity() {
             .setView(ScrollView(ctx).apply { addView(root) })
             .setPositiveButton("保存并立即检查") { _, _ ->
                 val url = etUrl.text?.toString()?.trim().orEmpty()
+                if (url.isNotEmpty() && !SilentApkUpdater.isValidHttpsUrl(url)) {
+                    Toast.makeText(ctx, "更新清单地址必须以 https:// 开头", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
                 store.updateManifestUrl = url
                 store.autoSilentUpdateEnabled = cbAuto.isChecked
-                runManualUpdateCheck(url)
+                runManualUpdateCheck(store.updateManifestUrl)
             }
             .setNeutralButton("仅保存") { _, _ ->
-                store.updateManifestUrl = etUrl.text?.toString()?.trim().orEmpty()
+                val url = etUrl.text?.toString()?.trim().orEmpty()
+                if (url.isNotEmpty() && !SilentApkUpdater.isValidHttpsUrl(url)) {
+                    Toast.makeText(ctx, "更新清单地址必须以 https:// 开头", Toast.LENGTH_LONG).show()
+                    return@setNeutralButton
+                }
+                store.updateManifestUrl = url
                 store.autoSilentUpdateEnabled = cbAuto.isChecked
                 Toast.makeText(ctx, "自动更新配置已保存", Toast.LENGTH_SHORT).show()
             }
@@ -3096,6 +3246,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                             Toast.makeText(this, "密钥已复制到剪贴板", Toast.LENGTH_SHORT).show()
                         } else {
                             store.regenerateTotpSecret()
+                            regrantForegroundParentSessionAfterCredentialUpdate()
                             AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "重置离线口令密钥", "旧 16 位共享密钥已作废")
                             Toast.makeText(this, "已生成全新密钥，请重新导出离线口令网页", Toast.LENGTH_LONG).show()
                         }
@@ -3108,51 +3259,102 @@ class ParentDashboardActivity : AppCompatActivity() {
     }
 
     private fun startExportTotpWebPageFlow() {
-        ApplePinDialog.showParentPinVerify(
-            context = this,
-            store = store,
-            title = "验证家长密码并加密网页",
-            subtitle = "将用此密码加密绑定当前密钥，打开网页时需输入同一密码",
-            allowForgotPassword = false
-        ) { pin, dismiss, showError ->
-            if (!store.verifyPin(pin)) {
-                showError("家长密码错误，请重试")
-                return@showParentPinVerify
+        requireHighRiskStepUp(
+            ParentAuthSessionManager.HighRiskAction.MANAGE_TOTP_SECRET,
+            "导出离线口令生成器网页"
+        ) {
+            val ctx = this
+            val (_, verName) = SilentApkUpdater(ctx).localVersionInfo()
+            val generated = TotpWebExporter.generateExportPassphrase(12)
+
+            val root = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(14), dp(20), dp(8))
             }
-            dismiss()
-            val (_, verName) = SilentApkUpdater(this).localVersionInfo()
-            val html = TotpWebExporter.buildStandaloneHtml(
-                secret = store.getTotpSecret(),
-                parentPin = pin,
-                appVersionName = verName
-            )
-            val options = arrayOf(
-                "一键保存到下载目录（Download/PadTimeGuard/，推荐）",
-                "自定义位置保存 .html 文件"
-            )
-            AlertDialog.Builder(this)
-                .setTitle("导出加密离线口令网页（v$verName）")
-                .setItems(options) { _, which ->
-                    if (which == 0) {
-                        val savedPath = TotpWebExporter.saveHtmlToDownloads(this, html, verName)
-                        if (savedPath != null) {
-                            AuditLogStore.get(this).logEvent(
-                                AuditEventType.POLICY_CHANGE,
-                                "导出离线口令生成器网页",
-                                "已保存至 $savedPath（v$verName）"
-                            )
-                            Toast.makeText(this, "已保存至 $savedPath，传到手机打开即可离线生成口令", Toast.LENGTH_LONG).show()
-                        } else {
-                            pendingTotpWebHtml = html
-                            exportTotpHtmlLauncher.launch("padguard-keygen-v$verName.html")
-                        }
-                    } else {
-                        pendingTotpWebHtml = html
-                        exportTotpHtmlLauncher.launch("padguard-keygen-v$verName.html")
+            root.addView(TextView(ctx).apply {
+                text = "安全要求：离线口令网页不再复用平板 6 位短密码，改为使用独立高熵导出保护口令（PBKDF2 15 万轮加密）。\n\n⚠️ 导出后请立即通过微信或隔空投送传到家长手机浏览器使用，切勿将此 .html 文件留在孩子平板本地！"
+                textSize = 12.5f
+                setTextColor(ContextCompat.getColor(ctx, R.color.ink_secondary))
+                setPadding(0, 0, 0, dp(10))
+            })
+            val etPass = EditText(ctx).apply {
+                hint = "10-32 位字母+数字独立导出保护口令"
+                setText(generated)
+                setSelection(generated.length)
+                textSize = 15f
+            }
+            root.addView(etPass)
+
+            val btnRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6); bottomMargin = dp(6) }
+            }
+            btnRow.addView(Button(ctx).apply {
+                text = "重新随机生成"
+                textSize = 12f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+                setOnClickListener {
+                    val fresh = TotpWebExporter.generateExportPassphrase(12)
+                    etPass.setText(fresh)
+                    etPass.setSelection(fresh.length)
+                }
+            })
+            btnRow.addView(Button(ctx).apply {
+                text = "复制保护口令"
+                textSize = 12f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    val cur = etPass.text?.toString()?.trim().orEmpty()
+                    if (cur.isNotEmpty()) {
+                        val cm = getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText("SproutTotpExportPass", cur))
+                        Toast.makeText(ctx, "已复制独立导出保护口令，请存入手机密码管理器", Toast.LENGTH_LONG).show()
                     }
                 }
+            })
+            root.addView(btnRow)
+
+            val tvErr = TextView(ctx).apply {
+                text = ""
+                textSize = 12.5f
+                setTextColor(ContextCompat.getColor(ctx, R.color.apple_red))
+            }
+            root.addView(tvErr)
+
+            val dialog = AlertDialog.Builder(ctx)
+                .setTitle("加密导出离线口令网页（v$verName）")
+                .setView(ScrollView(ctx).apply { addView(root) })
+                .setPositiveButton("选择位置导出 (.html)", null)
                 .setNegativeButton("取消", null)
-                .show()
+                .create()
+
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val pass = etPass.text?.toString()?.trim().orEmpty()
+                    val err = TotpWebExporter.validateExportPassphrase(pass)
+                    if (err != null) {
+                        tvErr.text = err
+                        return@setOnClickListener
+                    }
+                    val html = TotpWebExporter.buildStandaloneHtml(
+                        secret = store.getTotpSecret(),
+                        exportPassphrase = pass,
+                        appVersionName = verName
+                    )
+                    dialog.dismiss()
+                    pendingTotpWebHtml = html
+                    grantExternalMaintenanceWindow()
+                    runCatching {
+                        exportTotpHtmlLauncher.launch("padguard-keygen-v$verName.html")
+                    }.onFailure { e ->
+                        Toast.makeText(ctx, "无法调起系统文件保存器：${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            dialog.show()
         }
     }
 
@@ -3292,7 +3494,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_ENROLL)
                     putExtra(FaceAuthActivity.EXTRA_PROFILE_NAME, name)
                 }
-                startActivity(intent)
+                startInternalParentActivity(intent)
             }
             .setNegativeButton("取消", null)
             .show()
@@ -3314,7 +3516,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                             putExtra(FaceAuthActivity.EXTRA_PROFILE_ID, profile.id)
                             putExtra(FaceAuthActivity.EXTRA_PROFILE_NAME, profile.name)
                         }
-                        startActivity(intent)
+                        startInternalParentActivity(intent)
                     }
                     1 -> {
                         val input = EditText(this).apply {
@@ -3361,22 +3563,62 @@ class ParentDashboardActivity : AppCompatActivity() {
             store = store,
             isInitialSetup = false
         ) {
+            regrantForegroundParentSessionAfterCredentialUpdate()
             renderCurrentSection()
         }
     }
 
-    private fun verifyParentForHighRiskAction(purpose: String, onVerified: () -> Unit) {
-        if (ParentFaceStore.get(this).isReadyForFaceUnlock()) {
-            pendingHighRiskPurpose = purpose
-            pendingHighRiskCallback = onVerified
-            val intent = Intent(this, FaceAuthActivity::class.java).apply {
-                putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_VERIFY)
-                putExtra(FaceAuthActivity.EXTRA_PURPOSE, purpose)
-            }
-            highRiskFaceVerifyLauncher.launch(intent)
+    private fun startInternalParentActivity(intent: Intent) {
+        ParentAuthSessionManager.global.markInternalNavigation(SystemClock.elapsedRealtime())
+        startActivity(intent)
+    }
+
+    private fun grantExternalMaintenanceWindow() {
+        ParentAuthSessionManager.global.grantExternalSettingsGrace(SystemClock.elapsedRealtime())
+    }
+
+    private fun regrantForegroundParentSessionAfterCredentialUpdate() {
+        ParentAuthSessionManager.global.grantSession(SystemClock.elapsedRealtime())
+    }
+
+    private fun showManagePairedRemoteGrantsDialog() {
+        val grants = store.listPairedRemoteGrants()
+        if (grants.isEmpty()) {
+            Toast.makeText(this, "当前没有已签发的反向扫码客户端授权", Toast.LENGTH_SHORT).show()
             return
         }
-        showHighRiskPinDialog(purpose, onVerified)
+        val nowSec = System.currentTimeMillis() / 1000L
+        val labels = grants.map { g ->
+            val remainHours = ((g.expiresAtEpochSec - nowSec).coerceAtLeast(0L) / 3600L)
+            "${g.deviceLabel}（ID: ${g.grantId} · 剩约 ${remainHours}h）— 点击撤销"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("管理反向扫码短期授权（共 ${grants.size} 台）")
+            .setItems(labels) { _, which ->
+                val target = grants[which]
+                if (store.revokePairedRemoteGrant(target.grantId)) {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        "撤销远程扫码授权客户端",
+                        "已踢出 ${target.deviceLabel}（grantId=${target.grantId}）"
+                    )
+                    renderCurrentSection()
+                    Toast.makeText(this, "已踢出「${target.deviceLabel}」", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNeutralButton("一键清空全部") { _, _ ->
+                store.clearAllPairedRemoteGrants()
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "清空全部远程扫码授权客户端",
+                    "已撤销全部短期反向扫码授权记录"
+                )
+                renderCurrentSection()
+                Toast.makeText(this, "已清空全部扫码授权客户端", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
     }
 
     private fun showEditQuotaPoolDialog(existing: QuotaPoolConfig?) {
@@ -3696,9 +3938,11 @@ class ParentDashboardActivity : AppCompatActivity() {
                     channelKey = nextChannelKey,
                     passphraseSalt = nextSalt,
                     e2eeKeyHex = com.tjz.padguard.remote.LanRemoteCrypto.bytesToHex(derived),
-                    kdfIterations = MqttRemoteConfig.DEFAULT_KDF_ITERATIONS
+                    kdfIterations = MqttRemoteConfig.DEFAULT_KDF_ITERATIONS,
+                    remotePassphrase = ""
                 )
                 store.saveMqttRemoteConfig(updated)
+                regrantForegroundParentSessionAfterCredentialUpdate()
                 com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(ctx)
                 AuditLogStore.get(ctx).logEvent(
                     AuditEventType.POLICY_CHANGE,
@@ -3749,10 +3993,24 @@ class ParentDashboardActivity : AppCompatActivity() {
                     extraInfo = "访问地址：$primaryUrl"
                 )
             }
-            .setNeutralButton("复制主链接") { _, _ ->
-                val cm = getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("SproutGuardRemoteUrl", primaryUrl))
-                Toast.makeText(this, "已复制远程控制链接（含自动配对密钥）", Toast.LENGTH_LONG).show()
+            .setNeutralButton("复制 / 重置密钥") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("局域网密钥操作")
+                    .setItems(arrayOf("复制主链接", "重置局域网访问密钥（旧链接与会话立即失效）")) { _, which ->
+                        if (which == 0) {
+                            val cm = getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText("SproutGuardRemoteUrl", primaryUrl))
+                            Toast.makeText(this, "已复制远程控制链接（含自动配对密钥）", Toast.LENGTH_LONG).show()
+                        } else {
+                            store.regenerateLanRemoteSecret()
+                            regrantForegroundParentSessionAfterCredentialUpdate()
+                            AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "重置局域网远程访问密钥", "旧密钥与已登录局域网会话已全部吊销")
+                            renderCurrentSection()
+                            Toast.makeText(this, "已重置局域网访问密钥，旧会话已吊销", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
             }
             .setNegativeButton("关闭", null)
             .show()
@@ -3789,30 +4047,56 @@ class ParentDashboardActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showHighRiskPinDialog(purpose: String, onVerified: () -> Unit) {
+    private fun requireHighRiskStepUp(
+        action: ParentAuthSessionManager.HighRiskAction,
+        purpose: String,
+        onAuthorized: () -> Unit
+    ) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (ParentAuthSessionManager.global.canExecuteHighRiskAction(action, nowElapsed)) {
+            onAuthorized()
+            return
+        }
         ApplePinDialog.showParentPinVerify(
             context = this,
             store = store,
             title = "高危操作二次验证",
-            subtitle = "请输入家长密码确认：$purpose",
-            onForgotPin = {
-                SecurityQuestionDialog.showRecoveryDialog(this, store) {
-                    onVerified()
-                }
-            }
+            subtitle = "请输入当前家长密码确认：$purpose",
+            allowForgotPassword = false
         ) { pin, dismiss, showError ->
             when (val outcome = store.verifyPinWithLockout(pin)) {
                 is PinVerifyOutcome.Success -> {
-                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_SUCCESS, "高危操作二次验证通过", "用途：$purpose")
+                    val ts = SystemClock.elapsedRealtime()
+                    ParentAuthSessionManager.global.onUserInteraction(ts)
+                    ParentAuthSessionManager.global.grantStepUpToken(action, ts)
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.PIN_SUCCESS,
+                        "高危操作二次验证通过",
+                        "动作：${action.name}（$purpose）"
+                    )
                     dismiss()
-                    onVerified()
+                    onAuthorized()
                 }
                 is PinVerifyOutcome.LockedOut -> {
-                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "高危操作密码连错已锁定", "用途：$purpose")
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.PIN_FAIL,
+                        "高危操作密码连错已锁定",
+                        "动作：${action.name}（$purpose）"
+                    )
+                    WeChatOfficialPushClient.sendSecurityAlertAsync(
+                        context = this,
+                        alertKey = "pin_lockout_high_risk_${action.name}",
+                        title = "高危操作密码验证连错锁定",
+                        detail = "家长后台尝试执行「$purpose」时密码连续错误，已锁定 ${outcome.remainingSec} 秒"
+                    )
                     showError("连续输错过多，请 ${outcome.remainingSec} 秒后再试")
                 }
                 is PinVerifyOutcome.Invalid -> {
-                    AuditLogStore.get(this).logEvent(AuditEventType.PIN_FAIL, "高危操作二次验证失败", "用途：$purpose")
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.PIN_FAIL,
+                        "高危操作二次验证失败",
+                        "动作：${action.name}（$purpose）"
+                    )
                     showError("家长密码错误（还可重试 ${outcome.remainingAttempts} 次）")
                 }
             }
@@ -3854,8 +4138,11 @@ class ParentDashboardActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle("解除 Device Owner 管控？")
             .setView(box)
-            .setPositiveButton("已知晓风险，验证身份") { _, _ ->
-                verifyParentForHighRiskAction("解除 Device Owner 最高权限") {
+            .setPositiveButton("已知晓风险，密码确认") { _, _ ->
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.RELEASE_DEVICE_OWNER,
+                    "解除 Device Owner 最高权限"
+                ) {
                     val ok = KioskController.releaseDeviceOwnerForUninstall(this)
                     if (ok) {
                         Toast.makeText(this, "已彻底解除管控，现在可自由卸载或还原平板", Toast.LENGTH_LONG).show()

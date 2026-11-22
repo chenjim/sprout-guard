@@ -28,6 +28,9 @@ data class StoredSecurityQuestion(
     val salt: String,
     val answerHash: String
 ) {
+    override fun toString(): String =
+        "StoredSecurityQuestion(questionId=$questionId, questionText=$questionText, salt=***, answerHash=***)"
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("questionId", questionId)
         put("questionText", questionText)
@@ -49,62 +52,91 @@ data class StoredSecurityQuestion(
 
 /**
  * 家长密码规则校验与「安全问题找回密码」核心逻辑（纯 JVM，可直接单测）：
- * - 内置 6 道面向家长、孩子极难猜测的成人私密问题；
- * - 答案经去空格与忽略大小写归一化后加随机盐 SHA-256 存储，绝不落盘明文。
+ * - 支持内置成人高熵问题及家长自定义题干；
+ * - 强制答案最小长度 >= 4，经去空格与忽略大小写归一化后加随机盐 SHA-256 存储；
+ * - 连错锁定采用阶梯退避（首次连错锁定 5 分钟，再次连错锁定 30 分钟）。
  */
 object SecurityQuestionManager {
 
     const val REQUIRED_QUESTION_COUNT = 2
-    const val MIN_ANSWER_LENGTH = 2
+    const val MIN_ANSWER_LENGTH = 4
+    const val MIN_CUSTOM_QUESTION_LENGTH = 4
+    const val CUSTOM_QUESTION_PREFIX = "custom_"
     const val PIN6_LENGTH = 6
     const val CUSTOM_MIN_LENGTH = 6
     const val CUSTOM_MAX_LENGTH = 20
 
+    const val LOCKOUT_TIER1_SECONDS = 5 * 60L
+    const val LOCKOUT_TIER2_SECONDS = 30 * 60L
+
     val PRESET_QUESTIONS: List<SecurityQuestionOption> = listOf(
         SecurityQuestionOption(
             id = "elem_teacher",
-            question = "你小学阶段印象最深的老师（或班主任）叫什么名字？",
-            hint = "例如：王建国 / 李老师"
+            question = "你小学阶段印象最深的老师完整姓名与所教科目是？",
+            hint = "例如：王建国语文（至少 4 个字符）"
         ),
         SecurityQuestionOption(
             id = "first_job",
-            question = "你人生第一份正式工作所在的公司简称或城市是？",
-            hint = "例如：华为 / 杭州"
+            question = "你人生第一份正式工作所在的城市与单位名称是？",
+            hint = "例如：杭州阿里巴巴（至少 4 个字符）"
         ),
         SecurityQuestionOption(
             id = "first_phone",
-            question = "你自己买的第一部手机是什么品牌或型号？",
-            hint = "例如：诺基亚 / 摩托罗拉"
+            question = "你自己买的第一部手机完整品牌与型号是？",
+            hint = "例如：诺基亚5230 / Nokia3310"
         ),
         SecurityQuestionOption(
             id = "grad_school",
-            question = "你高中或大学毕业院校的简称是？",
-            hint = "例如：省实验 / 浙大"
+            question = "你大学或高中毕业院校及专业/班级简称是？",
+            hint = "例如：浙江大学计算机"
         ),
         SecurityQuestionOption(
             id = "childhood_friend",
-            question = "你小时候最要好（但孩子不认识）的一位同学叫什么？",
-            hint = "输入姓名或常用称呼"
+            question = "你童年最要好（孩子不认识）的朋友姓名与外号是？",
+            hint = "输入至少 4 个字符"
         ),
         SecurityQuestionOption(
             id = "first_bank",
-            question = "你人生第一张银行卡（或工资卡）的开户银行名称是？",
-            hint = "例如：工行 / 招商银行"
+            question = "你人生第一张工资卡的开户城市与银行名称是？",
+            hint = "例如：上海招商银行"
         )
     )
+
+    fun computeEscalatingLockoutSeconds(escalationTier: Int): Long {
+        return if (escalationTier <= 1) LOCKOUT_TIER1_SECONDS else LOCKOUT_TIER2_SECONDS
+    }
 
     fun normalizeAnswer(raw: String): String =
         raw.trim()
             .lowercase(Locale.ROOT)
             .replace(Regex("[\\s\\u3000]+"), "")
 
+    fun validateAnswerCandidate(rawAnswer: String): String? {
+        val normalized = normalizeAnswer(rawAnswer)
+        if (normalized.length < MIN_ANSWER_LENGTH) {
+            return "每道安全问题的答案至少需要 $MIN_ANSWER_LENGTH 个非空字符（提升防猜测强度）"
+        }
+        return null
+    }
+
+    fun validateCustomQuestionText(rawQuestion: String): String? {
+        val clean = rawQuestion.trim()
+        if (clean.length < MIN_CUSTOM_QUESTION_LENGTH) {
+            return "自定义安全问题题干至少需要 $MIN_CUSTOM_QUESTION_LENGTH 个字符"
+        }
+        if (clean.length > 80) {
+            return "自定义安全问题题干请控制在 80 个字符以内"
+        }
+        return null
+    }
+
     fun createEntry(questionId: String, questionText: String, rawAnswer: String): StoredSecurityQuestion {
         val normalized = normalizeAnswer(rawAnswer)
         val salt = TotpExtensionVerifier.generateSaltHex()
         val hash = TotpExtensionVerifier.hashPin(normalized, salt)
         return StoredSecurityQuestion(
-            questionId = questionId,
-            questionText = questionText,
+            questionId = questionId.trim(),
+            questionText = questionText.trim(),
             salt = salt,
             answerHash = hash
         )

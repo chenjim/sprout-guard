@@ -30,7 +30,7 @@ class SilentInstallResultReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_SUCCESS -> {
                 // 双保险：部分机型 STATUS_SUCCESS 比 MY_PACKAGE_REPLACED 更早/更稳，立刻拉起服务并重锁桌面
                 val isLocked = PolicyStore.get(context).isKioskLockedMode
-                KioskController.isParentSessionActive = false
+                KioskController.revokeParentSession()
                 KioskController.syncEnforcementPolicies(context)
                 UsageMonitorService.start(context, forceRelockLauncher = isLocked)
                 if (isLocked) {

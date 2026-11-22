@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -25,12 +26,13 @@ import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.remote.WeChatOfficialPushClient
+import com.tjz.padguard.security.ParentAuthSessionManager
 
 /**
- * 零依赖极简独立急救逃生页（永不卡死最后防线）：
- * - 不加载应用列表、不读图标、不连蓝牙、不主动进入 LockTask；
- * - 触发场景：1) 30 秒内连续致命崩溃 >= 3 次自动熔断；2) 同时长按「音量上 + 音量下」满 5 秒。
- * - 验证家长密码后可一键紧急退出锁定、切回系统桌面并临时开放 USB 调试/ADB。
+ * 零依赖极简独立急救逃生页（VULN-04 / VULN-12 加固版）：
+ * - 前台停留期间开启最长 90 秒受限急救窗口，阻止监控服务每 2 秒拉回主桌面抢焦，但绝不放行任何受控/第三方应用；
+ * - 查看或复制崩溃诊断日志必须先通过 verifyPinWithLockout 验证家长密码；
+ * - 密码连错锁定统一发送微信安全告警。
  */
 class EmergencyRecoveryActivity : AppCompatActivity() {
 
@@ -113,11 +115,11 @@ class EmergencyRecoveryActivity : AppCompatActivity() {
         }
 
         addActionButton(
-            label = "查看 / 复制崩溃诊断日志",
+            label = "查看 / 复制崩溃诊断日志（需密码）",
             bgColorRes = R.color.brand_primary_soft,
             textColor = ContextCompat.getColor(this, R.color.brand_primary)
         ) {
-            showCrashLogs()
+            verifyPinBeforeViewingLogs()
         }
 
         addActionButton(
@@ -125,6 +127,7 @@ class EmergencyRecoveryActivity : AppCompatActivity() {
             bgColorRes = R.color.bg_segment_track,
             textColor = ContextCompat.getColor(this, R.color.ink_primary)
         ) {
+            ParentAuthSessionManager.global.exitEmergencyRecoveryWindow()
             val home = Intent(this, KidsLauncherActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
@@ -141,9 +144,25 @@ class EmergencyRecoveryActivity : AppCompatActivity() {
         OemCompatibility.applyPageWindowPolicy(this, root, applyBottomInset = true)
     }
 
+    override fun onResume() {
+        super.onResume()
+        ParentAuthSessionManager.global.enterEmergencyRecoveryWindow(SystemClock.elapsedRealtime())
+    }
+
+    override fun onPause() {
+        ParentAuthSessionManager.global.exitEmergencyRecoveryWindow()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        ParentAuthSessionManager.global.exitEmergencyRecoveryWindow()
+        super.onDestroy()
+    }
+
     private fun verifyPinAndEscape() {
         val store = PolicyStore.get(this)
         if (!store.isPinConfigured()) {
+            ParentAuthSessionManager.global.exitEmergencyRecoveryWindow()
             KioskController.switchToDesktopUnlockOnce(this)
             finish()
             return
@@ -155,6 +174,7 @@ class EmergencyRecoveryActivity : AppCompatActivity() {
             subtitle = "验证通过后立即解除锁定、回原桌面并临时开放 USB 调试",
             onForgotPin = {
                 SecurityQuestionDialog.showRecoveryDialog(this, store) {
+                    ParentAuthSessionManager.global.exitEmergencyRecoveryWindow()
                     AuditLogStore.get(this).logEvent(
                         AuditEventType.UNLOCK_MODE,
                         "紧急逃生窗口通过安全问题重置密码并解锁",
@@ -169,6 +189,7 @@ class EmergencyRecoveryActivity : AppCompatActivity() {
             when (val outcome = store.verifyPinWithLockout(pin)) {
                 is PinVerifyOutcome.Success -> {
                     dismiss()
+                    ParentAuthSessionManager.global.exitEmergencyRecoveryWindow()
                     AuditLogStore.get(this).logEvent(
                         AuditEventType.UNLOCK_MODE,
                         "紧急逃生窗口验证通过",
@@ -179,6 +200,61 @@ class EmergencyRecoveryActivity : AppCompatActivity() {
                     finish()
                 }
                 is PinVerifyOutcome.LockedOut -> {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.PIN_FAIL,
+                        "紧急逃生窗口密码连错已锁定",
+                        "剩余冷却 ${outcome.remainingSec} 秒"
+                    )
+                    WeChatOfficialPushClient.sendSecurityAlertAsync(
+                        this,
+                        alertKey = "emergency_pin_lockout",
+                        title = "紧急逃生页家长密码连错触发锁定",
+                        detail = "检测到紧急逃生页连续密码输错，已自动锁定 ${outcome.remainingSec} 秒"
+                    )
+                    showError("连续输错过多，请 ${outcome.remainingSec} 秒后再试")
+                }
+                is PinVerifyOutcome.Invalid -> {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.PIN_FAIL,
+                        "紧急逃生窗口密码输错",
+                        "剩余机会 ${outcome.remainingAttempts} 次"
+                    )
+                    showError("家长密码错误（还可重试 ${outcome.remainingAttempts} 次）")
+                }
+            }
+        }
+    }
+
+    private fun verifyPinBeforeViewingLogs() {
+        val store = PolicyStore.get(this)
+        if (!store.isPinConfigured()) {
+            showCrashLogs()
+            return
+        }
+        ApplePinDialog.showParentPinVerify(
+            context = this,
+            store = store,
+            title = "验证家长密码查看日志",
+            subtitle = "崩溃诊断日志可能包含系统路径与环境信息，需验证家长密码",
+            allowForgotPassword = false
+        ) { pin, dismiss, showError ->
+            when (val outcome = store.verifyPinWithLockout(pin)) {
+                is PinVerifyOutcome.Success -> {
+                    dismiss()
+                    showCrashLogs()
+                }
+                is PinVerifyOutcome.LockedOut -> {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.PIN_FAIL,
+                        "紧急逃生页查看日志密码连错锁定",
+                        "剩余冷却 ${outcome.remainingSec} 秒"
+                    )
+                    WeChatOfficialPushClient.sendSecurityAlertAsync(
+                        this,
+                        alertKey = "emergency_log_pin_lockout",
+                        title = "紧急逃生页密码连错触发锁定",
+                        detail = "尝试查看崩溃日志时连续密码输错，已锁定 ${outcome.remainingSec} 秒"
+                    )
                     showError("连续输错过多，请 ${outcome.remainingSec} 秒后再试")
                 }
                 is PinVerifyOutcome.Invalid -> {

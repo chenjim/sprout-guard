@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -21,6 +22,7 @@ import androidx.core.content.ContextCompat
 import com.tjz.padguard.R
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
+import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.security.ParentSessionGuard
 import com.tjz.padguard.service.GuardAccessibilityService
 
@@ -127,7 +129,6 @@ class GuardModeGuideActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (sessionGuard.onResume()) return
-        KioskController.isParentSessionActive = true
         render()
     }
 
@@ -384,6 +385,7 @@ class GuardModeGuideActivity : AppCompatActivity() {
             desc = "在列表中找到「青芽守护」并打开开关，用于统计各应用时长与单次倒计时。",
             done = hasUsage
         ) {
+            ParentAuthSessionManager.global.grantExternalSettingsGrace(SystemClock.elapsedRealtime())
             runCatching { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
                 .onFailure { Toast.makeText(this, "请手动前往系统设置开启使用情况访问权限", Toast.LENGTH_SHORT).show() }
         }
@@ -395,6 +397,7 @@ class GuardModeGuideActivity : AppCompatActivity() {
             done = hasA11y,
             addDivider = true
         ) {
+            ParentAuthSessionManager.global.grantExternalSettingsGrace(SystemClock.elapsedRealtime())
             runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                 .onFailure { Toast.makeText(this, "请手动前往系统无障碍设置开启", Toast.LENGTH_SHORT).show() }
         }
@@ -407,6 +410,7 @@ class GuardModeGuideActivity : AppCompatActivity() {
             optional = true,
             addDivider = true
         ) {
+            ParentAuthSessionManager.global.grantExternalSettingsGrace(SystemClock.elapsedRealtime())
             runCatching { startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
                 .onFailure {
                     runCatching { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }

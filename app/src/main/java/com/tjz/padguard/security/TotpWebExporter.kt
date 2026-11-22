@@ -1,141 +1,182 @@
 package com.tjz.padguard.security
 
-import android.content.ContentValues
-import android.content.Context
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
-import java.io.File
+import com.tjz.padguard.remote.LanRemoteCrypto
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
 
 /**
- * 离线远程 6 位口令生成器 HTML 导出引擎：
- * - 使用家长密码通过 5000 轮 SHA-256 派生密钥加密绑定 TOTP 密钥（HTML 中绝不存明文密钥，防文件泄露）
- * - 内置纯 JS 版 SHA-256 与 HMAC-SHA1，无需 WebCrypto (crypto.subtle)，在手机 file:// 本地直接打开也能 100% 离线运行
- * - 显式标注绑定的 App 版本号与导出日期，避免重置密钥或跨大版本后误用旧网页
+ * 离线远程 6 位口令生成器 HTML 导出引擎（VULN-12 加固版）：
+ * - 停止复用家长 6 位短 PIN，强制采用独立高熵导出保护口令（默认生成 12 位字母+数字，支持 10-32 位）；
+ * - 采用 PBKDF2-HMAC-SHA256（150,000 轮）+ 16 字节随机盐 + 12 字节随机 IV + HMAC-SHA256 认证加密；
+ * - 移除默认写入平板公共 Download 目录的逻辑，统一通过系统文件选择器导出并提示切勿留在孩子平板本地；
+ * - HTML 内解锁框支持 maxlength="32" 字母数字口令，零外联、零 Math.random。
  */
 object TotpWebExporter {
 
-    private const val KDF_ROUNDS = 5000
+    const val DEFAULT_KDF_ITERATIONS = 150_000
+    const val MIN_EXPORT_PASSPHRASE_LENGTH = 10
+    const val MAX_EXPORT_PASSPHRASE_LENGTH = 32
+    private const val EXPORT_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
 
     data class EncryptedPayload(
         val saltHex: String,
+        val ivHex: String,
         val cipherHex: String,
-        val macHex: String
+        val macHex: String,
+        val iterations: Int = DEFAULT_KDF_ITERATIONS
     )
 
+    fun generateExportPassphrase(length: Int = 12): String {
+        val safeLen = length.coerceIn(MIN_EXPORT_PASSPHRASE_LENGTH, MAX_EXPORT_PASSPHRASE_LENGTH)
+        val rng = SecureRandom()
+        while (true) {
+            val candidate = buildString(safeLen) {
+                repeat(safeLen) {
+                    append(EXPORT_ALPHABET[rng.nextInt(EXPORT_ALPHABET.length)])
+                }
+            }
+            if (candidate.any { it.isLetter() } && candidate.any { it.isDigit() }) {
+                return candidate
+            }
+        }
+    }
+
+    fun validateExportPassphrase(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.length !in MIN_EXPORT_PASSPHRASE_LENGTH..MAX_EXPORT_PASSPHRASE_LENGTH) {
+            return "导出保护口令长度需为 $MIN_EXPORT_PASSPHRASE_LENGTH 到 $MAX_EXPORT_PASSPHRASE_LENGTH 位"
+        }
+        if (clean.any { it.isWhitespace() }) {
+            return "导出保护口令不能包含空格"
+        }
+        if (!clean.any { it.isLetter() } || !clean.any { it.isDigit() }) {
+            return "导出保护口令须同时包含字母和数字"
+        }
+        return null
+    }
+
+    fun encryptSecretWithPassphrase(
+        secret: String,
+        passphrase: String,
+        saltHex: String = TotpExtensionVerifier.generateSaltHex(),
+        ivHex: String = LanRemoteCrypto.randomHex(12),
+        iterations: Int = DEFAULT_KDF_ITERATIONS
+    ): EncryptedPayload {
+        val cleanSecret = secret.trim().uppercase()
+        val cleanPass = passphrase.trim()
+        require(cleanSecret.isNotEmpty()) { "TOTP secret cannot be empty" }
+        require(cleanPass.isNotEmpty()) { "Export passphrase cannot be empty" }
+        val cleanSalt = saltHex.trim().lowercase()
+        val cleanIv = ivHex.trim().lowercase()
+        require(cleanSalt.length == 32 && LanRemoteCrypto.hexToBytes(cleanSalt) != null) { "Invalid 16-byte saltHex" }
+        require(cleanIv.length == 24 && LanRemoteCrypto.hexToBytes(cleanIv) != null) { "Invalid 12-byte ivHex" }
+
+        val safeIter = iterations.coerceAtLeast(10_000)
+        val rootKey = LanRemoteCrypto.pbkdf2HmacSha256(
+            passwordUtf8 = cleanPass,
+            saltUtf8 = "SproutTotpExport-v2:$cleanSalt",
+            iterations = safeIter,
+            keyBits = 256
+        )
+        val encKey = LanRemoteCrypto.hmacSha256Bytes(rootKey, "SproutTotp-v2-enc")
+        val macKey = LanRemoteCrypto.hmacSha256Bytes(rootKey, "SproutTotp-v2-mac")
+        val plain = cleanSecret.toByteArray(StandardCharsets.UTF_8)
+        val cipher = xorKeystream(encKey, cleanIv, plain)
+        val cipherHex = LanRemoteCrypto.bytesToHex(cipher)
+        val aad = "v2|$cleanSalt|$safeIter|$cleanIv|$cipherHex"
+        val macHex = LanRemoteCrypto.hmacSha256Hex(macKey, aad)
+        return EncryptedPayload(
+            saltHex = cleanSalt,
+            ivHex = cleanIv,
+            cipherHex = cipherHex,
+            macHex = macHex,
+            iterations = safeIter
+        )
+    }
+
+    fun decryptSecretWithPassphrase(payload: EncryptedPayload, passphrase: String): String? {
+        val cleanPass = passphrase.trim()
+        if (cleanPass.isEmpty()) return null
+        val cleanSalt = payload.saltHex.trim().lowercase()
+        val cleanIv = payload.ivHex.trim().lowercase()
+        val cleanCipherHex = payload.cipherHex.trim().lowercase()
+        val cleanMacHex = payload.macHex.trim().lowercase()
+        if (cleanSalt.length != 32 || cleanIv.length != 24 || cleanMacHex.length != 64) return null
+        if (LanRemoteCrypto.hexToBytes(cleanSalt) == null || LanRemoteCrypto.hexToBytes(cleanIv) == null) return null
+        val cipherBytes = LanRemoteCrypto.hexToBytes(cleanCipherHex) ?: return null
+
+        val safeIter = payload.iterations.coerceAtLeast(10_000)
+        val rootKey = LanRemoteCrypto.pbkdf2HmacSha256(
+            passwordUtf8 = cleanPass,
+            saltUtf8 = "SproutTotpExport-v2:$cleanSalt",
+            iterations = safeIter,
+            keyBits = 256
+        )
+        val macKey = LanRemoteCrypto.hmacSha256Bytes(rootKey, "SproutTotp-v2-mac")
+        val aad = "v2|$cleanSalt|$safeIter|$cleanIv|$cleanCipherHex"
+        val expectedMac = LanRemoteCrypto.hmacSha256Hex(macKey, aad)
+        if (!TotpExtensionVerifier.constantTimeEquals(expectedMac, cleanMacHex)) {
+            return null
+        }
+        val encKey = LanRemoteCrypto.hmacSha256Bytes(rootKey, "SproutTotp-v2-enc")
+        val plain = xorKeystream(encKey, cleanIv, cipherBytes)
+        return String(plain, StandardCharsets.UTF_8)
+    }
+
+    /** 兼容方法签名转发至 PBKDF2 15万轮实现 */
     fun encryptSecretWithPin(
         secret: String,
         pin: String,
         saltHex: String = TotpExtensionVerifier.generateSaltHex()
-    ): EncryptedPayload {
-        val cleanSecret = secret.trim().uppercase()
-        val key = deriveKey(pin.trim(), saltHex)
-        val encKey = sha256(key + ":enc".toByteArray(StandardCharsets.UTF_8))
-        val macKey = sha256(key + ":mac".toByteArray(StandardCharsets.UTF_8))
-        val plain = cleanSecret.toByteArray(StandardCharsets.UTF_8)
-        val cipher = ByteArray(plain.size) { i ->
-            (plain[i].toInt() xor encKey[i % encKey.size].toInt()).toByte()
-        }
-        val mac = sha256(macKey + cipher + ":$saltHex".toByteArray(StandardCharsets.UTF_8))
-        return EncryptedPayload(
-            saltHex = saltHex,
-            cipherHex = cipher.toHex(),
-            macHex = mac.toHex()
-        )
-    }
+    ): EncryptedPayload = encryptSecretWithPassphrase(secret = secret, passphrase = pin, saltHex = saltHex)
 
-    fun decryptSecretWithPin(payload: EncryptedPayload, pin: String): String? {
-        val key = deriveKey(pin.trim(), payload.saltHex)
-        val encKey = sha256(key + ":enc".toByteArray(StandardCharsets.UTF_8))
-        val macKey = sha256(key + ":mac".toByteArray(StandardCharsets.UTF_8))
-        val cipher = hexToBytes(payload.cipherHex) ?: return null
-        val expectedMac = sha256(macKey + cipher + ":${payload.saltHex}".toByteArray(StandardCharsets.UTF_8)).toHex()
-        if (!TotpExtensionVerifier.constantTimeEquals(expectedMac, payload.macHex)) {
-            return null
-        }
-        val plain = ByteArray(cipher.size) { i ->
-            (cipher[i].toInt() xor encKey[i % encKey.size].toInt()).toByte()
-        }
-        return String(plain, StandardCharsets.UTF_8)
-    }
+    fun decryptSecretWithPin(payload: EncryptedPayload, pin: String): String? =
+        decryptSecretWithPassphrase(payload = payload, passphrase = pin)
 
-    private fun deriveKey(pin: String, saltHex: String): ByteArray {
-        var key = sha256("$saltHex:$pin".toByteArray(StandardCharsets.UTF_8))
-        for (i in 0 until KDF_ROUNDS) {
-            key = sha256(key + ":$saltHex:$i".toByteArray(StandardCharsets.UTF_8))
-        }
-        return key
-    }
-
-    private fun sha256(input: ByteArray): ByteArray {
-        return MessageDigest.getInstance("SHA-256").digest(input)
-    }
-
-    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
-
-    private fun hexToBytes(hex: String): ByteArray? {
-        if (hex.length % 2 != 0) return null
-        return runCatching {
-            ByteArray(hex.length / 2) { i ->
-                hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+    private fun xorKeystream(encKey: ByteArray, ivHex: String, data: ByteArray): ByteArray {
+        val out = ByteArray(data.size)
+        var offset = 0
+        var counter = 0
+        val ivBytes = ivHex.toByteArray(StandardCharsets.UTF_8)
+        while (offset < data.size) {
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update(encKey)
+            md.update(ivBytes)
+            md.update(":$counter".toByteArray(StandardCharsets.UTF_8))
+            val block = md.digest()
+            val take = minOf(block.size, data.size - offset)
+            for (i in 0 until take) {
+                out[offset + i] = (data[offset + i].toInt() xor block[i].toInt()).toByte()
             }
-        }.getOrNull()
+            offset += take
+            counter++
+        }
+        return out
     }
 
     fun buildStandaloneHtml(
         secret: String,
-        parentPin: String,
+        exportPassphrase: String,
         appVersionName: String,
-        exportedDate: String = LocalDate.now().toString()
+        exportedDate: String = LocalDate.now().toString(),
+        iterations: Int = DEFAULT_KDF_ITERATIONS
     ): String {
-        val encrypted = encryptSecretWithPin(secret, parentPin)
+        val encrypted = encryptSecretWithPassphrase(
+            secret = secret,
+            passphrase = exportPassphrase,
+            iterations = iterations
+        )
         val verDisplay = "v${appVersionName.trim().removePrefix("v")}"
         return HTML_TEMPLATE
             .replace("__SALT_HEX__", encrypted.saltHex)
+            .replace("__IV_HEX__", encrypted.ivHex)
             .replace("__CIPHER_HEX__", encrypted.cipherHex)
             .replace("__MAC_HEX__", encrypted.macHex)
             .replace("__APP_VERSION__", verDisplay)
             .replace("__EXPORTED_DATE__", exportedDate)
-            .replace("__KDF_ROUNDS__", KDF_ROUNDS.toString())
-    }
-
-    fun saveHtmlToDownloads(context: Context, html: String, appVersionName: String): String? {
-        val ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
-        val cleanVer = appVersionName.trim().removePrefix("v").ifBlank { "latest" }
-        val fileName = "padguard-口令生成器-v${cleanVer}-${ts}.html"
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "text/html")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PadTimeGuard")
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val resolver = context.contentResolver
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-                resolver.openOutputStream(uri)?.use { out ->
-                    out.write(html.toByteArray(StandardCharsets.UTF_8))
-                    out.flush()
-                }
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                "Download/PadTimeGuard/$fileName"
-            } else {
-                val dir = File(
-                    context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
-                    "PadTimeGuard"
-                ).apply { mkdirs() }
-                val target = File(dir, fileName)
-                target.writeText(html, StandardCharsets.UTF_8)
-                target.absolutePath
-            }
-        }.getOrNull()
+            .replace("__KDF_ROUNDS__", encrypted.iterations.toString())
     }
 
     private const val HTML_TEMPLATE = """<!DOCTYPE html>
@@ -143,6 +184,7 @@ object TotpWebExporter {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'" />
 <title>青芽守护 · 离线口令生成器 (__APP_VERSION__)</title>
 <style>
   :root {
@@ -207,9 +249,9 @@ object TotpWebExporter {
     width: 100%;
     margin-top: 16px;
     padding: 14px 16px;
-    font-size: 20px;
-    font-weight: 700;
-    letter-spacing: 6px;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: 1.5px;
     text-align: center;
     border: 1.5px solid var(--divider);
     border-radius: 14px;
@@ -232,10 +274,7 @@ object TotpWebExporter {
   }
   .btn-primary:active { opacity: 0.85; }
   .err { margin-top: 10px; font-size: 13px; color: var(--red); text-align: center; min-height: 18px; }
-
   .hidden { display: none !important; }
-
-  /* 解锁后主界面 */
   .top-bar {
     display: flex;
     align-items: center;
@@ -269,10 +308,7 @@ object TotpWebExporter {
     margin: 10px 0 6px;
     font-variant-numeric: tabular-nums;
   }
-  .hero-timer-wrap {
-    margin: 10px auto 14px;
-    max-width: 240px;
-  }
+  .hero-timer-wrap { margin: 10px auto 14px; max-width: 240px; }
   .hero-timer-text { font-size: 12px; opacity: 0.88; margin-bottom: 6px; }
   .timer-track {
     height: 4px;
@@ -296,20 +332,8 @@ object TotpWebExporter {
     border-radius: 999px;
     cursor: pointer;
   }
-  .copy-btn:active { background: rgba(255,255,255,0.34); }
-
-  .sec-title {
-    font-size: 13px;
-    font-weight: 700;
-    color: var(--muted);
-    margin: 4px 4px 10px;
-  }
-  .quick-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-    margin-bottom: 14px;
-  }
+  .sec-title { font-size: 13px; font-weight: 700; color: var(--muted); margin: 4px 4px 10px; }
+  .quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
   .quick-btn {
     border: 1.5px solid transparent;
     background: var(--card);
@@ -319,14 +343,10 @@ object TotpWebExporter {
     cursor: pointer;
     box-shadow: 0 2px 10px rgba(0,0,0,0.03);
   }
-  .quick-btn.active {
-    border-color: var(--blue);
-    background: var(--blue-soft);
-  }
+  .quick-btn.active { border-color: var(--blue); background: var(--blue-soft); }
   .quick-min { font-size: 19px; font-weight: 800; color: var(--ink); }
   .quick-btn.active .quick-min { color: var(--blue); }
   .quick-desc { font-size: 11.5px; color: var(--subtle); margin-top: 4px; }
-
   .more-toggle {
     width: 100%;
     border: none;
@@ -342,18 +362,8 @@ object TotpWebExporter {
     cursor: pointer;
     margin-bottom: 10px;
   }
-  .more-group {
-    background: var(--card);
-    border-radius: 16px;
-    overflow: hidden;
-    margin-bottom: 12px;
-  }
-  .more-head {
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--subtle);
-    padding: 12px 16px 6px;
-  }
+  .more-group { background: var(--card); border-radius: 16px; overflow: hidden; margin-bottom: 12px; }
+  .more-head { font-size: 12px; font-weight: 700; color: var(--subtle); padding: 12px 16px 6px; }
   .more-item {
     width: 100%;
     border: none;
@@ -369,34 +379,26 @@ object TotpWebExporter {
     cursor: pointer;
   }
   .more-item.active { color: var(--blue); font-weight: 700; background: #F5F9FF; }
-  .footer {
-    text-align: center;
-    font-size: 11.5px;
-    color: var(--subtle);
-    margin-top: 16px;
-    line-height: 1.6;
-  }
+  .footer { text-align: center; font-size: 11.5px; color: var(--subtle); margin-top: 16px; line-height: 1.6; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <!-- 步骤 1：家长密码解锁 -->
   <div id="lockScreen" class="card">
     <div class="badge-row">
       <span class="ver-pill">绑定版本 __APP_VERSION__</span>
       <span class="date-text">导出于 __EXPORTED_DATE__</span>
     </div>
     <h1>离线远程口令生成器</h1>
-    <p class="sub">本文件已加密绑定平板密钥，请输入家长密码解锁后生成 6 位一次性口令。</p>
-    <input id="pinInput" class="pin-input" type="password" inputmode="numeric" maxlength="8" placeholder="输入家长密码" autocomplete="off" />
+    <p class="sub">本文件已通过 PBKDF2 15万轮强加密保护，请输入导出时生成的专属保护口令解锁。</p>
+    <input id="pinInput" class="pin-input" type="password" maxlength="32" placeholder="输入导出保护口令" autocomplete="current-password" />
     <button id="btnUnlock" class="btn-primary">验证并解锁</button>
     <div id="lockError" class="err"></div>
     <div class="warn-tip">
-      版本提示：本网页与平板 <b>__APP_VERSION__</b> 的当前密钥绑定。若在平板上重置了口令密钥或升级大版本导致口令失效，请从平板「家长设置 → 离线远程 6 位口令密钥」重新导出。
+      安全提示：请将本文件发送至家长手机保存，并从孩子受控平板本地彻底删除副本。绑定版本 <b>__APP_VERSION__</b>。
     </div>
   </div>
 
-  <!-- 步骤 2：极简口令生成主界面 -->
   <div id="mainScreen" class="hidden">
     <div class="top-bar">
       <span class="ver-pill">已绑定 __APP_VERSION__</span>
@@ -470,6 +472,7 @@ object TotpWebExporter {
 <script>
 (function() {
   const SALT_HEX = "__SALT_HEX__";
+  const IV_HEX = "__IV_HEX__";
   const CIPHER_HEX = "__CIPHER_HEX__";
   const MAC_HEX = "__MAC_HEX__";
   const KDF_ROUNDS = __KDF_ROUNDS__;
@@ -481,16 +484,14 @@ object TotpWebExporter {
   let currentRawCode = "";
   let timerId = null;
 
-  function strToBytes(str) {
-    return new TextEncoder().encode(str);
-  }
-  function bytesToStr(bytes) {
-    return new TextDecoder().decode(bytes);
-  }
-  function concatBytes(a, b) {
-    const out = new Uint8Array(a.length + b.length);
-    out.set(a, 0);
-    out.set(b, a.length);
+  function strToBytes(str) { return new TextEncoder().encode(str); }
+  function bytesToStr(bytes) { return new TextDecoder().decode(bytes); }
+  function concatAll() {
+    let total = 0;
+    for (let i = 0; i < arguments.length; i++) total += arguments[i].length;
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (let i = 0; i < arguments.length; i++) { out.set(arguments[i], off); off += arguments[i].length; }
     return out;
   }
   function toHex(bytes) {
@@ -504,7 +505,6 @@ object TotpWebExporter {
     return out;
   }
 
-  // 纯 JS SHA-256（兼容 file:// 离线打开，无需 crypto.subtle）
   const K256 = new Uint32Array([
     0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
     0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -516,18 +516,13 @@ object TotpWebExporter {
     0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
   ]);
   function sha256(msg) {
-    const len = msg.length;
-    const bitLen = len * 8;
-    const totalLen = Math.ceil((len + 9) / 64) * 64;
+    const len = msg.length, bitLen = len * 8, totalLen = Math.ceil((len + 9) / 64) * 64;
     const buf = new Uint8Array(totalLen);
-    buf.set(msg, 0);
-    buf[len] = 0x80;
+    buf.set(msg, 0); buf[len] = 0x80;
     const dv = new DataView(buf.buffer);
     dv.setUint32(totalLen - 8, Math.floor(bitLen / 0x100000000), false);
     dv.setUint32(totalLen - 4, bitLen >>> 0, false);
-
-    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
-    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a,h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;
     const w = new Uint32Array(64);
     for (let off = 0; off < totalLen; off += 64) {
       for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
@@ -536,7 +531,7 @@ object TotpWebExporter {
         const s1 = ((w[i-2]>>>17)|(w[i-2]<<15)) ^ ((w[i-2]>>>19)|(w[i-2]<<13)) ^ (w[i-2]>>>10);
         w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
       }
-      let a=h0, b=h1, c=h2, d=h3, e=h4, f=h5, g=h6, h=h7;
+      let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;
       for (let i = 0; i < 64; i++) {
         const S1 = ((e>>>6)|(e<<26)) ^ ((e>>>11)|(e<<21)) ^ ((e>>>25)|(e<<7));
         const ch = (e & f) ^ ((~e) & g);
@@ -549,24 +544,52 @@ object TotpWebExporter {
       h0=(h0+a)>>>0; h1=(h1+b)>>>0; h2=(h2+c)>>>0; h3=(h3+d)>>>0;
       h4=(h4+e)>>>0; h5=(h5+f)>>>0; h6=(h6+g)>>>0; h7=(h7+h)>>>0;
     }
-    const out = new Uint8Array(32);
-    const odv = new DataView(out.buffer);
+    const out = new Uint8Array(32), odv = new DataView(out.buffer);
     [h0,h1,h2,h3,h4,h5,h6,h7].forEach((v, idx) => odv.setUint32(idx*4, v, false));
     return out;
   }
 
-  // 纯 JS SHA-1 + HMAC-SHA1（与客户端 TotpExtensionVerifier 100% 字节级一致）
+  function hmacSha256(keyBytes, msgBytes) {
+    const k = keyBytes.length > 64 ? sha256(keyBytes) : keyBytes;
+    const oPad = new Uint8Array(64), iPad = new Uint8Array(64);
+    for (let i = 0; i < 64; i++) {
+      const kb = i < k.length ? k[i] : 0;
+      iPad[i] = kb ^ 0x36; oPad[i] = kb ^ 0x5c;
+    }
+    return sha256(concatAll(oPad, sha256(concatAll(iPad, msgBytes))));
+  }
+
+  async function pbkdf2Sha256(passStr, saltStr, iter) {
+    if (window.crypto && window.crypto.subtle) {
+      const keyMat = await crypto.subtle.importKey("raw", strToBytes(passStr), "PBKDF2", false, ["deriveBits"]);
+      const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: strToBytes(saltStr), iterations: iter, hash: "SHA-256" }, keyMat, 256);
+      return new Uint8Array(bits);
+    }
+    const pB = strToBytes(passStr), sB = concatAll(strToBytes(saltStr), new Uint8Array([0, 0, 0, 1]));
+    let u = hmacSha256(pB, sB), t = new Uint8Array(u);
+    for (let i = 1; i < iter; i++) { u = hmacSha256(pB, u); for (let j = 0; j < 32; j++) t[j] ^= u[j]; }
+    return t;
+  }
+
+  function xorStream(encKey, ivHex, data) {
+    const out = new Uint8Array(data.length), ivB = strToBytes(ivHex);
+    let off = 0, ctr = 0;
+    while (off < data.length) {
+      const blk = sha256(concatAll(encKey, ivB, strToBytes(":" + ctr)));
+      const take = Math.min(blk.length, data.length - off);
+      for (let i = 0; i < take; i++) out[off + i] = data[off + i] ^ blk[i];
+      off += take; ctr++;
+    }
+    return out;
+  }
+
   function sha1(msg) {
-    const len = msg.length;
-    const bitLen = len * 8;
-    const totalLen = Math.ceil((len + 9) / 64) * 64;
+    const len = msg.length, bitLen = len * 8, totalLen = Math.ceil((len + 9) / 64) * 64;
     const buf = new Uint8Array(totalLen);
-    buf.set(msg, 0);
-    buf[len] = 0x80;
+    buf.set(msg, 0); buf[len] = 0x80;
     const dv = new DataView(buf.buffer);
     dv.setUint32(totalLen - 8, Math.floor(bitLen / 0x100000000), false);
     dv.setUint32(totalLen - 4, bitLen >>> 0, false);
-
     let h0=0x67452301, h1=0xEFCDAB89, h2=0x98BADCFE, h3=0x10325476, h4=0xC3D2E1F0;
     const w = new Uint32Array(80);
     for (let off = 0; off < totalLen; off += 64) {
@@ -587,18 +610,16 @@ object TotpWebExporter {
       }
       h0=(h0+a)>>>0; h1=(h1+b)>>>0; h2=(h2+c)>>>0; h3=(h3+d)>>>0; h4=(h4+e)>>>0;
     }
-    const out = new Uint8Array(20);
-    const odv = new DataView(out.buffer);
+    const out = new Uint8Array(20), odv = new DataView(out.buffer);
     [h0,h1,h2,h3,h4].forEach((v, idx) => odv.setUint32(idx*4, v, false));
     return out;
   }
 
   function hmacSha1(keyBytes, msgBytes) {
     let k = keyBytes.length > 64 ? sha1(keyBytes) : keyBytes;
-    const oPad = new Uint8Array(64).fill(0x5c);
-    const iPad = new Uint8Array(64).fill(0x36);
+    const oPad = new Uint8Array(64).fill(0x5c), iPad = new Uint8Array(64).fill(0x36);
     for (let i = 0; i < k.length; i++) { oPad[i] ^= k[i]; iPad[i] ^= k[i]; }
-    return sha1(concatBytes(oPad, sha1(concatBytes(iPad, msgBytes))));
+    return sha1(concatAll(oPad, sha1(concatAll(iPad, msgBytes))));
   }
 
   function computeCode(secret, actionKey, step) {
@@ -611,18 +632,14 @@ object TotpWebExporter {
     return String(bin % 1000000).padStart(6, "0");
   }
 
-  function tryDecryptSecret(pin) {
-    let key = sha256(strToBytes(SALT_HEX + ":" + pin.trim()));
-    for (let i = 0; i < KDF_ROUNDS; i++) {
-      key = sha256(concatBytes(key, strToBytes(":" + SALT_HEX + ":" + i)));
-    }
-    const encKey = sha256(concatBytes(key, strToBytes(":enc")));
-    const macKey = sha256(concatBytes(key, strToBytes(":mac")));
-    const cipher = fromHex(CIPHER_HEX);
-    const mac = toHex(sha256(concatBytes(concatBytes(macKey, cipher), strToBytes(":" + SALT_HEX))));
+  async function tryDecryptSecret(passphrase) {
+    const rootKey = await pbkdf2Sha256(passphrase.trim(), "SproutTotpExport-v2:" + SALT_HEX, KDF_ROUNDS);
+    const macKey = hmacSha256(rootKey, strToBytes("SproutTotp-v2-mac"));
+    const aad = "v2|" + SALT_HEX + "|" + KDF_ROUNDS + "|" + IV_HEX + "|" + CIPHER_HEX;
+    const mac = toHex(hmacSha256(macKey, strToBytes(aad)));
     if (mac !== MAC_HEX) return null;
-    const plain = new Uint8Array(cipher.length);
-    for (let i = 0; i < cipher.length; i++) plain[i] = cipher[i] ^ encKey[i % encKey.length];
+    const encKey = hmacSha256(rootKey, strToBytes("SproutTotp-v2-enc"));
+    const plain = xorStream(encKey, IV_HEX, fromHex(CIPHER_HEX));
     return bytesToStr(plain);
   }
 
@@ -649,27 +666,35 @@ object TotpWebExporter {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  function unlock() {
+  async function unlock() {
     const pin = document.getElementById("pinInput").value.trim();
     const errEl = document.getElementById("lockError");
+    const btn = document.getElementById("btnUnlock");
     if (pin.length < 4) {
-      errEl.textContent = "请输入完整的家长密码";
+      errEl.textContent = "请输入完整的导出保护口令";
       return;
     }
     errEl.textContent = "";
-    const secret = tryDecryptSecret(pin);
-    if (!secret) {
-      errEl.textContent = "家长密码不正确，请重试";
+    btn.textContent = "正在验证解密...";
+    btn.disabled = true;
+    try {
+      const secret = await tryDecryptSecret(pin);
+      if (!secret) {
+        errEl.textContent = "导出保护口令不正确，请重试";
+        document.getElementById("pinInput").value = "";
+        return;
+      }
+      unlockedSecret = secret;
       document.getElementById("pinInput").value = "";
-      return;
+      document.getElementById("lockScreen").classList.add("hidden");
+      document.getElementById("mainScreen").classList.remove("hidden");
+      refreshCodeDisplay();
+      if (timerId) clearInterval(timerId);
+      timerId = setInterval(refreshCodeDisplay, 1000);
+    } finally {
+      btn.textContent = "验证并解锁";
+      btn.disabled = false;
     }
-    unlockedSecret = secret;
-    document.getElementById("pinInput").value = "";
-    document.getElementById("lockScreen").classList.add("hidden");
-    document.getElementById("mainScreen").classList.remove("hidden");
-    refreshCodeDisplay();
-    if (timerId) clearInterval(timerId);
-    timerId = setInterval(refreshCodeDisplay, 1000);
   }
 
   document.getElementById("btnUnlock").addEventListener("click", unlock);

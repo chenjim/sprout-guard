@@ -7,55 +7,39 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.Settings
+import android.telecom.TelecomManager
 import android.view.View
 import android.view.WindowManager
-import android.view.inputmethod.InputMethodManager
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.tjz.padguard.security.ParentAuthSessionManager
 
 /**
- * 全品牌 Android 厂商兼容适配层（OEM Adapter）：
- * - 动态解析当前设备的系统桌面、权限控制器、输入法与设置包名，彻底解耦对小米 MIUI/HyperOS 的硬编码依赖；
- * - 仅在小米/红米/POCO 设备上写入私有导航键值 force_fsg_nav_bar，不影响联想 ZUI、三星 One UI、OPPO ColorOS、vivo OriginOS 及原生 Android。
+ * 全品牌 Android 厂商兼容适配层（VULN-04 / VULN-05 加固版）：
+ * - 彻底移除所有包名子串模糊匹配（如 inputmethod / permissioncontroller / contacts / dialer）；
+ * - 所有系统核心组件与原生拨号器均强制校验 ApplicationInfo.FLAG_SYSTEM 或 FLAG_UPDATED_SYSTEM_APP；
+ * - 输入法仅提取当前唯一启用的 Settings.Secure.DEFAULT_INPUT_METHOD，且非系统输入法的独立桌面 Activity 仍受管控拦截。
  */
 object OemCompatibility {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
-    private var cachedEssentialPackages: Set<String>? = null
+    private var cachedVerifiedEssentialSystemPkgs: Set<String>? = null
+
+    @Volatile
+    private var cachedVerifiedSystemDialerPkgs: Set<String>? = null
 
     @Volatile
     private var cachedSystemHomePkg: String? = null
-
-    private val STATIC_ESSENTIAL_FALLBACKS = setOf(
-        "android",
-        "com.android.systemui",
-        "com.android.permissioncontroller",
-        "com.google.android.permissioncontroller",
-        "com.android.documentsui",
-        "com.android.providers.media.module",
-        "com.android.printspooler",
-        "com.lbe.security.miui",
-        "com.xiaomi.permissioncontroller",
-        "com.miui.securitycenter",
-        "com.oplus.securitypermission",
-        "com.coloros.securitypermission",
-        "com.oplus.safecenter",
-        "com.vivo.permissionmanager",
-        "com.iqoo.secure",
-        "com.samsung.android.permissioncontroller",
-        "com.zui.safecenter",
-        "com.hihonor.systemmanager",
-        "com.huawei.systemmanager"
-    )
 
     private val STATIC_SENSITIVE_SETTINGS = setOf(
         "com.android.settings",
@@ -80,12 +64,6 @@ object OemCompatibility {
 
     fun isPhone(context: Context): Boolean = !isTablet(context)
 
-    /**
-     * 挖孔屏 / 刘海屏与状态栏兼容策略（方案 A）：
-     * - 手机端（< sw600dp）：启用 SHORT_EDGES + Edge-to-Edge 透明状态栏（深色图标），
-     *   彻底消除小米 HyperOS / MIUI 等挖孔屏手机在全屏模式下的顶部纯黑边；锁定态下配合 Device Owner 禁拉状态栏防破解。
-     * - 平板端（>= sw600dp）：完整保留原有全屏隐藏状态栏行为，不影响 iPad 风格平板排版。
-     */
     fun shouldKeepTransparentStatusBarOnLauncher(context: Context): Boolean = isPhone(context)
 
     fun applyCutoutMode(activity: Activity) {
@@ -101,7 +79,6 @@ object OemCompatibility {
         }
     }
 
-    /** 统一处理儿童桌面窗口显示策略（手机端透明状态栏 + 挖孔融合；平板端保持原有沉浸隐藏） */
     fun applyLauncherWindowPolicy(activity: Activity, hideNavBar: Boolean) {
         runCatching {
             val window = activity.window
@@ -138,7 +115,6 @@ object OemCompatibility {
         }
     }
 
-    /** 统一处理手机端各子页面（家长设置 / 使用报告 / 拦截 / 刷脸 / 急救页）的 Edge-to-Edge 与挖孔安全区 */
     fun applyPageWindowPolicy(activity: Activity, rootView: View, applyBottomInset: Boolean = true) {
         applyCutoutMode(activity)
         if (!isPhone(activity)) return
@@ -156,7 +132,6 @@ object OemCompatibility {
         }
     }
 
-    /** 动态为视图叠加系统状态栏/挖孔区与底部手势条安全内边距（自动记录初始 padding，防重复叠加） */
     fun applySafeAreaPadding(
         view: View,
         applyTop: Boolean = true,
@@ -178,6 +153,16 @@ object OemCompatibility {
         ViewCompat.requestApplyInsets(view)
     }
 
+    fun isSystemAppPackage(context: Context, pkg: String): Boolean {
+        val clean = pkg.trim()
+        if (clean.isEmpty()) return false
+        if (clean == "android") return true
+        return runCatching {
+            val ai = context.packageManager.getApplicationInfo(clean, 0)
+            (ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+        }.getOrDefault(false)
+    }
+
     fun resolveSystemHomeComponent(context: Context): ComponentName? {
         val pm = context.packageManager
         val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -192,7 +177,7 @@ object OemCompatibility {
 
         val systemHome = candidates.firstOrNull { ai ->
             val flags = ai.applicationInfo?.flags ?: 0
-            (flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
         } ?: candidates.firstOrNull()
 
         return systemHome?.let {
@@ -209,38 +194,118 @@ object OemCompatibility {
     fun isSystemHomePackage(context: Context, pkg: String?): Boolean {
         if (pkg.isNullOrBlank()) return false
         val home = getSystemHomePackageName(context)
-        return pkg == home || pkg == "com.miui.home"
+        return (pkg == home || pkg == "com.miui.home") && isSystemAppPackage(context, pkg)
     }
 
-    fun getEssentialSystemPackages(context: Context): Set<String> {
-        cachedEssentialPackages?.let { return it }
-
-        val result = linkedSetOf<String>()
-        result.addAll(STATIC_ESSENTIAL_FALLBACKS)
-
+    /** 严格校验 FLAG_SYSTEM 的系统基础权限控制器与核心模块集合（不含输入法与拨号器） */
+    fun getVerifiedEssentialSystemPackages(context: Context): Set<String> {
+        cachedVerifiedEssentialSystemPkgs?.let { return it }
         val pm = context.packageManager
+        val permControllerCandidates = linkedSetOf<String>()
         runCatching {
             val permIntent = Intent("android.content.pm.action.REQUEST_PERMISSIONS")
-            pm.queryIntentActivities(permIntent, PackageManager.MATCH_DEFAULT_ONLY)
-                .forEach { it.activityInfo?.packageName?.let { p -> result.add(p) } }
+            pm.queryIntentActivities(permIntent, PackageManager.MATCH_SYSTEM_ONLY)
+                .forEach { ri -> ri.activityInfo?.packageName?.let { permControllerCandidates.add(it) } }
         }
-
-        runCatching {
-            val imm = context.getSystemService(InputMethodManager::class.java)
-            imm?.enabledInputMethodList?.forEach { result.add(it.packageName) }
-            imm?.inputMethodList?.forEach { result.add(it.packageName) }
-        }
-
-        cachedEssentialPackages = result
-        return result
+        val verified = EssentialPackagePolicy.resolveVerifiedEssentialSystemPackages(
+            permissionControllerCandidates = permControllerCandidates,
+            isSystemPackage = { p -> isSystemAppPackage(context, p) }
+        )
+        cachedVerifiedEssentialSystemPkgs = verified
+        return verified
     }
 
-    fun isEssentialSystemPackage(context: Context, pkg: String): Boolean {
-        if (pkg in getEssentialSystemPackages(context)) return true
-        val lower = pkg.lowercase()
-        return lower.contains("inputmethod") ||
-            lower.contains("permissioncontroller") ||
-            lower.contains("printspooler")
+    /**
+     * VULN-04：解析系统原生拨号器与 Telecom 通话组件（强制 MATCH_SYSTEM_ONLY + FLAG_SYSTEM 校验），
+     * 确保整机停用态与 LockTask 下 110/120/亲情号能够正常呼出。
+     */
+    fun resolveSystemDialerAndTelecomPackages(context: Context): Set<String> {
+        cachedVerifiedSystemDialerPkgs?.let { return it }
+        val pm = context.packageManager
+        val dialCandidates = linkedSetOf<String>()
+        runCatching {
+            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))
+            pm.queryIntentActivities(dialIntent, PackageManager.MATCH_SYSTEM_ONLY)
+                .forEach { ri -> ri.activityInfo?.packageName?.let { dialCandidates.add(it) } }
+        }
+        val verified = EssentialPackagePolicy.resolveVerifiedSystemDialerPackages(
+            systemDialerCandidates = dialCandidates,
+            isSystemPackage = { p -> isSystemAppPackage(context, p) }
+        )
+        cachedVerifiedSystemDialerPkgs = verified
+        return verified
+    }
+
+    /** 仅提取当前唯一启用的默认输入法包名（不再遍历放行本机全部输入法） */
+    fun resolveActiveDefaultImePackage(context: Context): String? {
+        val raw = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        }.getOrNull()
+        val compPkg = runCatching {
+            raw?.let { ComponentName.unflattenFromString(it)?.packageName }
+        }.getOrNull() ?: EssentialPackagePolicy.extractDefaultImePackage(raw)
+        return compPkg?.takeIf { it.isNotBlank() && it != context.packageName }
+    }
+
+    /** 供 KioskController.setLockTaskPackages 使用的基础白名单（含系统核心、系统拨号与唯一当前默认输入法） */
+    fun getLockTaskBaseAllowlist(context: Context): Set<String> {
+        return EssentialPackagePolicy.buildLockTaskBaseAllowlist(
+            ownPackage = context.packageName,
+            verifiedEssentialSystemPackages = getVerifiedEssentialSystemPackages(context),
+            verifiedSystemDialerPackages = resolveSystemDialerAndTelecomPackages(context),
+            activeDefaultImePackage = resolveActiveDefaultImePackage(context)
+        )
+    }
+
+    /**
+     * 前台 Activity 豁免检查（供 UsageMonitorService 与 GuardAccessibilityService 统一调用）：
+     * - 非系统应用伪造包名一律返回 false；
+     * - 非系统第三方默认输入法若具备独立桌面主界面（CATEGORY_LAUNCHER）被主动打开到前台，返回 false 予以拦截。
+     */
+    fun isForegroundExemptEssentialPackage(context: Context, pkg: String): Boolean {
+        val isSys = isSystemAppPackage(context, pkg)
+        val hasLauncher = runCatching {
+            context.packageManager.getLaunchIntentForPackage(pkg) != null
+        }.getOrDefault(false)
+        return EssentialPackagePolicy.isForegroundExemptEssentialPackage(
+            pkg = pkg,
+            ownPackage = context.packageName,
+            verifiedEssentialSystemPackages = getVerifiedEssentialSystemPackages(context),
+            activeDefaultImePackage = resolveActiveDefaultImePackage(context),
+            isSystemApp = isSys,
+            hasLauncherEntry = hasLauncher
+        )
+    }
+
+    /**
+     * 判断当前前台是否为允许通行的系统紧急呼叫/活跃通话界面：
+     * - 仅限经过 FLAG_SYSTEM 校验的系统原生拨号/通话组件；
+     * - 具有桌面入口的拨号盘仅在处于通话中（TelecomManager.isInCall）或刚从紧急呼叫入口发起拨号窗口期内放行，防日常逃逸。
+     */
+    fun isActiveCallOrEmergencyDialAllowed(
+        context: Context,
+        pkg: String,
+        nowElapsedMs: Long
+    ): Boolean {
+        val dialerPkgs = resolveSystemDialerAndTelecomPackages(context)
+        if (pkg !in dialerPkgs) return false
+        val isSys = isSystemAppPackage(context, pkg)
+        if (!isSys) return false
+        val inSystemCall = runCatching {
+            @Suppress("MissingPermission")
+            context.getSystemService(TelecomManager::class.java)?.isInCall == true
+        }.getOrDefault(false)
+        val inDialGrace = ParentAuthSessionManager.global.isEmergencyDialGraceActive(nowElapsedMs)
+        val hasLauncher = runCatching {
+            context.packageManager.getLaunchIntentForPackage(pkg) != null
+        }.getOrDefault(false)
+        return EssentialPackagePolicy.isForegroundAllowedSystemDialerOrCallUi(
+            pkg = pkg,
+            verifiedSystemDialerPackages = dialerPkgs,
+            isSystemApp = isSys,
+            isInCallOrEmergencyDialGrace = inSystemCall || inDialGrace,
+            hasLauncherEntry = hasLauncher
+        )
     }
 
     fun isSensitiveSettingsOrInstaller(context: Context, pkg: String): Boolean {
@@ -254,19 +319,9 @@ object OemCompatibility {
         return settingsPkg != null && pkg == settingsPkg
     }
 
-    private val KNOWN_CLOCK_PACKAGES = listOf(
-        "com.android.deskclock",
-        "com.google.android.deskclock",
-        "com.sec.android.app.clockpackage",
-        "com.coloros.alarmclock",
-        "com.oneplus.deskclock",
-        "com.huawei.deskclock",
-        "com.hihonor.deskclock",
-        "com.vivo.alarmclock",
-        "com.zui.deskclock"
-    )
+    val KNOWN_CLOCK_PACKAGES: List<String> = EssentialPackagePolicy.KNOWN_SYSTEM_CLOCK_PACKAGES.toList()
 
-    /** 动态解析各品牌系统的默认时钟 App（小米/谷歌/三星/OPPO/华为/vivo/联想等通用） */
+    /** 动态解析各品牌系统的默认时钟 App（仅限系统内置时钟，防第三方伪装） */
     fun resolveDefaultClockPackage(context: Context): String? {
         val pm = context.packageManager
         val probeActions = listOf(
@@ -276,19 +331,20 @@ object OemCompatibility {
         )
         for (action in probeActions) {
             val resolved = runCatching {
-                pm.resolveActivity(Intent(action), PackageManager.MATCH_DEFAULT_ONLY)
+                pm.resolveActivity(Intent(action), PackageManager.MATCH_SYSTEM_ONLY)
                     ?.activityInfo?.packageName
             }.getOrNull()
             if (!resolved.isNullOrBlank() &&
                 resolved != context.packageName &&
                 resolved != "android" &&
+                isSystemAppPackage(context, resolved) &&
                 pm.getLaunchIntentForPackage(resolved) != null
             ) {
                 return resolved
             }
         }
         for (pkg in KNOWN_CLOCK_PACKAGES) {
-            if (pm.getLaunchIntentForPackage(pkg) != null) {
+            if (isSystemAppPackage(context, pkg) && pm.getLaunchIntentForPackage(pkg) != null) {
                 return pkg
             }
         }

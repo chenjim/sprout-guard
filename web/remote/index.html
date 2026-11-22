@@ -6,6 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="青芽远程">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss: ws: https: http:; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'">
 <title>青芽守护 · 在线远程控制台</title>
 <style>
 :root{--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--sub:#6E6E73;--blue:#007AFF;--green:#34C759;--orange:#FF9500;--red:#FF3B30;--line:#E5E5EA}
@@ -56,13 +57,13 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
   <div class="top">
     <div>
       <div class="title">青芽守护 · 远程控制台</div>
-      <div class="sub" id="devSub">在线多设备控制台 · 端到端加密</div>
+      <div class="sub" id="devSub">在线多设备控制台 · 端到端加密 v2</div>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
       <a class="mini-btn" style="background:#EFEFF4;color:var(--ink);text-decoration:none" href="../">返回官网</a>
-      <button class="mini-btn mini-btn-green hide" id="btnSwitchLan" onclick="switchToLan()">⚡ 局域网直连</button>
-      <button class="mini-btn hide" id="btnRefresh" onclick="refreshStatus()">刷新</button>
-      <button class="mini-btn hide" id="btnLogout" onclick="logoutDevice()" style="background:#FDECEB;color:var(--red)">退出</button>
+      <button type="button" class="mini-btn mini-btn-green hide" id="btnSwitchLan">⚡ 局域网直连</button>
+      <button type="button" class="mini-btn hide" id="btnRefresh">刷新</button>
+      <button type="button" class="mini-btn hide" id="btnLogout" style="background:#FDECEB;color:var(--red)">退出</button>
     </div>
   </div>
 
@@ -70,16 +71,16 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
 
   <div id="updateBanner" class="banner hide">
     <span id="updateText">发现新版在线控制台</span>
-    <button class="mini-btn" onclick="location.replace(location.pathname+'?v='+Date.now())">立即刷新</button>
+    <button type="button" class="mini-btn" id="btnReloadConsole">立即刷新</button>
   </div>
 
   <div id="verWarnBanner" class="warn-banner hide"></div>
 
   <div id="pairBox" class="card hide">
-    <div style="font-size:16px;font-weight:700;margin-bottom:4px">绑定孩子设备（免复制粘贴）</div>
-    <div class="sub" style="margin-bottom:12px">手机端推荐直接用系统相机扫平板「远程控制 → 扫码绑定手机」二维码；若在电脑浏览器打开，请用下方反向扫码登录。</div>
+    <div style="font-size:16px;font-weight:700;margin-bottom:4px">绑定孩子设备（Split-Secret 零长期密钥落盘）</div>
+    <div class="sub" style="margin-bottom:12px">手机端请直接用系统相机扫平板「远程控制 → 扫码绑定手机」二维码后输入 12 位专属口令；电脑端可用下方反向扫码获取 7 天可单点撤销的短期授权。</div>
 
-    <button class="btn btn-primary" id="btnGenReverseQr" onclick="startReverseQrLogin()">电脑端反向扫码登录（平板扫本页二维码）</button>
+    <button type="button" class="btn btn-primary" id="btnGenReverseQr">电脑端反向扫码登录（平板扫本页二维码）</button>
 
     <div id="reverseQrPanel" class="hide">
       <div class="qr-stage">
@@ -87,11 +88,11 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
         <div id="reverseQrStatus" class="sub" style="margin-top:8px;text-align:center">正在建立一次性加密接收通道...</div>
         <div class="step-box">
           <b>平板端扫码入口：</b><br>
-          打开平板 <b>青芽守护 → 家长设置 → 安全与家长 → 远程控制 → 高级远程设置 → 扫电脑二维码登录</b>，对准上方二维码一扫确认即可（无需任何复制粘贴，配对密钥仅存本页内存）。
+          打开平板 <b>青芽守护 → 家长设置 → 安全与家长 → 远程控制 → 高级远程设置 → 扫电脑二维码登录</b>，对准上方二维码一扫确认即可（短期授权仅存当前标签页会话内存，绝不写入浏览器永久存储）。
         </div>
         <div class="row" style="width:100%;margin-top:10px">
-          <button class="btn btn-soft" onclick="startReverseQrLogin()">刷新二维码</button>
-          <button class="btn btn-gray" onclick="stopReverseQrLogin()">取消扫码</button>
+          <button type="button" class="btn btn-soft" id="btnRefreshReverseQr">刷新二维码</button>
+          <button type="button" class="btn btn-gray" id="btnCancelReverseQr">取消扫码</button>
         </div>
       </div>
     </div>
@@ -100,24 +101,21 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
       <summary>▸ 或手动粘贴配对链接（备用）</summary>
       <div style="margin-top:10px">
         <textarea id="inPairUrl" rows="3" placeholder="粘贴平板复制的远程控制台链接（.../#cfg=...）"></textarea>
-        <button class="btn btn-soft" onclick="importFromInput()">保存设备配置</button>
+        <button type="button" class="btn btn-soft" id="btnImportPairUrl">保存设备连接元数据</button>
         <div id="pairErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
       </div>
     </details>
   </div>
 
   <div id="loginBox" class="card hide">
-    <div style="font-size:16px;font-weight:700;margin-bottom:4px">连接设备（免输口令）</div>
-    <div class="sub" id="loginHint" style="margin-bottom:14px">手机端请直接用相机扫平板「扫码绑定手机」二维码即可免密直连；电脑端点击下方按钮让平板扫一扫即可直接控制。</div>
-    <button class="btn btn-primary" onclick="openPairBox();startReverseQrLogin()">平板扫一扫免密登录（推荐 · 无需输口令）</button>
+    <div style="font-size:16px;font-weight:700;margin-bottom:4px">输入 12 位远程口令或扫码授权</div>
+    <div class="sub" id="loginHint" style="margin-bottom:14px">手机端请输入首次扫码展示的 12 位专属远程口令（支持系统密码管理器自动填充，派生密钥仅驻留当前标签页）；电脑端也可点下方用平板扫一扫免输口令。</div>
+    <input id="inPin" type="password" autocomplete="current-password" placeholder="输入 12 位专属远程口令">
+    <button type="button" class="btn btn-primary" id="btnConnect">口令加密连接</button>
     <div id="loginErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
-    <details style="margin-top:14px">
-      <summary>▸ 或使用 12 位远程口令手动登录（备用）</summary>
-      <div style="margin-top:10px">
-        <input id="inPin" type="password" autocomplete="current-password" placeholder="输入 12 位专属远程口令">
-        <button class="btn btn-soft" id="btnConnect" onclick="connectMqtt()">口令加密连接</button>
-      </div>
-    </details>
+    <div style="margin-top:12px">
+      <button type="button" class="btn btn-soft" id="btnSwitchReversePair">或用平板扫一扫短期免密登录（电脑端推荐）</button>
+    </div>
   </div>
 
   <div id="dashBox" class="hide">
@@ -135,23 +133,23 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
       </div>
       <div class="row" style="margin-bottom:10px">
         <select id="selScenario" style="margin:0;flex:1"></select>
-        <button class="btn btn-soft" style="width:auto;white-space:nowrap" onclick="switchScenario()">切换情景</button>
+        <button type="button" class="btn btn-soft" id="btnSwitchScenario" style="width:auto;white-space:nowrap">切换情景</button>
       </div>
       <div class="row" style="margin-bottom:10px">
-        <button class="btn btn-primary" id="btnFreeze" onclick="toggleFreeze()" style="background:#1C1C1E">一键整机停用锁（含学习全锁 · 仅留紧急呼叫）</button>
+        <button type="button" class="btn btn-primary" id="btnFreeze" style="background:#1C1C1E">一键整机停用锁（含学习全锁 · 仅留紧急呼叫）</button>
       </div>
       <div id="exclusiveRow" class="row hide" style="margin-bottom:10px">
-        <button class="btn btn-soft" onclick="activateOnlyCurrentDevice()">仅启用当前设备（其余设备一键整机停用）</button>
+        <button type="button" class="btn btn-soft" id="btnExclusiveDevice">仅启用当前设备（其余设备一键整机停用）</button>
       </div>
       <div class="row" style="margin-bottom:10px">
-        <button class="btn btn-primary" id="btnHomework" onclick="toggleHomework()" style="background:var(--green)">一键写作业模式（仅留学习）</button>
+        <button type="button" class="btn btn-primary" id="btnHomework" style="background:var(--green)">一键写作业模式（仅留学习）</button>
       </div>
       <div class="row">
-        <button class="btn btn-primary" onclick="sendRpc({action:'lock_now'})">立即锁回桌面</button>
-        <button class="btn btn-gray" onclick="sendRpc({action:'set_guard_mode',mode:'TEMP_DESKTOP_UNLOCKED'})">临时解锁一次</button>
+        <button type="button" class="btn btn-primary" id="btnLockNow">立即锁回桌面</button>
+        <button type="button" class="btn btn-gray" id="btnTempUnlock">临时解锁一次</button>
       </div>
       <div id="focusRow" class="hide" style="margin-top:10px">
-        <button class="btn btn-red" id="btnClearFocus" onclick="sendRpc({action:'clear_single_focus'})">结束单应用专注</button>
+        <button type="button" class="btn btn-red" id="btnClearFocus">结束单应用专注</button>
       </div>
     </div>
 
@@ -168,9 +166,10 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
 <div class="toast" id="toast"></div>
 
 <script>
-const CONSOLE_VERSION = '3.24.3';
-const CONSOLE_VER_CODE = 244;
+const CONSOLE_VERSION = '3.26.1';
+const CONSOLE_VER_CODE = 248;
 const STORAGE_KEY_V2 = 'sprout_remote_devices_v2';
+const SESSION_AUTH_KEY = 'sprout_remote_ephemeral_v2';
 const DEFAULT_PAIR_HOST = 'broker.emqx.io';
 const DEFAULT_PAIR_WSS = 'wss://broker.emqx.io:8084/mqtt';
 
@@ -180,13 +179,15 @@ function digest(bytes){const l=bytes.length,bl=l*8,pl=((l+9+63)&~63),b=new Uint8
 return{digest}})();
 const enc=new TextEncoder(),dec=new TextDecoder();
 const toHex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
-const fromHex=h=>{const a=new Uint8Array(h.length/2);for(let i=0;i<a.length;i++)a[i]=parseInt(h.substr(i*2,2),16);return a};
+const fromHex=h=>{if(typeof h!=='string'||h.length%2!==0)return null;const a=new Uint8Array(h.length/2);for(let i=0;i<a.length;i++){const v=parseInt(h.substr(i*2,2),16);if(Number.isNaN(v))return null;a[i]=v}return a};
 function cat(...arrs){let n=0;arrs.forEach(a=>n+=a.length);const r=new Uint8Array(n);let o=0;arrs.forEach(a=>{r.set(a,o);o+=a.length});return r}
 function hmac(kB,msg){const k=kB.length>64?SHA256.digest(kB):kB;const ip=new Uint8Array(64),op=new Uint8Array(64);for(let i=0;i<64;i++){const kb=i<k.length?k[i]:0;ip[i]=kb^0x36;op[i]=kb^0x5c}return SHA256.digest(cat(op,SHA256.digest(cat(ip,typeof msg==='string'?enc.encode(msg):msg))))}
+function constEq(a,b){if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0}
 async function pbkdf2Sha256(passStr,saltStr,iter){
-  if(window.crypto&&window.crypto.subtle){
-    const keyMat=await crypto.subtle.importKey('raw',enc.encode(passStr),'PBKDF2',false,['deriveBits']);
-    const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(saltStr),iterations:iter,hash:'SHA-256'},keyMat,256);
+  const cObj=(typeof globalThis!=='undefined'&&globalThis.crypto)?globalThis.crypto:null;
+  if(cObj&&cObj.subtle){
+    const keyMat=await cObj.subtle.importKey('raw',enc.encode(passStr),'PBKDF2',false,['deriveBits']);
+    const bits=await cObj.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(saltStr),iterations:iter,hash:'SHA-256'},keyMat,256);
     return new Uint8Array(bits);
   }
   const pB=enc.encode(passStr),sB=cat(enc.encode(saltStr),new Uint8Array([0,0,0,1]));
@@ -200,10 +201,101 @@ async function deriveDeviceE2eeKey(cfg,secretInput){
 }
 function xorStream(kB,iv,data){const out=new Uint8Array(data.length),ivB=enc.encode(iv);let off=0,ctr=0;while(off<data.length){const blk=SHA256.digest(cat(kB,ivB,enc.encode(':'+ctr)));const take=Math.min(blk.length,data.length-off);for(let i=0;i<take;i++)out[off+i]=data[off+i]^blk[i];off+=take;ctr++}return out}
 function randHex(n){
+  const cObj=(typeof globalThis!=='undefined'&&globalThis.crypto)?globalThis.crypto:null;
+  if(!cObj||typeof cObj.getRandomValues!=='function'){
+    throw new Error('当前浏览器不支持安全随机数 crypto.getRandomValues');
+  }
   const a=new Uint8Array(n);
-  if(window.crypto&&window.crypto.getRandomValues)window.crypto.getRandomValues(a);
-  else for(let i=0;i<n;i++)a[i]=Math.floor(Math.random()*256);
+  cObj.getRandomValues(a);
   return toHex(a);
+}
+
+function deriveDirEncKey(rk,dir){return hmac(rk,'Sprout-v2-'+dir+'-enc')}
+function deriveDirMacKey(rk,dir){return hmac(rk,'Sprout-v2-'+dir+'-mac')}
+function buildAadV2(dir,ctxId,reqId,seq,ivHex,ctHex){
+  return 'v2|'+dir+'|'+ctxId+'|'+reqId+'|'+seq+'|'+ivHex+'|'+ctHex;
+}
+function encryptV2(rk,dir,ctxId,reqId,seq,plainObjOrStr,grantId,fixedIvHex){
+  const iv=(fixedIvHex||randHex(12)).toLowerCase();
+  const encK=deriveDirEncKey(rk,dir),macK=deriveDirMacKey(rk,dir);
+  const pktK=hmac(encK,'pkt:'+iv+':'+seq+':'+reqId);
+  const rawStr=typeof plainObjOrStr==='string'?plainObjOrStr:JSON.stringify(plainObjOrStr);
+  const ct=toHex(xorStream(pktK,iv,enc.encode(rawStr)));
+  const aad=buildAadV2(dir,ctxId,reqId,seq,iv,ct);
+  const mac=toHex(hmac(macK,aad));
+  const out={v:2,reqId:reqId,iv:iv,seq:seq,ct:ct,mac:mac};
+  if(grantId)out.gid=grantId;
+  return out;
+}
+function decryptV2Text(rk,expDir,expCtxId,env,expReqId,expSeq){
+  if(!env||env.v!==2||!env.reqId||!env.iv||env.iv.length!==24||!env.mac||env.mac.length!==64)return null;
+  if(String(env.reqId).includes('|')||String(expCtxId||'').includes('|'))return null;
+  if(expReqId&&env.reqId!==expReqId)return null;
+  if(expSeq!==undefined&&expSeq!==null&&env.seq!==expSeq)return null;
+  const ivL=String(env.iv).toLowerCase(),ctL=String(env.ct||'').toLowerCase(),macL=String(env.mac).toLowerCase();
+  const macK=deriveDirMacKey(rk,expDir);
+  const aad=buildAadV2(expDir,expCtxId,env.reqId,env.seq,ivL,ctL);
+  if(!constEq(toHex(hmac(macK,aad)),macL))return null;
+  const ctBytes=fromHex(ctL);
+  if(!ctBytes)return null;
+  const encK=deriveDirEncKey(rk,expDir);
+  const pktK=hmac(encK,'pkt:'+ivL+':'+env.seq+':'+env.reqId);
+  return dec.decode(xorStream(pktK,ivL,ctBytes));
+}
+function decryptV2(rk,expDir,expCtxId,env,expReqId,expSeq){
+  const txt=decryptV2Text(rk,expDir,expCtxId,env,expReqId,expSeq);
+  if(txt===null)return null;
+  try{return JSON.parse(txt)}catch(_){return null}
+}
+
+function isSafeHttpLanUrl(raw){
+  if(typeof raw!=='string'||!raw.trim())return false;
+  let u;
+  try{u=new URL(raw.trim())}catch(_){return false}
+  if(u.protocol!=='http:'&&u.protocol!=='https:')return false;
+  if(u.username||u.password)return false;
+  const p=Number(u.port);
+  if(!u.port||!Number.isInteger(p)||p<1024||p>65535)return false;
+  const h=u.hostname.toLowerCase();
+  if(/^[a-z0-9-]+(\.[a-z0-9-]+)*\.local$/.test(h))return true;
+  const m=h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if(!m)return false;
+  const o=[Number(m[1]),Number(m[2]),Number(m[3]),Number(m[4])];
+  if(o.some(x=>x<0||x>255))return false;
+  if(o[0]===10)return true;
+  if(o[0]===192&&o[1]===168)return true;
+  if(o[0]===172&&o[1]>=16&&o[1]<=31)return true;
+  if(o[0]===100&&o[1]>=64&&o[1]<=127)return true;
+  return false;
+}
+
+function sanitizeCfgForPersistentStorage(cfg){
+  return{
+    wss:String(cfg.wss||''),
+    user:String(cfg.user||''),
+    pass:String(cfg.pass||''),
+    channelKey:String(cfg.channelKey||''),
+    cmdTopic:String(cfg.cmdTopic||''),
+    respTopic:String(cfg.respTopic||''),
+    pinSalt:String(cfg.pinSalt||''),
+    pinMode:String(cfg.pinMode||'PIN6'),
+    kdfVer:2,
+    kdfSalt:String(cfg.kdfSalt||''),
+    kdfIter:Number(cfg.kdfIter)||150000,
+    device:String(cfg.device||'青芽守护设备'),
+    preset:String(cfg.preset||'MQTT'),
+    lanUrl:isSafeHttpLanUrl(cfg.lanUrl)?String(cfg.lanUrl).trim():'',
+    appVer:String(cfg.appVer||''),
+    verCode:Number(cfg.verCode)||0
+  };
+}
+
+if(typeof globalThis!=='undefined'){
+  globalThis.__SPROUT_REMOTE_CORE__={
+    SHA256,toHex,fromHex,hmac,pbkdf2Sha256,deriveDeviceE2eeKey,
+    deriveDirEncKey,deriveDirMacKey,encryptV2,decryptV2,decryptV2Text,
+    isSafeHttpLanUrl,sanitizeCfgForPersistentStorage
+  };
 }
 
 // 纯本地零外联 QR Code Version 8-L (49x49, 192 字节容量) SVG 生成器，确保配对密钥永不离开浏览器
@@ -239,7 +331,7 @@ const makeQrSvg=(()=>{
     const set=(r,c,v)=>{if(r>=0&&r<N&&c>=0&&c<N)M[r][c]=v};
     const finder=(r0,c0)=>{for(let r=-1;r<=7;r++)for(let c=-1;c<=7;c++){const in7=r>=0&&r<=6&&c>=0&&c<=6;const on=in7&&(r===0||r===6||c===0||c===6||(r>=2&&r<=4&&c>=2&&c<=4));set(r0+r,c0+c,on?1:0)}};
     finder(0,0);finder(0,N-7);finder(N-7,0);
-    const align=(r0,c0)=>{for(let r=-2;r<=2;r++)for(let c=-2;c<=2;c++)set(r0+r,c0+c,(Math.abs(r)===2||Math.abs(c)===2||(r===0&&c===0))?1:0)};
+    const align=(r0,c0)=>{for(let r=-2;r<=2;r++)for(let c=-2;r<=2;c++)set(r0+r,c0+c,(Math.abs(r)===2||Math.abs(c)===2||(r===0&&c===0))?1:0)};
     [[6,24],[24,6],[24,24],[24,42],[42,24],[42,42]].forEach(([r,c])=>align(r,c));
     for(let i=8;i<N-8;i++){set(6,i,(i&1)^1);set(i,6,(i&1)^1)}
     set(N-8,8,1);
@@ -293,49 +385,107 @@ function parseCfgFromHashOrText(raw){
   if(!token)return null;
   const obj=JSON.parse(b64UrlDecodeUtf8(token));
   if(!obj||!obj.wss||!obj.cmdTopic||!obj.respTopic||!obj.channelKey||!obj.pinSalt)return null;
-  return obj;
+  return sanitizeCfgForPersistentStorage(obj);
 }
 
-// 极简纯 JS MQTT 3.1.1 over WebSocket 客户端
 function utf8Field(s){const b=enc.encode(s);return cat(new Uint8Array([(b.length>>8)&255,b.length&255]),b)}
 function encRemLen(n){const a=[];do{let d=n%128;n=Math.floor(n/128);if(n>0)d|=128;a.push(d)}while(n>0);return new Uint8Array(a)}
 function mqttConnectPkt(cid,u,p){let f=2;if(u)f|=128;if(p)f|=64;const vh=cat(utf8Field('MQTT'),new Uint8Array([4,f,0,45]));let pl=utf8Field(cid);if(u)pl=cat(pl,utf8Field(u));if(p)pl=cat(pl,utf8Field(p));const body=cat(vh,pl);return cat(new Uint8Array([0x10]),encRemLen(body.length),body)}
 function mqttSubPkt(pid,topic){const body=cat(new Uint8Array([(pid>>8)&255,pid&255]),utf8Field(topic),new Uint8Array([0]));return cat(new Uint8Array([0x82]),encRemLen(body.length),body)}
 function mqttPubPkt(topic,msg){const body=cat(utf8Field(topic),enc.encode(msg));return cat(new Uint8Array([0x30]),encRemLen(body.length),body)}
 
-let DEVICES=[],ACTIVE_IDX=0,CFG=null,ws=null,e2eeKey=null,lastPin='',pending=new Map(),pingTimer=null,homeworkOn=false,deviceFrozen=false,connecting=false;
+function el(tag,cls,txt){
+  const n=document.createElement(tag);
+  if(cls)n.className=cls;
+  if(txt!==undefined&&txt!==null)n.textContent=String(txt);
+  return n;
+}
+function clearEl(node){while(node&&node.firstChild)node.removeChild(node.firstChild)}
+function mountStaticSvg(container,svgText){
+  clearEl(container);
+  if(!svgText)return;
+  const doc=new DOMParser().parseFromString(svgText,'image/svg+xml');
+  const root=doc&&doc.documentElement;
+  if(root&&root.tagName&&root.tagName.toLowerCase()==='svg'){
+    container.appendChild(document.importNode(root,true));
+  }
+}
+
+let DEVICES=[],ACTIVE_IDX=0,CFG=null,ws=null,e2eeKey=null,activeGrantId='',lastPin='',pending=new Map(),pingTimer=null,homeworkOn=false,deviceFrozen=false,connecting=false;
 let pairWs=null,pairTimer=null,pairKeyBytes=null;
+const ephemeralAuthMap=new Map();
+
+function loadSessionAuthMap(){
+  try{
+    const raw=sessionStorage.getItem(SESSION_AUTH_KEY);
+    if(!raw)return;
+    const obj=JSON.parse(raw);
+    if(!obj||typeof obj!=='object')return;
+    const nowSec=Math.floor(Date.now()/1000);
+    Object.keys(obj).forEach(k=>{
+      const it=obj[k];
+      if(it&&typeof it.keyHex==='string'&&it.keyHex.length===64){
+        if(!it.grantExp||Number(it.grantExp)>nowSec){
+          ephemeralAuthMap.set(k,{keyHex:it.keyHex,grantId:String(it.grantId||''),grantExp:Number(it.grantExp)||0});
+        }
+      }
+    });
+  }catch(_){}
+}
+
+function persistSessionAuthMap(){
+  try{
+    const out={};
+    ephemeralAuthMap.forEach((v,k)=>{out[k]=v});
+    sessionStorage.setItem(SESSION_AUTH_KEY,JSON.stringify(out));
+  }catch(_){}
+}
+
+function setEphemeralAuth(cmdTopic,keyHex,grantId,grantExp){
+  if(!cmdTopic||typeof keyHex!=='string'||keyHex.length!==64)return;
+  ephemeralAuthMap.set(cmdTopic,{keyHex:keyHex.toLowerCase(),grantId:String(grantId||''),grantExp:Number(grantExp)||0});
+  persistSessionAuthMap();
+}
+
+function clearEphemeralAuth(cmdTopic){
+  if(!cmdTopic)return;
+  ephemeralAuthMap.delete(cmdTopic);
+  persistSessionAuthMap();
+}
 
 function showToast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
 
 function saveDevices(){
-  try{localStorage.setItem(STORAGE_KEY_V2,JSON.stringify({activeIdx:ACTIVE_IDX,devices:DEVICES}))}catch(_){}
+  try{
+    const cleanList=DEVICES.map(sanitizeCfgForPersistentStorage);
+    localStorage.setItem(STORAGE_KEY_V2,JSON.stringify({activeIdx:ACTIVE_IDX,devices:cleanList}));
+  }catch(_){}
 }
 
 function upsertDevice(cfg){
-  const idx=DEVICES.findIndex(d=>d.cmdTopic===cfg.cmdTopic);
-  if(idx>=0){DEVICES[idx]=Object.assign({},DEVICES[idx],cfg);ACTIVE_IDX=idx}
-  else{DEVICES.push(cfg);ACTIVE_IDX=DEVICES.length-1}
+  const safeCfg=sanitizeCfgForPersistentStorage(cfg);
+  const idx=DEVICES.findIndex(d=>d.cmdTopic===safeCfg.cmdTopic);
+  if(idx>=0){DEVICES[idx]=Object.assign({},DEVICES[idx],safeCfg);ACTIVE_IDX=idx}
+  else{DEVICES.push(safeCfg);ACTIVE_IDX=DEVICES.length-1}
   saveDevices();
   renderDeviceTabs();
+  return DEVICES[ACTIVE_IDX];
 }
 
 function renderDeviceTabs(){
   const bar=document.getElementById('devTabs');
   if(!DEVICES.length){bar.classList.add('hide');return}
   bar.classList.remove('hide');
-  bar.innerHTML='';
+  clearEl(bar);
   DEVICES.forEach((d,i)=>{
-    const b=document.createElement('button');
-    b.className='dev-tab'+(i===ACTIVE_IDX?' active':'');
-    b.textContent=(d.device||('设备'+(i+1)));
-    b.onclick=()=>selectDevice(i);
+    const b=el('button','dev-tab'+(i===ACTIVE_IDX?' active':''),d.device||('设备'+(i+1)));
+    b.type='button';
+    b.addEventListener('click',()=>selectDevice(i));
     bar.appendChild(b);
   });
-  const add=document.createElement('button');
-  add.className='dev-tab add';
-  add.textContent='+ 添加设备';
-  add.onclick=()=>openPairBox();
+  const add=el('button','dev-tab add','+ 添加设备');
+  add.type='button';
+  add.addEventListener('click',openPairBox);
   bar.appendChild(add);
   const exRow=document.getElementById('exclusiveRow');
   if(exRow){if(DEVICES.length>=2)exRow.classList.remove('hide');else exRow.classList.add('hide')}
@@ -346,16 +496,18 @@ function selectDevice(idx){
   ACTIVE_IDX=idx;saveDevices();renderDeviceTabs();
   if(ws)try{ws.close()}catch(_){}
   applyConfig(DEVICES[idx],false);
-  if(lastPin){document.getElementById('inPin').value=lastPin;connectMqtt()}
 }
 
 function updateLanSwitchBtn(){
   const btn=document.getElementById('btnSwitchLan');
-  if(CFG&&CFG.lanUrl){btn.classList.remove('hide')}else{btn.classList.add('hide')}
+  if(CFG&&isSafeHttpLanUrl(CFG.lanUrl)){btn.classList.remove('hide')}else{btn.classList.add('hide')}
 }
 
 function switchToLan(){
-  if(!CFG||!CFG.lanUrl){showToast('当前设备未附带局域网地址');return}
+  if(!CFG||!isSafeHttpLanUrl(CFG.lanUrl)){
+    showToast('局域网地址无效或不属于安全私网/Tailscale 段');
+    return;
+  }
   location.href=CFG.lanUrl;
 }
 
@@ -377,7 +529,7 @@ function startReverseQrLogin(){
   const pkHex=randHex(32);
   pairKeyBytes=fromHex(pkHex);
   const uri='sproutpair://v1?pid='+pid+'&pk='+pkHex+'&host='+DEFAULT_PAIR_HOST+'&port=8883&tls=1';
-  svgBox.innerHTML=makeQrSvg(uri);
+  mountStaticSvg(svgBox,makeQrSvg(uri));
   st.textContent='等待平板扫码确认（一次性加密通道，3 分钟有效）...';
   const topic='st/pair/v1/'+pid;
   pairWs=new WebSocket(DEFAULT_PAIR_WSS,'mqtt');
@@ -398,18 +550,17 @@ function startReverseQrLogin(){
         if(((hdr>>1)&3)>0)p+=2;
         try{
           const env=JSON.parse(dec.decode(body.slice(p)));
-          const exp=toHex(hmac(pairKeyBytes,env.iv+':'+env.seq+':'+env.ct));
-          if(exp!==env.mac)return;
-          const plain=dec.decode(xorStream(pairKeyBytes,env.iv,fromHex(env.ct)));
-          const cfg=JSON.parse(plain);
-          if(cfg&&cfg.wss&&cfg.cmdTopic&&cfg.channelKey){
+          const plain=decryptV2Text(pairKeyBytes,'s2c',topic,env,pid,null);
+          if(!plain)return;
+          const rawCfg=JSON.parse(plain);
+          if(rawCfg&&rawCfg.wss&&rawCfg.cmdTopic&&rawCfg.channelKey){
             stopReverseQrLogin();
-            applyConfig(cfg,true);
-            if(cfg.sessionKey&&cfg.sessionKey.length===64){
-              showToast('已收到「'+(cfg.device||'平板')+'」免密授权，正在自动连接...');
-            }else{
-              showToast('已收到「'+(cfg.device||'平板')+'」配置，请输入远程口令连接');
+            if(typeof rawCfg.grantId==='string'&&typeof rawCfg.grantKey==='string'&&rawCfg.grantKey.length===64){
+              setEphemeralAuth(rawCfg.cmdTopic,rawCfg.grantKey,rawCfg.grantId,rawCfg.grantExp||0);
             }
+            const cleanCfg=upsertDevice(rawCfg);
+            applyConfig(cleanCfg,false);
+            showToast('已收到「'+(cleanCfg.device||'平板')+'」短期授权，正在加密连接...');
           }
         }catch(_){}
       }
@@ -421,42 +572,53 @@ function startReverseQrLogin(){
 
 function applyConfig(cfg,save){
   stopReverseQrLogin();
-  CFG=cfg;
-  if(save)upsertDevice(cfg);
-  else renderDeviceTabs();
+  CFG=save?upsertDevice(cfg):sanitizeCfgForPersistentStorage(cfg);
+  if(!save)renderDeviceTabs();
   updateLanSwitchBtn();
-  const devName=cfg.device||'青芽守护设备';
-  const preset=cfg.preset||'MQTT';
+  const devName=CFG.device||'青芽守护设备';
+  const preset=CFG.preset||'MQTT';
   document.getElementById('devSub').textContent=devName+' · '+preset+' · 控制台 v'+CONSOLE_VERSION;
   const inPin=document.getElementById('inPin');
-  const lh=document.getElementById('loginHint');
   inPin.removeAttribute('inputmode');
   inPin.placeholder='输入 12 位专属远程口令';
-  lh.textContent='当前设备尚未保存免密授权（或已退出），点击下方按钮用平板扫一扫即可直接免密登录控制。';
   document.getElementById('pairBox').classList.add('hide');
   document.getElementById('dashBox').classList.add('hide');
   document.getElementById('btnRefresh').classList.add('hide');
   document.getElementById('btnLogout').classList.add('hide');
   document.getElementById('loginBox').classList.remove('hide');
-  if(cfg.sessionKey&&cfg.sessionKey.length===64){
-    e2eeKey=fromHex(cfg.sessionKey);
-    openMqttSocket();
+
+  const eph=ephemeralAuthMap.get(CFG.cmdTopic);
+  const nowSec=Math.floor(Date.now()/1000);
+  if(eph&&eph.keyHex&&(!eph.grantExp||eph.grantExp>nowSec)){
+    e2eeKey=fromHex(eph.keyHex);
+    activeGrantId=eph.grantId||'';
+    if(e2eeKey){
+      openMqttSocket();
+      return;
+    }
+  }
+  e2eeKey=null;
+  activeGrantId='';
+  if(lastPin){
+    document.getElementById('inPin').value=lastPin;
+    connectMqtt();
   }
 }
 
 function logoutDevice(){
   if(ws)try{ws.close()}catch(_){}
   if(CFG){
-    delete CFG.sessionKey;
-    if(DEVICES[ACTIVE_IDX])delete DEVICES[ACTIVE_IDX].sessionKey;
+    clearEphemeralAuth(CFG.cmdTopic);
     saveDevices();
   }
   e2eeKey=null;
+  activeGrantId='';
+  lastPin='';
   document.getElementById('dashBox').classList.add('hide');
   document.getElementById('btnRefresh').classList.add('hide');
   document.getElementById('btnLogout').classList.add('hide');
   document.getElementById('loginBox').classList.remove('hide');
-  showToast('已退出登录');
+  showToast('已清除当前标签页会话密钥并退出');
 }
 
 function openPairBox(){
@@ -474,15 +636,11 @@ function importFromInput(){
     const parsed=parseCfgFromHashOrText(document.getElementById('inPairUrl').value);
     if(!parsed){err.textContent='链接格式无效，请从平板「扫码绑定手机 → 复制链接」后完整粘贴';return}
     applyConfig(parsed,true);
-    showToast('设备已绑定，可添加到手机主屏幕长期使用');
+    showToast('设备连接元数据已保存，请输入 12 位专属远程口令连接');
   }catch(_){
     err.textContent='解析失败，请确认粘贴的是完整的在线控制台链接';
   }
 }
-
-document.getElementById('inPin').addEventListener('keydown',ev=>{
-  if(ev.key==='Enter')connectMqtt();
-});
 
 async function connectMqtt(){
   if(!CFG){openPairBox();return}
@@ -495,13 +653,15 @@ async function connectMqtt(){
   if(btnC)btnC.textContent='正在派生加密密钥并连接...';
   try{
     e2eeKey=await deriveDeviceE2eeKey(CFG,pin);
+    activeGrantId='';
+    setEphemeralAuth(CFG.cmdTopic,toHex(e2eeKey),'',0);
   }catch(e){
     connecting=false;
-    if(btnC)btnC.textContent='安全加密连接';
+    if(btnC)btnC.textContent='口令加密连接';
     errEl.textContent='密钥派生失败：'+e.message;
     return;
   }
-  if(btnC)btnC.textContent='安全加密连接';
+  if(btnC)btnC.textContent='口令加密连接';
   openMqttSocket();
 }
 
@@ -550,69 +710,108 @@ function openMqttSocket(){
 function handleMqttReply(txt){
   try{
     const env=JSON.parse(txt);
-    const exp=toHex(hmac(e2eeKey,env.iv+':'+env.seq+':'+env.ct));
-    if(exp!==env.mac)return;
-    const data=JSON.parse(dec.decode(xorStream(e2eeKey,env.iv,fromHex(env.ct))));
-    const cb=pending.get(env.reqId);
-    if(cb){pending.delete(env.reqId);cb(data)}
+    if(!env||!env.reqId)return;
+    const entry=pending.get(env.reqId);
+    if(!entry)return;
+    const data=decryptV2(e2eeKey,'s2c',CFG.cmdTopic,env,env.reqId,entry.expectedSeq);
+    if(!data)return;
+    pending.delete(env.reqId);
+    entry.resolve(data);
   }catch(_){}
 }
 
 function sendRpc(payload,silent){
   return new Promise(resolve=>{
     if(!ws||ws.readyState!==1){showToast('尚未连接，请重新登录');resolve(null);return}
-    const reqId=randHex(6),seq=Date.now(),iv=randHex(12);
-    const ct=toHex(xorStream(e2eeKey,iv,enc.encode(JSON.stringify(payload))));
-    const mac=toHex(hmac(e2eeKey,iv+':'+seq+':'+ct));
-    const timer=setTimeout(()=>{if(pending.has(reqId)){pending.delete(reqId);if(!silent)showToast('设备未响应（请确认设备在线且口令正确）');resolve(null)}},9000);
-    pending.set(reqId,data=>{
-      clearTimeout(timer);
-      if(!data.ok){showToast(data.error||'操作失败');resolve(null);return}
-      if(data.message&&!silent)showToast(data.message);
-      if(payload.action!=='get_status')refreshStatus();
-      resolve(data);
+    const reqId=randHex(6),seq=Date.now();
+    const env=encryptV2(e2eeKey,'c2s',CFG.cmdTopic,reqId,seq,payload,activeGrantId);
+    const timer=setTimeout(()=>{if(pending.has(reqId)){pending.delete(reqId);if(!silent)showToast('设备未响应（请确认设备在线且口令/授权有效）');resolve(null)}},9000);
+    pending.set(reqId,{
+      expectedSeq:seq,
+      resolve:data=>{
+        clearTimeout(timer);
+        if(!data.ok){showToast(data.error||'操作失败');resolve(null);return}
+        if(data.message&&!silent)showToast(data.message);
+        if(payload.action!=='get_status')refreshStatus();
+        resolve(data);
+      }
     });
-    ws.send(mqttPubPkt(CFG.cmdTopic,JSON.stringify({reqId,iv,seq,ct,mac})));
+    ws.send(mqttPubPkt(CFG.cmdTopic,JSON.stringify(env)));
   });
 }
 
 async function refreshStatus(){
   const d=await sendRpc({action:'get_status'},true);
-  if(!d){showToast('获取状态超时，请核对远程口令或设备网络');return}
+  if(!d){showToast('获取状态超时，请核对远程口令或检查授权是否已过期');return}
   const appVer=d.appVersion||'未知版本';
-  document.getElementById('devSub').textContent=d.deviceModel+' · 平板 '+appVer+' · 控制台 v'+CONSOLE_VERSION;
+  document.getElementById('devSub').textContent=(d.deviceModel||'')+' · 平板 '+appVer+' · 控制台 v'+CONSOLE_VERSION;
   updateLanSwitchBtn();
 
-  const bh=document.getElementById('btnHomework');
-
-  document.getElementById('kUsage').textContent=d.todayUsageText;
-  document.getElementById('kCount').textContent=d.todayLaunches+' / '+d.todayBlocks;
+  document.getElementById('kUsage').textContent=d.todayUsageText||'-';
+  document.getElementById('kCount').textContent=(d.todayLaunches||0)+' / '+(d.todayBlocks||0);
   const kt=document.getElementById('kTier');
   kt.textContent=d.protectionTier==='ENTERPRISE_STRONG'?'强力锁定':(d.protectionTier==='LIGHTWEIGHT_ACCESSIBILITY'?'轻量辅助':'未就绪');
   kt.style.color=d.protectionTier==='ENTERPRISE_STRONG'?'var(--green)':(d.protectionTier==='LIGHTWEIGHT_ACCESSIBILITY'?'var(--orange)':'var(--red)');
-  document.getElementById('curScenario').textContent=d.activeScenarioDesc;
+  document.getElementById('curScenario').textContent=d.activeScenarioDesc||'-';
   const mp=document.getElementById('curModePill');
   mp.textContent=d.guardMode==='LOCKED'?'锁定中':(d.guardMode==='PERMANENT_UNLOCKED'?'永久解开':'临时解锁');
-  const sel=document.getElementById('selScenario');sel.innerHTML='';
-  (d.scenarios||[]).forEach(s=>{const o=document.createElement('option');o.value=s.id;o.textContent=s.name;sel.appendChild(o)});
+
+  const sel=document.getElementById('selScenario');
+  clearEl(sel);
+  (d.scenarios||[]).forEach(s=>{const o=el('option','',s.name);o.value=s.id;sel.appendChild(o)});
+
   homeworkOn=!!d.homeworkStudyOnly;
+  const bh=document.getElementById('btnHomework');
   bh.textContent=homeworkOn?'结束写作业模式（当前仅留学习）':'一键写作业模式（仅留学习）';
   bh.style.background=homeworkOn?'var(--orange)':'var(--green)';
+
   deviceFrozen=!!d.deviceFrozen;
   const bf=document.getElementById('btnFreeze');
   bf.textContent=deviceFrozen?'解除整机停用锁（当前含学习全锁）':'一键整机停用锁（含学习全锁 · 仅留紧急呼叫）';
   bf.style.background=deviceFrozen?'var(--red)':'#1C1C1E';
+
   const fr=document.getElementById('focusRow');
-  if(d.singleFocusActive){fr.classList.remove('hide');document.getElementById('btnClearFocus').textContent='结束专注（'+d.singleFocusLabel+'）'}else{fr.classList.add('hide')}
-  const al=document.getElementById('appList');al.innerHTML='';
+  if(d.singleFocusActive){fr.classList.remove('hide');document.getElementById('btnClearFocus').textContent='结束专注（'+(d.singleFocusLabel||'')+'）'}else{fr.classList.add('hide')}
+
+  const al=document.getElementById('appList');
+  clearEl(al);
   (d.apps||[]).forEach(a=>{
-    const div=document.createElement('div');div.className='app-row';
+    const row=el('div','app-row');
     const rem=a.remainMin>=0?('剩 '+a.remainMin+'分'):'不限时';
-    div.innerHTML='<div><div class="app-name">'+a.label+'</div><div class="app-meta">'+a.categoryName+' · 今日 '+a.todayUsedMin+'分 · '+(a.allowedNow?rem:'已受限')+'</div></div><div class="row" style="gap:6px"><button class="mini-btn" onclick="bonusApp(\''+a.packageName+'\','+a.defaultBonusMin+')">+'+a.defaultBonusMin+'分</button><button class="mini-btn" style="background:#EFEFF4;color:var(--ink)" onclick="focusApp(\''+a.packageName+'\')">专注</button></div>';
-    al.appendChild(div);
+    const left=el('div');
+    left.appendChild(el('div','app-name',a.label||a.packageName||''));
+    left.appendChild(el('div','app-meta',(a.categoryName||'未分组')+' · 今日 '+(a.todayUsedMin||0)+'分 · '+(a.allowedNow?rem:'已受限')));
+    const right=el('div','row');
+    right.style.gap='6px';
+    const bonusMin=Number(a.defaultBonusMin)||15;
+    const btnBonus=el('button','mini-btn','+'+bonusMin+'分');
+    btnBonus.type='button';
+    btnBonus.addEventListener('click',()=>bonusApp(String(a.packageName||''),bonusMin));
+    const btnFocus=el('button','mini-btn','专注');
+    btnFocus.type='button';
+    btnFocus.style.background='#EFEFF4';
+    btnFocus.style.color='var(--ink)';
+    btnFocus.addEventListener('click',()=>focusApp(String(a.packageName||'')));
+    right.appendChild(btnBonus);
+    right.appendChild(btnFocus);
+    row.appendChild(left);
+    row.appendChild(right);
+    al.appendChild(row);
   });
+
   const ll=document.getElementById('logList');
-  ll.innerHTML=(d.recentLogs||[]).map(l=>'<div><b>'+l.time+'</b> '+l.title+(l.detail?' · '+l.detail:'')+'</div>').join('')||'暂无日志';
+  clearEl(ll);
+  const logs=d.recentLogs||[];
+  if(!logs.length){
+    ll.textContent='暂无日志';
+  }else{
+    logs.forEach(l=>{
+      const line=el('div');
+      line.appendChild(el('b','',l.time||''));
+      line.appendChild(document.createTextNode(' '+(l.title||'')+(l.detail?(' · '+l.detail):'')));
+      ll.appendChild(line);
+    });
+  }
 }
 
 function toggleFreeze(){
@@ -626,7 +825,15 @@ function toggleHomework(){sendRpc({action:'set_homework_mode',enabled:!homeworkO
 function sendOneShotMqtt(targetCfg,pin,payload){
   return new Promise(async resolve=>{
     try{
-      const k=await deriveDeviceE2eeKey(targetCfg,pin);
+      const eph=ephemeralAuthMap.get(targetCfg.cmdTopic);
+      let k=null,gid='';
+      if(eph&&eph.keyHex){
+        k=fromHex(eph.keyHex);
+        gid=eph.grantId||'';
+      }else if(pin){
+        k=await deriveDeviceE2eeKey(targetCfg,pin);
+      }
+      if(!k){resolve(false);return}
       const s=new WebSocket(targetCfg.wss,'mqtt');
       s.binaryType='arraybuffer';
       const done=ok=>{try{s.close()}catch(_){}resolve(ok)};
@@ -635,10 +842,9 @@ function sendOneShotMqtt(targetCfg,pin,payload){
       s.onmessage=ev=>{
         const b=new Uint8Array(ev.data);
         if((b[0]>>4)===2){
-          const reqId=randHex(6),seq=Date.now(),iv=randHex(12);
-          const ct=toHex(xorStream(k,iv,enc.encode(JSON.stringify(payload))));
-          const mac=toHex(hmac(k,iv+':'+seq+':'+ct));
-          s.send(mqttPubPkt(targetCfg.cmdTopic,JSON.stringify({reqId,iv,seq,ct,mac})));
+          const reqId=randHex(6),seq=Date.now();
+          const env=encryptV2(k,'c2s',targetCfg.cmdTopic,reqId,seq,payload,gid);
+          s.send(mqttPubPkt(targetCfg.cmdTopic,JSON.stringify(env)));
           setTimeout(()=>{clearTimeout(to);done(true)},450);
         }
       };
@@ -647,7 +853,7 @@ function sendOneShotMqtt(targetCfg,pin,payload){
   });
 }
 async function activateOnlyCurrentDevice(){
-  if(DEVICES.length<2||!lastPin)return;
+  if(DEVICES.length<2)return;
   showToast('正在启用当前设备并停用其余设备...');
   await sendRpc({action:'set_device_freeze',enabled:false,tempUnlockMinutes:0},true);
   const others=DEVICES.filter((_,i)=>i!==ACTIVE_IDX);
@@ -659,41 +865,64 @@ function bonusApp(pkg,min){sendRpc({action:'grant_bonus',packageName:pkg,minutes
 function focusApp(pkg){sendRpc({action:'set_single_focus',packageName:pkg,unlimited:true})}
 function switchScenario(){sendRpc({action:'switch_scenario',scenarioId:document.getElementById('selScenario').value})}
 
-(function init(){
-  try{
-    const rawV2=localStorage.getItem(STORAGE_KEY_V2);
-    if(rawV2){
-      const parsed=JSON.parse(rawV2);
-      if(parsed&&Array.isArray(parsed.devices)){
-        DEVICES=parsed.devices.filter(d=>d&&d.wss&&d.cmdTopic);
-        ACTIVE_IDX=Math.min(Math.max(0,parsed.activeIdx||0),Math.max(0,DEVICES.length-1));
-      }
-    }
-  }catch(_){}
+if(typeof document!=='undefined'){
+  document.getElementById('btnSwitchLan').addEventListener('click',switchToLan);
+  document.getElementById('btnRefresh').addEventListener('click',refreshStatus);
+  document.getElementById('btnLogout').addEventListener('click',logoutDevice);
+  document.getElementById('btnReloadConsole').addEventListener('click',()=>location.replace(location.pathname+'?v='+Date.now()));
+  document.getElementById('btnGenReverseQr').addEventListener('click',startReverseQrLogin);
+  document.getElementById('btnRefreshReverseQr').addEventListener('click',startReverseQrLogin);
+  document.getElementById('btnCancelReverseQr').addEventListener('click',stopReverseQrLogin);
+  document.getElementById('btnImportPairUrl').addEventListener('click',importFromInput);
+  document.getElementById('btnConnect').addEventListener('click',connectMqtt);
+  document.getElementById('btnSwitchReversePair').addEventListener('click',()=>{openPairBox();startReverseQrLogin()});
+  document.getElementById('inPin').addEventListener('keydown',ev=>{if(ev.key==='Enter')connectMqtt()});
+  document.getElementById('btnSwitchScenario').addEventListener('click',switchScenario);
+  document.getElementById('btnFreeze').addEventListener('click',toggleFreeze);
+  document.getElementById('btnExclusiveDevice').addEventListener('click',activateOnlyCurrentDevice);
+  document.getElementById('btnHomework').addEventListener('click',toggleHomework);
+  document.getElementById('btnLockNow').addEventListener('click',()=>sendRpc({action:'lock_now'}));
+  document.getElementById('btnTempUnlock').addEventListener('click',()=>sendRpc({action:'set_guard_mode',mode:'TEMP_DESKTOP_UNLOCKED'}));
+  document.getElementById('btnClearFocus').addEventListener('click',()=>sendRpc({action:'clear_single_focus'}));
 
-  if(location.hash&&location.hash.includes('cfg=')){
+  (function init(){
+    loadSessionAuthMap();
     try{
-      const incoming=parseCfgFromHashOrText(location.hash);
-      if(incoming){
-        upsertDevice(incoming);
-        try{history.replaceState(null,'',location.pathname+location.search)}catch(_){}
-        showToast('已添加设备：'+(incoming.device||'青芽设备'));
+      const rawV2=localStorage.getItem(STORAGE_KEY_V2);
+      if(rawV2){
+        const parsed=JSON.parse(rawV2);
+        if(parsed&&Array.isArray(parsed.devices)){
+          DEVICES=parsed.devices.filter(d=>d&&d.wss&&d.cmdTopic).map(sanitizeCfgForPersistentStorage);
+          ACTIVE_IDX=Math.min(Math.max(0,parsed.activeIdx||0),Math.max(0,DEVICES.length-1));
+          saveDevices();
+        }
       }
     }catch(_){}
-  }
 
-  if(DEVICES.length){
-    applyConfig(DEVICES[ACTIVE_IDX],false);
-  }else{
-    openPairBox();
-  }
-  fetch('./version.json?t='+Date.now()).then(r=>r.ok?r.json():null).then(v=>{
-    if(v&&v.versionCode&&v.versionCode>CONSOLE_VER_CODE){
-      document.getElementById('updateText').textContent='在线控制台已更新至 v'+v.versionName+'（当前 v'+CONSOLE_VERSION+'）';
-      document.getElementById('updateBanner').classList.remove('hide');
+    if(location.hash&&location.hash.includes('cfg=')){
+      try{
+        const incoming=parseCfgFromHashOrText(location.hash);
+        if(incoming){
+          upsertDevice(incoming);
+          try{history.replaceState(null,'',location.pathname+location.search)}catch(_){}
+          showToast('已添加设备：'+(incoming.device||'青芽设备'));
+        }
+      }catch(_){}
     }
-  }).catch(()=>{});
-})();
+
+    if(DEVICES.length){
+      applyConfig(DEVICES[ACTIVE_IDX],false);
+    }else{
+      openPairBox();
+    }
+    fetch('./version.json?t='+Date.now()).then(r=>r.ok?r.json():null).then(v=>{
+      if(v&&v.versionCode&&v.versionCode>CONSOLE_VER_CODE){
+        document.getElementById('updateText').textContent='在线控制台已更新至 v'+v.versionName+'（当前 v'+CONSOLE_VERSION+'）';
+        document.getElementById('updateBanner').classList.remove('hide');
+      }
+    }).catch(()=>{});
+  })();
+}
 </script>
 </body>
 </html>

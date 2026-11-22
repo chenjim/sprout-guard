@@ -376,6 +376,7 @@ object WeChatOfficialPushClient {
         parseFollowerOpenIds(resp).getOrThrow()
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun createBindQrSessionSync(appId: String, appSecret: String, parentName: String): Result<BindQrSession> =
         runCatching {
             val token = fetchStableAccessToken(appId, appSecret).getOrThrow()
