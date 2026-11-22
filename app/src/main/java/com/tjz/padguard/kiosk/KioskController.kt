@@ -21,6 +21,7 @@ import android.provider.Settings
 import com.tjz.padguard.admin.GuardDeviceAdminReceiver
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.engine.KioskEnforcementPolicy
 import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.policy.AppRule
 import com.tjz.padguard.policy.GuardMode
@@ -106,7 +107,7 @@ object KioskController {
                 if (isDefaultHomeApp(context)) {
                     restoreSystemHomeRole(context, dpm, admin)
                 }
-                dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
+                applyWindowAndKeyguardPolicy(dpm, admin, mode)
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
@@ -128,14 +129,13 @@ object KioskController {
                     }
                     dpm.addPersistentPreferredActivity(admin, homeIntentFilter(), launcherComp)
                 }
-                dpm.addUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
             } else {
                 // TEMP_DESKTOP_KEEP_GUARD：把默认桌面交给小米桌面，但保持管控与防篡改限制
                 if (isDefaultHomeApp(context)) {
                     restoreSystemHomeRole(context, dpm, admin)
                 }
-                dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
             }
+            applyWindowAndKeyguardPolicy(dpm, admin, mode)
             dpm.setUninstallBlocked(admin, context.packageName, true)
             dpm.setPermissionGrantState(
                 admin,
@@ -498,6 +498,85 @@ object KioskController {
         }
     }
 
+    /**
+     * 统一应用 DISALLOW_CREATE_WINDOWS 与锁屏通知禁用策略（单一真源）：
+     * - 全模式清除 DISALLOW_CREATE_WINDOWS，保护网课连麦浮窗/画中画及到期前 Toast 提醒；
+     * - LOCKED 模式下通过 setKeyguardDisabledFeatures 禁用锁屏通知，防止锁屏界面直接点推送绕过桌面拉起应用。
+     */
+    fun applyWindowAndKeyguardPolicy(
+        dpm: DevicePolicyManager,
+        admin: ComponentName,
+        mode: GuardMode
+    ) {
+        val policy = KioskEnforcementPolicy.resolveForMode(mode)
+        if (policy.disallowCreateWindows) {
+            dpm.addUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
+        } else {
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
+        }
+        var keyguardFlags = DevicePolicyManager.KEYGUARD_DISABLE_FEATURES_NONE
+        if (policy.disableKeyguardSecureNotifications) {
+            keyguardFlags = keyguardFlags or DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS
+        }
+        if (policy.disableKeyguardUnredactedNotifications) {
+            keyguardFlags = keyguardFlags or DevicePolicyManager.KEYGUARD_DISABLE_UNREDACTED_NOTIFICATIONS
+        }
+        runCatching {
+            dpm.setKeyguardDisabledFeatures(admin, keyguardFlags)
+        }
+    }
+
+    /**
+     * BAL 安全后台拉起受控桌面并弹出到期/拦截遮罩（适配 Android 12–14 / HyperOS）：
+     * - 使用 PendingIntent + MODE_BACKGROUND_ACTIVITY_START_ALLOWED + setLockTaskEnabled(true)，
+     *   防止后台服务直接 startActivity 被系统 BAL 静默吞掉导致超时应用停留在前台不退出。
+     */
+    fun launchKidsLauncherMaskFromBackground(
+        context: Context,
+        pkg: String,
+        appLabel: String,
+        reasonText: String
+    ) {
+        val appCtx = context.applicationContext
+        val maskIntent = Intent(appCtx, KidsLauncherActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+            )
+            putExtra(KidsLauncherActivity.EXTRA_MASK_PACKAGE, pkg)
+            putExtra(KidsLauncherActivity.EXTRA_MASK_LABEL, appLabel)
+            putExtra(KidsLauncherActivity.EXTRA_MASK_REASON, reasonText)
+        }
+
+        val opts = ActivityOptions.makeBasic().apply {
+            if (isDeviceOwner(appCtx) && PolicyStore.get(appCtx).isKioskLockedMode) {
+                setLockTaskEnabled(true)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+            }
+        }
+        val optsBundle = opts.toBundle()
+
+        val launchedViaPi = runCatching {
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pi = PendingIntent.getActivity(appCtx, 9002, maskIntent, piFlags, optsBundle)
+            pi.send()
+            true
+        }.getOrDefault(false)
+
+        if (!launchedViaPi) {
+            runCatching { appCtx.startActivity(maskIntent, optsBundle) }
+                .onFailure {
+                    runCatching { appCtx.startActivity(maskIntent) }
+                }
+        }
+    }
+
     /** 紧急逃生专用：绕开后台限制拉起零依赖急救恢复页 */
     fun launchEmergencyRecovery(context: Context, reason: String) {
         val appCtx = context.applicationContext
@@ -549,7 +628,7 @@ object KioskController {
             restoreSystemHomeRole(activity, dpm, admin)
             dpm.clearPackagePersistentPreferredActivities(admin, activity.packageName)
             dpm.setUninstallBlocked(admin, activity.packageName, false)
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
+            applyWindowAndKeyguardPolicy(dpm, admin, GuardMode.PERMANENT_UNLOCKED)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import com.tjz.padguard.engine.AppEvaluation
+import com.tjz.padguard.engine.NearTimeoutSimulator
+import com.tjz.padguard.engine.RuntimeStateMerger
 import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.kiosk.EssentialPackagePolicy
 import com.tjz.padguard.kiosk.OemCompatibility
@@ -86,6 +88,12 @@ class PolicyStore private constructor(appContext: Context) {
     private var mqttReplayWindowCache: LanRemoteCrypto.MqttReplayWindow? = null
     private var lastObservedElapsedMs: Long = -1L
     private var bootEpochOffsetBaselineMs: Long? = null
+    private var stateResetGeneration: Long = 1L
+
+    data class TickStatesSnapshot(
+        val resetGeneration: Long,
+        val states: Map<String, AppRuntimeState>
+    )
 
     init {
         synchronized(lock) {
@@ -1358,6 +1366,10 @@ class PolicyStore private constructor(appContext: Context) {
     }
 
     fun getAllStates(): Map<String, AppRuntimeState> = synchronized(lock) {
+        getAllStatesLocked()
+    }
+
+    private fun getAllStatesLocked(): Map<String, AppRuntimeState> {
         val raw = prefs.getString(KEY_STATES_JSON, null) ?: return emptyMap()
         val result = linkedMapOf<String, AppRuntimeState>()
         runCatching {
@@ -1370,15 +1382,51 @@ class PolicyStore private constructor(appContext: Context) {
                 }
             }
         }
-        result
+        return result
     }
 
     fun saveStates(states: Map<String, AppRuntimeState>) = synchronized(lock) {
+        persistStatesLocked(states)
+    }
+
+    private fun persistStatesLocked(states: Map<String, AppRuntimeState>) {
         val root = JSONObject()
         states.forEach { (pkg, st) ->
             root.put(pkg, st.toJson())
         }
         prefs.edit().putString(KEY_STATES_JSON, root.toString()).apply()
+    }
+
+    /** 供 UsageMonitorService 获取带重置代际的快照，用于后续原子增量提交 */
+    fun snapshotStatesForTick(): TickStatesSnapshot = synchronized(lock) {
+        TickStatesSnapshot(
+            resetGeneration = stateResetGeneration,
+            states = getAllStatesLocked()
+        )
+    }
+
+    /**
+     * 原子提交本轮计时增量：
+     * - 若评估期间发生过重置/还原/模拟（resetGeneration 变化），丢弃过期写入返回 false；
+     * - 仅局部合并 changedEntries，并保留并发授予的临时加时，绝不覆盖未触及 key。
+     */
+    fun commitTickStates(
+        baseResetGeneration: Long,
+        changedEntries: Map<String, AppRuntimeState>,
+        previousSnapshots: Map<String, AppRuntimeState?>
+    ): Boolean = synchronized(lock) {
+        val latest = getAllStatesLocked()
+        val res = RuntimeStateMerger.mergeTickChanges(
+            latestPersisted = latest,
+            baseResetGeneration = baseResetGeneration,
+            currentResetGeneration = stateResetGeneration,
+            changedEntries = changedEntries,
+            previousSnapshots = previousSnapshots
+        )
+        if (res.persistedAny) {
+            persistStatesLocked(res.mergedStates)
+        }
+        res.persistedAny
     }
 
     fun stateKeyFor(rule: AppRule, category: CategoryConfig?): String {
@@ -1494,7 +1542,7 @@ class PolicyStore private constructor(appContext: Context) {
     }
 
     fun resetAppTodayState(packageName: String, today: LocalDate) = synchronized(lock) {
-        val all = getAllStates().toMutableMap()
+        val all = getAllStatesLocked().toMutableMap()
         val rule = getAllRules()[packageName]
         all[packageName] = AppRuntimeState(packageName, today.toString())
         if (rule != null) {
@@ -1503,7 +1551,8 @@ class PolicyStore private constructor(appContext: Context) {
                 all[catKey] = AppRuntimeState(catKey, today.toString())
             }
         }
-        saveStates(all)
+        stateResetGeneration += 1L
+        persistStatesLocked(all)
     }
 
     fun simulateNearTimeout(
@@ -1517,50 +1566,69 @@ class PolicyStore private constructor(appContext: Context) {
         val activeScenario = resolveEffectiveScenarioId(today)
         val rewardOv = getTodayRewardQuotaOverrideSec(today)
         val eff = rule.resolveEffectiveRule(category, activeScenario, today, rewardOv)
-        if (eff.singleSessionLimitSec <= 0 && eff.dailyQuotaSec <= 0) {
-            return "「${rule.appLabel}」当前为不限时规则，无需模拟超时"
-        }
 
         val todayKey = today.toString()
-        if (!hasSimulationBackupLocked(todayKey)) {
-            val rawSnapshot = prefs.getString(KEY_STATES_JSON, "{}") ?: "{}"
-            prefs.edit()
-                .putString(KEY_SIMULATION_BACKUP_JSON, rawSnapshot)
-                .putString(KEY_SIMULATION_BACKUP_DATE, todayKey)
-                .apply()
-        }
-
         val stateKey = stateKeyFor(rule, category)
-        val all = getAllStates().toMutableMap()
-        val cur = all[stateKey]?.takeIf { it.dateKey == todayKey }
-            ?: AppRuntimeState(stateKey, todayKey)
-        val safeReserve = reserveSec.coerceIn(10, 300)
+        val all = getAllStatesLocked().toMutableMap()
+        val cur = all[stateKey]
 
-        val nextSessionUsed = if (eff.singleSessionLimitSec > 0) {
-            (eff.singleSessionLimitSec - safeReserve).coerceAtLeast(1)
-        } else {
-            cur.currentSessionUsedSec
+        // 统计所属跨分类共享总池中「除当前目标外」其他分类的已用时长，避免总池边界冲突
+        val matchingPools = getQuotaPools().filter {
+            it.enabled && rule.categoryId in it.categoryIds && it.dailyLimitSec > 0
         }
-        val nextTodayUsed = if (eff.dailyQuotaSec > 0 && eff.singleSessionLimitSec <= 0) {
-            (eff.dailyQuotaSec - safeReserve).coerceAtLeast(1)
-        } else {
-            maxOf(cur.todayUsedSec, nextSessionUsed)
+        var tightestPoolLimit = 0
+        var otherUsedInTightestPool = 0
+        for (pool in matchingPools) {
+            val otherUsed = computeQuotaPoolUsedSec(
+                pool = pool,
+                states = all,
+                todayKey = todayKey,
+                overrideKey = stateKey,
+                overrideState = AppRuntimeState(stateKey, todayKey, todayUsedSec = 0)
+            )
+            val remainingWithoutSelf = pool.dailyLimitSec - otherUsed
+            if (tightestPoolLimit == 0 || remainingWithoutSelf < (tightestPoolLimit - otherUsedInTightestPool)) {
+                tightestPoolLimit = pool.dailyLimitSec
+                otherUsedInTightestPool = otherUsed
+            }
         }
 
-        all[stateKey] = cur.copy(
-            dateKey = todayKey,
-            todayUsedSec = nextTodayUsed,
-            currentSessionUsedSec = nextSessionUsed,
-            lastForegroundEpochSec = nowEpochSec,
-            cooldownUntilEpochSec = 0L,
-            bonusGraceUntilEpochSec = 0L,
-            warnedInCurrentSession = false
+        val outcome = NearTimeoutSimulator.computeNearTimeoutState(
+            appLabel = rule.appLabel,
+            stateKey = stateKey,
+            packageName = packageName,
+            effectiveRule = eff,
+            currentState = cur,
+            reserveSec = reserveSec,
+            nowEpochSec = nowEpochSec,
+            today = today,
+            otherCategoriesPoolUsedSec = otherUsedInTightestPool,
+            tightestPoolLimitSec = tightestPoolLimit
         )
-        if (stateKey != packageName && all.containsKey(packageName)) {
-            all[packageName] = all[packageName]!!.copy(bonusGraceUntilEpochSec = 0L)
+        when (outcome) {
+            is NearTimeoutSimulator.SimulationOutcome.Rejected -> return outcome.message
+            is NearTimeoutSimulator.SimulationOutcome.Ready -> {
+                if (!hasSimulationBackupLocked(todayKey)) {
+                    val rawSnapshot = prefs.getString(KEY_STATES_JSON, "{}") ?: "{}"
+                    prefs.edit()
+                        .putString(KEY_SIMULATION_BACKUP_JSON, rawSnapshot)
+                        .putString(KEY_SIMULATION_BACKUP_DATE, todayKey)
+                        .apply()
+                }
+                all[stateKey] = outcome.updatedState
+                if (outcome.clearAppOwnOverrides && all.containsKey(packageName)) {
+                    all[packageName] = all[packageName]!!.copy(
+                        cooldownUntilEpochSec = 0L,
+                        bonusGraceUntilEpochSec = 0L,
+                        bonusExcludeSharedUntilEpochSec = 0L
+                    )
+                }
+                stateResetGeneration += 1L
+                persistStatesLocked(all)
+                val baseMsg = "已将「${rule.appLabel}」模拟为仅剩 ${outcome.effectiveReserveSec} 秒到期，打开即可实测提醒与遮罩"
+                return if (outcome.warningNote.isNullOrBlank()) baseMsg else "$baseMsg（${outcome.warningNote}）"
+            }
         }
-        saveStates(all)
-        return "已将「${rule.appLabel}」模拟为仅剩 ${safeReserve} 秒到期，打开即可实测提醒与遮罩"
     }
 
     private fun hasSimulationBackupLocked(todayKey: String): Boolean {
@@ -1576,6 +1644,7 @@ class PolicyStore private constructor(appContext: Context) {
         val todayKey = today.toString()
         if (!hasSimulationBackupLocked(todayKey)) return false
         val snapshot = prefs.getString(KEY_SIMULATION_BACKUP_JSON, "{}") ?: "{}"
+        stateResetGeneration += 1L
         prefs.edit()
             .putString(KEY_STATES_JSON, snapshot)
             .remove(KEY_SIMULATION_BACKUP_JSON)
@@ -1585,6 +1654,7 @@ class PolicyStore private constructor(appContext: Context) {
     }
 
     fun clearAllTodayStates() = synchronized(lock) {
+        stateResetGeneration += 1L
         prefs.edit()
             .putString(KEY_STATES_JSON, "{}")
             .remove(KEY_SIMULATION_BACKUP_JSON)

@@ -1,9 +1,12 @@
 package com.tjz.padguard.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -97,6 +100,26 @@ class GuardAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
+
+        // P0 多源前台感知：将非瞬态真实窗口实时喂给 UsageMonitorService，彻底消除 HyperOS/MIUI UsageEvents 延迟或漏事件盲区
+        val activeIme = OemCompatibility.resolveActiveDefaultImePackage(this)
+        val isImeSystemOrNoLauncher = if (!activeIme.isNullOrBlank() && pkg == activeIme) {
+            val isSys = OemCompatibility.isSystemAppPackage(this, pkg)
+            val hasLauncher = runCatching {
+                packageManager.getLaunchIntentForPackage(pkg) != null
+            }.getOrDefault(false)
+            isSys || !hasLauncher
+        } else {
+            false
+        }
+        UsageMonitorService.notifyAccessibilityWindowChanged(
+            pkg = pkg,
+            className = event.className?.toString(),
+            ownPackage = packageName,
+            activeImePkg = activeIme,
+            isImeSystemOrNoLauncher = isImeSystemOrNoLauncher
+        )
+
         if (pkg == packageName) return
 
         val store = PolicyStore.get(this)
@@ -199,7 +222,28 @@ class GuardAccessibilityService : AccessibilityService() {
             putExtra(BlockOverlayActivity.EXTRA_APP_LABEL, label)
             putExtra(BlockOverlayActivity.EXTRA_REASON_TEXT, reason)
         }
-        runCatching { startActivity(intercept) }
+        val optsBundle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ActivityOptions.makeBasic().apply {
+                setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+            }.toBundle()
+        } else {
+            null
+        }
+        val launchedViaPi = runCatching {
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pi = PendingIntent.getActivity(this, 9003, intercept, piFlags, optsBundle)
+            pi.send()
+            true
+        }.getOrDefault(false)
+        if (!launchedViaPi) {
+            runCatching {
+                if (optsBundle != null) startActivity(intercept, optsBundle) else startActivity(intercept)
+            }.onFailure {
+                runCatching { startActivity(intercept) }
+            }
+        }
     }
 
     override fun onInterrupt() = Unit

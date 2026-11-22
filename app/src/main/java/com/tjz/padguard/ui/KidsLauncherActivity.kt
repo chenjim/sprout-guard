@@ -653,6 +653,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
         KioskController.syncEnforcementPolicies(this)
         KioskController.ensureActivityLockedIfGuardActive(this)
+        UsageMonitorService.notifyOwnLauncherResumed(this)
 
         val filter = IntentFilter(UsageMonitorService.ACTION_RUNTIME_STATE_TICK)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1473,6 +1474,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         KioskController.syncEnforcementPolicies(this)
+        UsageMonitorService.notifyLauncherAppLaunched(this, item.rule.packageName)
 
         runCatching {
             item.launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
