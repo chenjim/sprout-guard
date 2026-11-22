@@ -35,11 +35,11 @@ class ChildFaceStore private constructor(appContext: Context) {
     var matchThreshold: Float
         get() = synchronized(lock) { prefs.getFloat(KEY_THRESHOLD, THRESHOLD_STANDARD) }
         set(value) = synchronized(lock) {
-            prefs.edit().putFloat(KEY_THRESHOLD, value.coerceIn(0.70f, 0.92f)).apply()
+            prefs.edit().putFloat(KEY_THRESHOLD, value.coerceIn(0.65f, 0.88f)).apply()
         }
 
     fun getProfiles(): List<ChildFaceProfile> = synchronized(lock) {
-        val raw = prefs.getString(KEY_PROFILES_V1, null) ?: return emptyList()
+        val raw = prefs.getString(KEY_PROFILES_V2, null) ?: return emptyList()
         runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -54,7 +54,7 @@ class ChildFaceStore private constructor(appContext: Context) {
                         for (j in 0 until tplArr.length()) {
                             val inner = tplArr.optJSONArray(j) ?: continue
                             val vec = FloatArray(inner.length()) { k -> inner.optDouble(k, 0.0).toFloat() }
-                            if (vec.size == FaceDescriptorEngine.TOTAL_DIM) add(vec)
+                            if (vec.size == FaceVectorMath.MOBILE_FACENET_DIM) add(vec)
                         }
                     }
                     if (vectors.isNotEmpty()) {
@@ -163,7 +163,7 @@ class ChildFaceStore private constructor(appContext: Context) {
 
         for (profile in profiles) {
             val scores = profile.templates
-                .map { FaceDescriptorEngine.cosineSimilarity(it, probe) }
+                .map { FaceVectorMath.cosineSimilarity(it, probe) }
                 .sortedDescending()
             if (scores.isEmpty()) continue
             val effectiveScore = if (scores.size >= 2) {
@@ -200,17 +200,17 @@ class ChildFaceStore private constructor(appContext: Context) {
             }
             arr.put(obj)
         }
-        prefs.edit().putString(KEY_PROFILES_V1, arr.toString()).apply()
+        prefs.edit().putString(KEY_PROFILES_V2, arr.toString()).apply()
     }
 
     companion object {
         private const val PREF_NAME = "pad_guard_child_faces"
-        private const val KEY_PROFILES_V1 = "child_face_profiles_v1"
-        private const val KEY_THRESHOLD = "child_match_threshold"
+        private const val KEY_PROFILES_V2 = "child_face_profiles_v2_mfn"
+        private const val KEY_THRESHOLD = "child_match_threshold_v2_mfn"
         private const val KEY_FAILED_SESSIONS = "child_face_failed_sessions"
         private const val KEY_LOCKOUT_UNTIL_EPOCH = "child_face_lockout_until_epoch"
 
-        const val THRESHOLD_STANDARD = 0.80f
+        const val THRESHOLD_STANDARD = 0.72f
         private const val MAX_FAILED_SESSIONS = 3
         private const val IDENTIFY_LOCKOUT_SEC = 120L
 

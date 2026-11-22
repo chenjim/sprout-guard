@@ -2,6 +2,13 @@
 
 本文件由 CI 在发版时自动解析并同步到下载门户的 `history.json` 与 `version.json`。新增版本时按 `## [x.y.z] - YYYY-MM-DD` 格式追加在顶部即可；若未手动编写，CI 将自动提取非 Merge 提交标题作为更新摘要。
 
+## [3.30.3] - 2026-11-22
+- 推出双版本可拆卸构建（`lite` 普通轻量版 & `face` 卷积人脸版），共用包名与正式签名、两路独立 OTA（`version.json` / `version-face.json`）互不串包：
+  - **`lite` 普通轻量版**：彻底剥离 CameraX、ML Kit、TensorFlow Lite 与相机权限，大幅瘦身，专注「硬件指纹 + 青芽家长密码 + 微信审批」，推荐装在手机端或无需刷脸的设备
+  - **`face` 卷积人脸版**：彻底废弃旧版 272 维手写特征，升级为离线 **MobileFaceNet 192 维深度卷积模型（TFLite）+ 随机 2 步动作活体（随机左/右转头 + 眨眼）**，显著区分亲属与家长本人
+- 双版本均支持 **Class 3 纯硬件指纹（`BiometricPrompt` `BIOMETRIC_STRONG`）**：如小米 MIX 2S 背部指纹一触即过，强制禁止回退系统锁屏密码，失败仅回退青芽独立家长密码
+- 全链路防偷袭加固：刷脸验证页与临时放行弹窗监听息屏（`ACTION_SCREEN_OFF`）及退后台立即自动销毁，家长刷脸 12 秒超时、连续 2 次失败冻结 30 分钟
+
 ## [3.30.2] - 2026-11-22
 - **修复 P0 临时放行「退回主界面仍在倒计时减时间」与「耗尽后漏进休息冷却」漏洞**：
   - `TemporaryBonusPolicy` 与 `SessionStateMachine` 由旧版挂钟截止时间戳（`bonusGraceUntilEpochSec - now`）彻底重构为**前台净使用秒数（`bonusRemainingSec`）**：仅当目标应用真实处于前台（`isForegroundTick == true`）时才按秒扣减，退出应用回到主桌面或锁屏息屏时剩余秒数 100% 暂停冻结，彻底解决退回主界面卡片仍在倒计时掉秒的问题

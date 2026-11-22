@@ -1667,20 +1667,22 @@ class ParentDashboardActivity : AppCompatActivity() {
                 renderCurrentSection()
             }
         ) { advRemoteBody ->
-            addCardActionRow(
-                advRemoteBody,
-                title = "扫电脑二维码登录",
-                subtitle = "电脑浏览器点「反向扫码登录」后签发 7 天可单点撤销的短期授权",
-                trailingText = "立即扫码"
-            ) {
-                requireHighRiskStepUp(
-                    ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
-                    "扫电脑二维码签发远程授权"
+            if (com.tjz.padguard.BuildConfig.FACE_EDITION_ENABLED) {
+                addCardActionRow(
+                    advRemoteBody,
+                    title = "扫电脑二维码登录",
+                    subtitle = "电脑浏览器点「反向扫码登录」后签发 7 天可单点撤销的短期授权",
+                    trailingText = "立即扫码"
                 ) {
-                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET)) {
-                        return@requireHighRiskStepUp
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                        "扫电脑二维码签发远程授权"
+                    ) {
+                        if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET)) {
+                            return@requireHighRiskStepUp
+                        }
+                        startInternalParentActivity(Intent(this, ScanWebLoginQrActivity::class.java))
                     }
-                    startInternalParentActivity(Intent(this, ScanWebLoginQrActivity::class.java))
                 }
             }
             val activeGrants = store.listPairedRemoteGrants()
@@ -1693,7 +1695,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     "当前有效 ${activeGrants.size} 台 · 点击可单个踢出或一键清空"
                 },
                 trailingText = "${activeGrants.size} 台",
-                addTopDivider = true
+                addTopDivider = com.tjz.padguard.BuildConfig.FACE_EDITION_ENABLED
             ) {
                 requireHighRiskStepUp(
                     ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
@@ -1807,27 +1809,129 @@ class ParentDashboardActivity : AppCompatActivity() {
                 showChangePinDialog()
             }
         }
-        if (profiles.isNotEmpty()) {
+        val hasStrongBio = com.tjz.padguard.security.ParentBiometricHelper.canUseStrongHardwareBiometric(this)
+        addCardSwitchRow(
+            secCard,
+            title = "家长硬件指纹免密（Class 3）",
+            subtitle = if (hasStrongBio) {
+                "优先调用硬件指纹（仅认指纹，不走系统锁屏密码），失败自动回退青芽密码"
+            } else {
+                com.tjz.padguard.security.ParentBiometricHelper.describeAvailability(this)
+            },
+            checked = hasStrongBio && store.parentFingerprintEnabled,
+            addTopDivider = true
+        ) { checked ->
+            if (!hasStrongBio) {
+                Toast.makeText(this, com.tjz.padguard.security.ParentBiometricHelper.describeAvailability(this), Toast.LENGTH_LONG).show()
+                renderCurrentSection()
+                return@addCardSwitchRow
+            }
+            store.parentFingerprintEnabled = checked
+            AuditLogStore.get(this).logEvent(
+                AuditEventType.POLICY_CHANGE,
+                if (checked) "开启家长硬件指纹免密" else "关闭家长硬件指纹免密",
+                "仅允许 BIOMETRIC_STRONG 硬件指纹，不接受系统锁屏密码"
+            )
+            renderCurrentSection()
+        }
+
+        if (com.tjz.padguard.BuildConfig.FACE_EDITION_ENABLED) {
+            addCardSwitchRow(
+                secCard,
+                title = "家长卷积刷脸免密（MobileFaceNet）",
+                subtitle = when {
+                    profiles.isEmpty() && faceStore.hasLegacyHogProfiles() ->
+                        "已升级为 MobileFaceNet 192 维卷积模型 + 随机动作活体，旧版 2D 特征已失效，请重新录入"
+                    profiles.isEmpty() ->
+                        "离线卷积神经网络 + 随机转头/眨眼活体 + 息屏即关 + 连错 2 次冻结 30 分钟"
+                    faceStore.isTemporarilyLockedOut() ->
+                        "连续 2 次刷脸失败冻结中（剩约 ${(faceStore.remainingLockoutSec() + 59) / 60} 分钟）"
+                    else ->
+                        "已录入 ${profiles.size} 位家长 · 随机动作活体 · 严格度：${faceStore.describeThreshold()}"
+                },
+                checked = faceStore.faceUnlockEnabled && profiles.isNotEmpty(),
+                addTopDivider = true
+            ) { checked ->
+                if (checked && profiles.isEmpty()) {
+                    renderCurrentSection()
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                        "录入家长卷积人脸"
+                    ) {
+                        showAddParentFaceDialog()
+                    }
+                } else {
+                    faceStore.faceUnlockEnabled = checked
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        if (checked) "开启家长卷积刷脸免密" else "关闭家长卷积刷脸免密",
+                        "MobileFaceNet 192D + 随机动作活体"
+                    )
+                    renderCurrentSection()
+                }
+            }
+            profiles.forEach { fp ->
+                addCardActionRow(
+                    secCard,
+                    title = "👤 ${fp.name}",
+                    subtitle = "MobileFaceNet 192 维卷积特征 · 已采集 ${fp.templates.size} 帧",
+                    trailingText = "管理",
+                    addTopDivider = true
+                ) {
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                        "管理家长人脸（${fp.name}）"
+                    ) {
+                        showManageFaceProfileDialog(fp)
+                    }
+                }
+            }
             addCardActionRow(
                 secCard,
-                title = "前置 2D 刷脸免密已安全停用",
-                subtitle = "亲属五官 2D 特征相似度高易被孩子误刷通过，所有家长门禁已统一强制要求密码验证；点此可清除本机历史人脸向量",
-                trailingText = "清除数据",
-                destructive = true,
+                title = if (profiles.isEmpty()) "录入家长卷积人脸" else "+ 添加其他家长人脸",
+                subtitle = "100% 离线提取 192 维骨相向量（不存原图），配合随机动作活体防照片与防偷刷",
+                trailingText = if (profiles.isEmpty()) "去录入" else "共 ${profiles.size} 位",
                 addTopDivider = true
             ) {
                 requireHighRiskStepUp(
                     ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                    "清除历史家长人脸数据"
+                    "录入家长卷积人脸"
                 ) {
-                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
-                        return@requireHighRiskStepUp
-                    }
-                    faceStore.clearTemplates()
-                    AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除历史家长人脸数据", "已删除所有本地家长人脸特征向量")
-                    renderCurrentSection()
-                    Toast.makeText(this, "已清除本机历史家长人脸数据", Toast.LENGTH_SHORT).show()
+                    showAddParentFaceDialog()
                 }
+            }
+            if (profiles.isNotEmpty()) {
+                addCardActionRow(
+                    secCard,
+                    title = "卷积识别严格度",
+                    subtitle = "当前：${faceStore.describeThreshold()}（阈值 ${(faceStore.matchThreshold * 100).toInt()}%，严格模式更防亲属误识）",
+                    trailingText = faceStore.describeThreshold(),
+                    addTopDivider = true
+                ) {
+                    val opts = arrayOf("严格（78%，推荐防亲属误识）", "标准（74%，平衡体验与安全）", "宽松（68%，暗光更易通过）")
+                    AlertDialog.Builder(this)
+                        .setTitle("选择 MobileFaceNet 识别严格度")
+                        .setItems(opts) { _, which ->
+                            faceStore.matchThreshold = when (which) {
+                                0 -> ParentFaceStore.THRESHOLD_STRICT
+                                2 -> ParentFaceStore.THRESHOLD_RELAXED
+                                else -> ParentFaceStore.THRESHOLD_STANDARD
+                            }
+                            renderCurrentSection()
+                        }
+                        .setNegativeButton("取消", null)
+                        .show()
+                }
+            }
+        } else {
+            addCardActionRow(
+                secCard,
+                title = "当前为普通轻量版（lite）",
+                subtitle = "已彻底剥离相机权限、ML Kit 与卷积人脸模型以节省体积；支持硬件指纹、青芽密码与微信审批（独立 OTA 通道）",
+                trailingText = "轻量版",
+                addTopDivider = true
+            ) {
+                Toast.makeText(this, "如需离线卷积刷脸，可在官网下载「卷积人脸版 (face)」覆盖安装", Toast.LENGTH_LONG).show()
             }
         }
         val secQConfigured = store.isSecurityQuestionsConfigured()
@@ -1887,105 +1991,107 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
 
-        val childFaceStore = com.tjz.padguard.security.ChildFaceStore.get(this)
-        val childProfiles = childFaceStore.getProfiles()
-        val multiChildOn = store.multiChildModeEnabled
-        val renMin = store.multiChildRenewalMinutes
-        val catLookup = store.getCategoryMap()
-        addSectionHeader("多孩子独立计时 · 实验性 Beta")
-        val childCard = createGroupedCard()
-        addCardSwitchRow(
-            childCard,
-            title = "开启多孩子人脸独立计时",
-            subtitle = when {
-                !multiChildOn -> "实验性 Beta · 仅供多孩共用设备按需开启，单孩家庭保持关闭即可（零额外耗电与打扰）"
-                childProfiles.isEmpty() -> "已开启（Beta）· 请点击下方录入至少 1 位孩子人脸后正式生效"
-                else -> {
-                    val renLabel = if (renMin <= 0) "息屏 15 秒重刷" else "每 ${renMin} 分钟眨眼复核 + 息屏 15 秒重刷"
-                    "Beta 运行中（共 ${childProfiles.size} 位孩子）· $renLabel"
-                }
-            },
-            checked = multiChildOn,
-            badgeText = "Beta"
-        ) { checked ->
-            renderCurrentSection()
-            requireHighRiskStepUp(
-                ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                if (checked) "开启多孩子独立计时（Beta）" else "关闭多孩子独立计时"
-            ) {
-                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
-                    return@requireHighRiskStepUp
-                }
-                store.multiChildModeEnabled = checked
-                KioskController.syncEnforcementPolicies(this)
-                AuditLogStore.get(this).logEvent(
-                    AuditEventType.POLICY_CHANGE,
-                    if (checked) "开启多孩子人脸独立计时（Beta）" else "关闭多孩子人脸独立计时",
-                    if (checked) "当前已录入 ${childProfiles.size} 位孩子档案" else "已切回默认单人计时账本"
-                )
-                Toast.makeText(
-                    this,
-                    if (checked) {
-                        if (childProfiles.isEmpty()) "已开启，请继续录入孩子人脸档案" else "多孩子独立计时（Beta）已生效"
-                    } else {
-                        "已切回单人模式"
-                    },
-                    Toast.LENGTH_SHORT
-                ).show()
-                renderCurrentSection()
-            }
-        }
-        if (multiChildOn || childProfiles.isNotEmpty()) {
-            addCardActionRow(
+        if (com.tjz.padguard.BuildConfig.FACE_EDITION_ENABLED) {
+            val childFaceStore = com.tjz.padguard.security.ChildFaceStore.get(this)
+            val childProfiles = childFaceStore.getProfiles()
+            val multiChildOn = store.multiChildModeEnabled
+            val renMin = store.multiChildRenewalMinutes
+            val catLookup = store.getCategoryMap()
+            addSectionHeader("多孩子独立计时 · 实验性 Beta")
+            val childCard = createGroupedCard()
+            addCardSwitchRow(
                 childCard,
-                title = "连续使用自动复核",
-                subtitle = "防中途不锁屏递给其他孩子代玩（短按电源键息屏不会重置复核计时）",
-                trailingText = if (renMin <= 0) "仅息屏重刷" else "每 ${renMin} 分钟",
-                addTopDivider = true
-            ) {
+                title = "开启多孩子人脸独立计时",
+                subtitle = when {
+                    !multiChildOn -> "实验性 Beta · 仅供多孩共用设备按需开启，单孩家庭保持关闭即可（零额外耗电与打扰）"
+                    childProfiles.isEmpty() -> "已开启（Beta）· 请点击下方录入至少 1 位孩子人脸后正式生效"
+                    else -> {
+                        val renLabel = if (renMin <= 0) "息屏 15 秒重刷" else "每 ${renMin} 分钟眨眼复核 + 息屏 15 秒重刷"
+                        "Beta 运行中（共 ${childProfiles.size} 位孩子）· $renLabel"
+                    }
+                },
+                checked = multiChildOn,
+                badgeText = "Beta"
+            ) { checked ->
+                renderCurrentSection()
                 requireHighRiskStepUp(
                     ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                    "修改连续使用复核间隔"
+                    if (checked) "开启多孩子独立计时（Beta）" else "关闭多孩子独立计时"
                 ) {
-                    showMultiChildRenewalPickerDialog()
+                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                        return@requireHighRiskStepUp
+                    }
+                    store.multiChildModeEnabled = checked
+                    KioskController.syncEnforcementPolicies(this)
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        if (checked) "开启多孩子人脸独立计时（Beta）" else "关闭多孩子人脸独立计时",
+                        if (checked) "当前已录入 ${childProfiles.size} 位孩子档案" else "已切回默认单人计时账本"
+                    )
+                    Toast.makeText(
+                        this,
+                        if (checked) {
+                            if (childProfiles.isEmpty()) "已开启，请继续录入孩子人脸档案" else "多孩子独立计时（Beta）已生效"
+                        } else {
+                            "已切回单人模式"
+                        },
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    renderCurrentSection()
                 }
             }
-            val activeChildId = store.getActiveChildProfile()?.id
-            childProfiles.forEach { cp ->
-                val ovDesc = store.getChildPolicyOverride(cp.id)
-                    ?.describeShort { catLookup[it]?.name }
-                    .orEmpty()
+            if (multiChildOn || childProfiles.isNotEmpty()) {
                 addCardActionRow(
                     childCard,
-                    title = if (cp.id == activeChildId) "🧒 ${cp.name}（当前使用中）" else "🧒 ${cp.name}",
-                    subtitle = if (ovDesc.isNotBlank()) {
-                        "$ovDesc · 已录 ${cp.templates.size} 帧"
-                    } else {
-                        "默认跟随全局配额 · 已录 ${cp.templates.size} 帧特征（点击可设专属配额）"
-                    },
-                    trailingText = if (ovDesc.isNotBlank()) "专属配额" else "管理",
+                    title = "连续使用自动复核",
+                    subtitle = "防中途不锁屏递给其他孩子代玩（短按电源键息屏不会重置复核计时）",
+                    trailingText = if (renMin <= 0) "仅息屏重刷" else "每 ${renMin} 分钟",
                     addTopDivider = true
                 ) {
                     requireHighRiskStepUp(
                         ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                        "管理孩子档案与专属配额（${cp.name}）"
+                        "修改连续使用复核间隔"
                     ) {
-                        showManageChildFaceProfileDialog(cp)
+                        showMultiChildRenewalPickerDialog()
                     }
                 }
-            }
-            addCardActionRow(
-                childCard,
-                title = if (childProfiles.isEmpty()) "录入第一位孩子人脸" else "+ 添加孩子人脸",
-                subtitle = "与家长权限库 100% 物理隔离，仅用于区分哪位孩子使用设备",
-                trailingText = if (childProfiles.isEmpty()) "去录入" else "共 ${childProfiles.size} 位",
-                addTopDivider = true
-            ) {
-                requireHighRiskStepUp(
-                    ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                    "录入孩子人脸档案"
+                val activeChildId = store.getActiveChildProfile()?.id
+                childProfiles.forEach { cp ->
+                    val ovDesc = store.getChildPolicyOverride(cp.id)
+                        ?.describeShort { catLookup[it]?.name }
+                        .orEmpty()
+                    addCardActionRow(
+                        childCard,
+                        title = if (cp.id == activeChildId) "🧒 ${cp.name}（当前使用中）" else "🧒 ${cp.name}",
+                        subtitle = if (ovDesc.isNotBlank()) {
+                            "$ovDesc · 已录 ${cp.templates.size} 帧"
+                        } else {
+                            "默认跟随全局配额 · 已录 ${cp.templates.size} 帧特征（点击可设专属配额）"
+                        },
+                        trailingText = if (ovDesc.isNotBlank()) "专属配额" else "管理",
+                        addTopDivider = true
+                    ) {
+                        requireHighRiskStepUp(
+                            ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                            "管理孩子档案与专属配额（${cp.name}）"
+                        ) {
+                            showManageChildFaceProfileDialog(cp)
+                        }
+                    }
+                }
+                addCardActionRow(
+                    childCard,
+                    title = if (childProfiles.isEmpty()) "录入第一位孩子人脸" else "+ 添加孩子人脸",
+                    subtitle = "与家长权限库 100% 物理隔离，仅用于区分哪位孩子使用设备",
+                    trailingText = if (childProfiles.isEmpty()) "去录入" else "共 ${childProfiles.size} 位",
+                    addTopDivider = true
                 ) {
-                    showAddChildFaceDialog()
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                        "录入孩子人脸档案"
+                    ) {
+                        showAddChildFaceDialog()
+                    }
                 }
             }
         }

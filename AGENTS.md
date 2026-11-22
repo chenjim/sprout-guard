@@ -79,7 +79,7 @@
 5. **临时加时前台净额扣减、耗尽强制冷却与家长门禁密码红线**：
    - 临时加时（当面密码、远控、TOTP、微信审批）必须将放行额度写入 `bonusRemainingSec`，**仅在应用真实处于前台（`isForegroundTick == true && deltaSec > 0`）时扣减**，退回主桌面或息屏必须 100% 冻结不掉秒；单次与叠加总净额硬封顶为 `180 分钟`，跨自然日有效期硬封顶为次日 `00:30`（防止昨日残留豁免击穿凌晨睡眠保护）。
    - 当分类开启 `sharedTimingEnabled`（状态键为 `__cat__:<id>`）时，单应用获批临时加时不得清空同分类冷却时间戳（防止同分类未获批应用搭便车免冷却），且 `UsageMonitorService` 必须同步落盘 `updatedAppBonusState`；一旦临时加时前台净额耗尽（`nextBonusRem == 0`），状态机必须**立即触发强制休息冷却（`InCooldown` + `justTriggeredFuse = true`）或对应日限/睡眠拦截**，严禁无缝掉入下一轮常规单次时长。
-   - **家长高权限门禁严禁使用前置 2D 摄像头特征免密通过**：实测 2D 灰度梯度（HOG）+ 五官比例在亲生父母与子女间余弦相似度高达 `85%~86%`（与家长本人 `88%~89%` 重叠），所有家长设置与当面临时放行入口（`verifyPinThen`、`startParentAuthForAction`）必须强制校验家长密码（PIN / 自定义密码）。
+   - **双版本生物识别与防偷袭规范（v3.30.3）**：工程拆分为 `lite`（零相机权限/零 CameraX/MLKit/TFLite，`version.json`）与 `face`（内置 MobileFaceNet 192D TFLite 模型，`version-face.json`）两个 Product Flavors。两版均支持 `BiometricPrompt(BIOMETRIC_STRONG)` 纯硬件指纹（严禁加入 `DEVICE_CREDENTIAL`）；`face` 版家长验证强制要求「随机 2 步动作活体（随机左/右转头 + 眨眼）+ MobileFaceNet 192 维深度比对 + 息屏/退后台立即销毁 + 12 秒超时 + 连错 2 次冻结 30 分钟」，且旧版 v2 272 维手写 HOG 特征永久废弃不参与比对。
 
 ## 6. UI/UX 与菜单交互基线（80/20 渐进式披露）
 - **家长快捷菜单铁律**：受控桌面家长菜单中，**「家长设置」永远固定排在第一位**，严禁下移或在外层机械堆砌零散模式开关。
