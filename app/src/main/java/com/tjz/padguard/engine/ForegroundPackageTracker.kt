@@ -292,7 +292,6 @@ class ForegroundPackageTracker {
             launchHintElapsedMs > bestTs
         ) {
             bestPkg = hPkg
-            bestTs = launchHintElapsedMs
         }
 
         return bestPkg
