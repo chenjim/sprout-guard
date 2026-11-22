@@ -149,6 +149,9 @@ class ParentDashboardActivity : AppCompatActivity() {
         val html = pendingMqttWebHtml
         pendingMqttWebHtml = null
         if (uri == null || html.isNullOrBlank()) return@registerForActivityResult
+        if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET)) {
+            return@registerForActivityResult
+        }
         runCatching {
             contentResolver.openOutputStream(uri)?.use { out ->
                 out.write(html.toByteArray(Charsets.UTF_8))
@@ -172,6 +175,9 @@ class ParentDashboardActivity : AppCompatActivity() {
         val html = pendingTotpWebHtml
         pendingTotpWebHtml = null
         if (uri == null || html.isNullOrBlank()) return@registerForActivityResult
+        if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_TOTP_SECRET)) {
+            return@registerForActivityResult
+        }
         runCatching {
             contentResolver.openOutputStream(uri)?.use { out ->
                 out.write(html.toByteArray(Charsets.UTF_8))
@@ -193,6 +199,14 @@ class ParentDashboardActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@registerForActivityResult
+        if (!ParentAuthSessionManager.global.canExecuteHighRiskAction(
+                ParentAuthSessionManager.HighRiskAction.IMPORT_CONFIG_BACKUP,
+                SystemClock.elapsedRealtime()
+            )
+        ) {
+            Toast.makeText(this, "安全验证已过期，请重新验证当前家长密码", Toast.LENGTH_LONG).show()
+            return@registerForActivityResult
+        }
         runCatching {
             contentResolver.openInputStream(uri)?.use { ins ->
                 String(ins.readBytes(), Charsets.UTF_8)
@@ -1373,6 +1387,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                     ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
                     "开启手机远程控制通道"
                 ) {
+                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET)) {
+                        return@requireHighRiskStepUp
+                    }
                     store.lanRemoteEnabled = true
                     var nextMqtt = store.getMqttRemoteConfig().copy(enabled = true)
                     if (!nextMqtt.hasHardenedPassphrase()) {
@@ -1467,6 +1484,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                     ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
                     "扫电脑二维码签发远程授权"
                 ) {
+                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET)) {
+                        return@requireHighRiskStepUp
+                    }
                     startInternalParentActivity(Intent(this, ScanWebLoginQrActivity::class.java))
                 }
             }
@@ -1566,6 +1586,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                         runCatching {
                             exportMqttHtmlLauncher.launch("青芽守护-公网远程控制台.html")
                         }.onFailure {
+                            pendingMqttWebHtml = null
                             Toast.makeText(this, "无法调起系统保存器：${it.message}", Toast.LENGTH_LONG).show()
                         }
                     }
@@ -1618,6 +1639,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                     ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
                     if (checked) "开启家长刷脸验证" else "关闭家长刷脸验证"
                 ) {
+                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                        return@requireHighRiskStepUp
+                    }
                     faceStore.faceUnlockEnabled = checked
                     Toast.makeText(this, if (checked) "已开启家长刷脸验证" else "已暂停刷脸，仅使用密码", Toast.LENGTH_SHORT).show()
                     renderCurrentSection()
@@ -1658,7 +1682,11 @@ class ParentDashboardActivity : AppCompatActivity() {
                 ParentAuthSessionManager.HighRiskAction.CHANGE_SECURITY_QUESTIONS,
                 "配置或修改安全问题"
             ) {
-                SecurityQuestionDialog.showSetupDialog(this, store) {
+                SecurityQuestionDialog.showSetupDialog(
+                    context = this,
+                    store = store,
+                    requireStepUpConsume = true
+                ) {
                     regrantForegroundParentSessionAfterCredentialUpdate()
                     renderCurrentSection()
                 }
@@ -1679,6 +1707,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                     ParentAuthSessionManager.HighRiskAction.ENABLE_PERMANENT_UNLOCK,
                     "开启永久解开管控"
                 ) {
+                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.ENABLE_PERMANENT_UNLOCK)) {
+                        return@requireHighRiskStepUp
+                    }
                     KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = false)
                     Toast.makeText(this, "已永久解开管控", Toast.LENGTH_SHORT).show()
                     renderCurrentSection()
@@ -1719,6 +1750,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                         ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
                         "修改眨眼活体检测设置"
                     ) {
+                        if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                            return@requireHighRiskStepUp
+                        }
                         faceStore.requireBlinkLiveness = checked
                         renderCurrentSection()
                     }
@@ -1743,6 +1777,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                         AlertDialog.Builder(this)
                             .setTitle("选择人脸匹配严格度")
                             .setItems(labels) { _, which ->
+                                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                                    return@setItems
+                                }
                                 faceStore.matchThreshold = values[which]
                                 renderCurrentSection()
                             }
@@ -1761,6 +1798,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                         ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
                         "清除全部家长人脸数据"
                     ) {
+                        if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                            return@requireHighRiskStepUp
+                        }
                         faceStore.clearTemplates()
                         AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除全部家长人脸数据", "已删除所有本地人脸特征向量")
                         renderCurrentSection()
@@ -1815,7 +1855,8 @@ class ParentDashboardActivity : AppCompatActivity() {
                                 SecurityQuestionDialog.showSetupDialog(
                                     context = this,
                                     store = store,
-                                    mandatoryReason = "无后门模式强制要求：请先完成 2 道安全问题配置，保存后将自动为您开启极致防破解模式。"
+                                    mandatoryReason = "无后门模式强制要求：请先完成 2 道安全问题配置，保存后将自动为您开启极致防破解模式。",
+                                    requireStepUpConsume = true
                                 ) {
                                     regrantForegroundParentSessionAfterCredentialUpdate()
                                     store.strictAntiBypassEnabled = true
@@ -1878,6 +1919,9 @@ class ParentDashboardActivity : AppCompatActivity() {
         val saltAndHash = store.getPinSaltAndHash()
         if (saltAndHash == null) {
             Toast.makeText(this, "请先设置家长管理密码后再使用手机远程控制", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET)) {
             return
         }
         var mqttCfg = store.getMqttRemoteConfig()
@@ -2179,6 +2223,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                             ParentAuthSessionManager.HighRiskAction.ENABLE_PERMANENT_UNLOCK,
                             "永久解开管控并返回系统桌面"
                         ) {
+                            if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.ENABLE_PERMANENT_UNLOCK)) {
+                                return@requireHighRiskStepUp
+                            }
                             KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = true)
                             Toast.makeText(this, "已永久解开管控", Toast.LENGTH_LONG).show()
                             finish()
@@ -2795,6 +2842,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                     "导入将覆盖当前分类与应用规则，但会保留本机的家长密码、人脸数据与 Device Owner 授权。"
             )
             .setPositiveButton("确认导入") { _, _ ->
+                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.IMPORT_CONFIG_BACKUP)) {
+                    return@setPositiveButton
+                }
                 val importRes = store.importConfigBackupJson(rawJson)
                 if (importRes.isSuccess) {
                     AuditLogStore.get(this).logEvent(
@@ -3245,6 +3295,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                             cm?.setPrimaryClip(ClipData.newPlainText("PadGuardSecret", secret))
                             Toast.makeText(this, "密钥已复制到剪贴板", Toast.LENGTH_SHORT).show()
                         } else {
+                            if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_TOTP_SECRET)) {
+                                return@setItems
+                            }
                             store.regenerateTotpSecret()
                             regrantForegroundParentSessionAfterCredentialUpdate()
                             AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "重置离线口令密钥", "旧 16 位共享密钥已作废")
@@ -3350,6 +3403,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     runCatching {
                         exportTotpHtmlLauncher.launch("padguard-keygen-v$verName.html")
                     }.onFailure { e ->
+                        pendingTotpWebHtml = null
                         Toast.makeText(ctx, "无法调起系统文件保存器：${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -3532,6 +3586,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                             .setTitle("修改家长称呼")
                             .setView(box)
                             .setPositiveButton("保存") { _, _ ->
+                                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                                    return@setPositiveButton
+                                }
                                 val newName = input.text?.toString()?.trim().orEmpty()
                                 if (ParentFaceStore.get(this).renameProfile(profile.id, newName)) {
                                     renderCurrentSection()
@@ -3542,6 +3599,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                             .show()
                     }
                     2 -> {
+                        if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
+                            return@setItems
+                        }
                         ParentFaceStore.get(this).deleteProfile(profile.id)
                         AuditLogStore.get(this).logEvent(
                             AuditEventType.POLICY_CHANGE,
@@ -3596,6 +3656,9 @@ class ParentDashboardActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("管理反向扫码短期授权（共 ${grants.size} 台）")
             .setItems(labels) { _, which ->
+                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET)) {
+                    return@setItems
+                }
                 val target = grants[which]
                 if (store.revokePairedRemoteGrant(target.grantId)) {
                     AuditLogStore.get(this).logEvent(
@@ -3608,6 +3671,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
             }
             .setNeutralButton("一键清空全部") { _, _ ->
+                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET)) {
+                    return@setNeutralButton
+                }
                 store.clearAllPairedRemoteGrants()
                 AuditLogStore.get(this).logEvent(
                     AuditEventType.POLICY_CHANGE,
@@ -3803,6 +3869,9 @@ class ParentDashboardActivity : AppCompatActivity() {
             .setTitle("配置 MQTT 节点与控制台网址")
             .setView(ScrollView(ctx).apply { addView(root) })
             .setPositiveButton("保存并重连") { _, _ ->
+                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET)) {
+                    return@setPositiveButton
+                }
                 val host = etHost.text?.toString()?.trim().orEmpty()
                 val port = (etPort.text?.toString()?.toIntOrNull() ?: 8883).coerceIn(1, 65535)
                 val wss = etWss.text?.toString()?.trim().orEmpty()
@@ -3922,6 +3991,10 @@ class ParentDashboardActivity : AppCompatActivity() {
                     tvErr.text = err
                     return@setOnClickListener
                 }
+                if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET)) {
+                    dialog.dismiss()
+                    return@setOnClickListener
+                }
                 val nextChannelKey = if (cbRotateChannel.isChecked || current.channelKey.length < 32) {
                     MqttRemoteConfig.generateChannelKey256Hex()
                 } else {
@@ -4002,6 +4075,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                             cm?.setPrimaryClip(ClipData.newPlainText("SproutGuardRemoteUrl", primaryUrl))
                             Toast.makeText(this, "已复制远程控制链接（含自动配对密钥）", Toast.LENGTH_LONG).show()
                         } else {
+                            if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET)) {
+                                return@setItems
+                            }
                             store.regenerateLanRemoteSecret()
                             regrantForegroundParentSessionAfterCredentialUpdate()
                             AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "重置局域网远程访问密钥", "旧密钥与已登录局域网会话已全部吊销")
@@ -4045,6 +4121,20 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             .setNegativeButton("关闭", null)
             .show()
+    }
+
+    private fun consumeStepUpOrToast(
+        action: ParentAuthSessionManager.HighRiskAction,
+        expiredMsg: String = "安全验证已过期，请重新验证当前家长密码"
+    ): Boolean {
+        val consumed = ParentAuthSessionManager.global.consumeHighRiskAction(
+            action,
+            SystemClock.elapsedRealtime()
+        )
+        if (!consumed) {
+            Toast.makeText(this, expiredMsg, Toast.LENGTH_LONG).show()
+        }
+        return consumed
     }
 
     private fun requireHighRiskStepUp(
@@ -4143,6 +4233,9 @@ class ParentDashboardActivity : AppCompatActivity() {
                     ParentAuthSessionManager.HighRiskAction.RELEASE_DEVICE_OWNER,
                     "解除 Device Owner 最高权限"
                 ) {
+                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.RELEASE_DEVICE_OWNER)) {
+                        return@requireHighRiskStepUp
+                    }
                     val ok = KioskController.releaseDeviceOwnerForUninstall(this)
                     if (ok) {
                         Toast.makeText(this, "已彻底解除管控，现在可自由卸载或还原平板", Toast.LENGTH_LONG).show()

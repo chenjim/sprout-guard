@@ -118,4 +118,145 @@ class WeChatOfficialPushTest {
         assertEquals(40_000L, throttle.tryAcquire("bonus:com.demo", nowMs = 30_000L))
         assertEquals(0L, throttle.tryAcquire("bonus:com.demo", nowMs = 70_001L))
     }
+
+    @Test
+    fun ilinkResponseAndInboundGuardsRejectUnboundDisabledAndStaleGeneration() {
+        val activeBot = WeChatIlinkBotConfig(
+            enabled = true,
+            botToken = "tok_live_1",
+            boundUserId = "wx_parent_1"
+        )
+
+        // 正常匹配代际与凭证时放行
+        assertTrue(
+            WeChatIlinkBotClient.shouldProcessIlinkResponse(
+                isRunning = true,
+                reqGen = 3L,
+                currentGen = 3L,
+                reqToken = "tok_live_1",
+                reqBoundUserId = "wx_parent_1",
+                latestBot = activeBot
+            )
+        )
+        assertTrue(
+            WeChatIlinkBotClient.shouldAcceptIlinkInboundMessage(
+                isRunning = true,
+                reqGen = 3L,
+                currentGen = 3L,
+                reqToken = "tok_live_1",
+                reqBoundUserId = "wx_parent_1",
+                latestBot = activeBot,
+                fromUserId = "wx_parent_1"
+            )
+        )
+
+        // 代际不匹配（如长轮询期间发生解绑/重绑/停止）必须拒绝
+        assertFalse(
+            WeChatIlinkBotClient.shouldProcessIlinkResponse(
+                isRunning = true,
+                reqGen = 3L,
+                currentGen = 4L,
+                reqToken = "tok_live_1",
+                reqBoundUserId = "wx_parent_1",
+                latestBot = activeBot
+            )
+        )
+
+        // 已停用或已解绑（boundUserId 为空）必须拒绝
+        val disabledBot = activeBot.copy(enabled = false)
+        val unboundBot = activeBot.copy(botToken = "", boundUserId = "")
+        assertFalse(
+            WeChatIlinkBotClient.shouldProcessIlinkResponse(
+                isRunning = true,
+                reqGen = 3L,
+                currentGen = 3L,
+                reqToken = "tok_live_1",
+                reqBoundUserId = "wx_parent_1",
+                latestBot = disabledBot
+            )
+        )
+        assertFalse(
+            WeChatIlinkBotClient.shouldAcceptIlinkInboundMessage(
+                isRunning = true,
+                reqGen = 3L,
+                currentGen = 3L,
+                reqToken = "",
+                reqBoundUserId = "",
+                latestBot = unboundBot,
+                fromUserId = "wx_parent_1"
+            )
+        )
+
+        // fromUserId 为空或来自其他微信用户必须拒绝
+        assertFalse(
+            WeChatIlinkBotClient.shouldAcceptIlinkInboundMessage(
+                isRunning = true,
+                reqGen = 3L,
+                currentGen = 3L,
+                reqToken = "tok_live_1",
+                reqBoundUserId = "wx_parent_1",
+                latestBot = activeBot,
+                fromUserId = ""
+            )
+        )
+        assertFalse(
+            WeChatIlinkBotClient.shouldAcceptIlinkInboundMessage(
+                isRunning = true,
+                reqGen = 3L,
+                currentGen = 3L,
+                reqToken = "tok_live_1",
+                reqBoundUserId = "wx_parent_1",
+                latestBot = activeBot,
+                fromUserId = "wx_stranger_99"
+            )
+        )
+    }
+
+    @Test
+    fun officialFollowerSceneCompatibilityAndBaselineFailureFailClosed() {
+        // 匹配当前会话 scene_str -> 允许进入确认弹窗
+        assertTrue(
+            WeChatOfficialPushClient.isFollowerSceneCompatible(
+                userInfoJson = """{"subscribe":1,"openid":"oUser1","qr_scene_str":"sg_abc123"}""",
+                expectedScene = "sg_abc123"
+            )
+        )
+        // 无 qr_scene_str 时保持兼容（后续仍由平板确认弹窗兜底）
+        assertTrue(
+            WeChatOfficialPushClient.isFollowerSceneCompatible(
+                userInfoJson = """{"subscribe":1,"openid":"oUser1","qr_scene_str":""}""",
+                expectedScene = "sg_abc123"
+            )
+        )
+        // 其他设备的 scene_str -> 明确拒绝
+        assertFalse(
+            WeChatOfficialPushClient.isFollowerSceneCompatible(
+                userInfoJson = """{"subscribe":1,"openid":"oUserOther","qr_scene_str":"sg_other999"}""",
+                expectedScene = "sg_abc123"
+            )
+        )
+        // 接口返回 errcode != 0 -> 拒绝
+        assertFalse(
+            WeChatOfficialPushClient.isFollowerSceneCompatible(
+                userInfoJson = """{"errcode":40013,"errmsg":"invalid openid"}""",
+                expectedScene = "sg_abc123"
+            )
+        )
+
+        // 拉取基线关注列表失败时必须快速失败，绝不允许回退成空集合
+        var qrCreateCalled = false
+        val failedSession = WeChatOfficialPushClient.createBindQrSessionWithTransport(
+            appId = "wx1234567890abcdef",
+            appSecret = "secret1234567890abcdef",
+            parentName = "爸爸",
+            tokenFetcher = { _, _ -> Result.success("tok_test") },
+            httpGet = { """{"errcode":40001,"errmsg":"invalid credential"}""" },
+            httpPost = { _, _ ->
+                qrCreateCalled = true
+                """{"ticket":"t1","url":"https://weixin.qq.com/q/test"}"""
+            }
+        )
+        assertTrue(failedSession.isFailure)
+        assertFalse(qrCreateCalled)
+    }
 }

@@ -156,4 +156,148 @@ class SilentApkUpdaterValidationTest {
         assertTrue(okRes is CheckResult.HasUpdate)
         assertEquals(249, (okRes as CheckResult.HasUpdate).info.versionCode)
     }
+
+    @Test
+    fun rejectsUntrustedApkOriginAndAllowsSameHostOrTrustedOtaHosts() {
+        val evilApkManifest = """
+            {
+              "versionCode": 250,
+              "versionName": "3.27.0",
+              "apk_url": "https://evil.attacker.example/pad-time-guard.apk",
+              "sha256": "$validSha",
+              "size": 12582912
+            }
+        """.trimIndent()
+        val evilRes = SilentApkUpdater.validateAndParseManifest(
+            manifestUrl = "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json",
+            rawManifestJson = evilApkManifest,
+            localCode = 248,
+            localName = "3.26.1"
+        )
+        assertTrue(evilRes is CheckResult.Error)
+
+        // 同源自定义 HTTPS 清单与安装包允许通过
+        val customSelfHostManifest = """
+            {
+              "versionCode": 250,
+              "versionName": "3.27.0",
+              "apk_url": "https://mirror.example.org/releases/pad-time-guard.apk",
+              "sha256": "$validSha",
+              "size": 12582912
+            }
+        """.trimIndent()
+        val selfHostRes = SilentApkUpdater.validateAndParseManifest(
+            manifestUrl = "https://mirror.example.org/ota/version.json",
+            rawManifestJson = customSelfHostManifest,
+            localCode = 248,
+            localName = "3.26.1"
+        )
+        assertTrue(selfHostRes is CheckResult.HasUpdate)
+
+        // 官网页面 manifest 指向受信任 gitlab.com / altjz.gitlab.io / sprout.cqw.dpdns.org 允许通过
+        assertTrue(
+            SilentApkUpdater.isTrustedUpdateManifestAndApkOrigin(
+                "https://sprout.cqw.dpdns.org/version.json",
+                "https://gitlab.com/api/v4/projects/88703576/packages/generic/pad-time-guard/v3.26.2/pad.apk"
+            )
+        )
+        assertTrue(
+            SilentApkUpdater.isTrustedUpdateManifestAndApkOrigin(
+                "https://gitlab.com/version.json",
+                "https://ALTJZ.GITLAB.IO/pad.apk"
+            )
+        )
+        assertFalse(
+            SilentApkUpdater.isTrustedUpdateManifestAndApkOrigin(
+                "https://gitlab.com/version.json",
+                "https://gitlab.com.evil.example/pad.apk"
+            )
+        )
+    }
+
+    @Test
+    fun enforcesFiveMinuteTotalDownloadDeadline() {
+        val startNs = 1_000_000_000L
+        assertFalse(
+            SilentApkUpdater.isDownloadDeadlineExceeded(
+                startedNs = startNs,
+                nowNs = startNs + (SilentApkUpdater.MAX_DOWNLOAD_DURATION_MS - 1L) * 1_000_000L
+            )
+        )
+        assertTrue(
+            SilentApkUpdater.isDownloadDeadlineExceeded(
+                startedNs = startNs,
+                nowNs = startNs + SilentApkUpdater.MAX_DOWNLOAD_DURATION_MS * 1_000_000L
+            )
+        )
+    }
+
+    @Test
+    fun validatesDownloadedApkMetadataPackageVersionConsistencyAndCerts() {
+        val certA = setOf("aabbccdd")
+        val certB = setOf("11223344")
+
+        // 正常升级：包名一致、archiveVersionCode == manifestVersionCode > localVersionCode 且证书匹配
+        assertTrue(
+            SilentApkUpdater.validateDownloadedApkMetadata(
+                expectedPackage = "com.tjz.padguard",
+                archivePackage = "com.tjz.padguard",
+                localVersionCode = 248,
+                manifestVersionCode = 249,
+                archiveVersionCode = 249L,
+                installedCertDigests = certA,
+                archiveCertDigests = certA
+            ).isSuccess
+        )
+
+        // APK 实际 versionCode 与清单声明不一致（即使仍大于 localCode）-> 拒绝
+        assertTrue(
+            SilentApkUpdater.validateDownloadedApkMetadata(
+                expectedPackage = "com.tjz.padguard",
+                archivePackage = "com.tjz.padguard",
+                localVersionCode = 248,
+                manifestVersionCode = 250,
+                archiveVersionCode = 249L,
+                installedCertDigests = certA,
+                archiveCertDigests = certA
+            ).isFailure
+        )
+
+        // 未高于本地版本 -> 拒绝
+        assertTrue(
+            SilentApkUpdater.validateDownloadedApkMetadata(
+                expectedPackage = "com.tjz.padguard",
+                archivePackage = "com.tjz.padguard",
+                localVersionCode = 248,
+                manifestVersionCode = 248,
+                archiveVersionCode = 248L,
+                installedCertDigests = certA,
+                archiveCertDigests = certA
+            ).isFailure
+        )
+
+        // 包名不匹配或证书不匹配 -> 拒绝
+        assertTrue(
+            SilentApkUpdater.validateDownloadedApkMetadata(
+                expectedPackage = "com.tjz.padguard",
+                archivePackage = "com.evil.fake",
+                localVersionCode = 248,
+                manifestVersionCode = 249,
+                archiveVersionCode = 249L,
+                installedCertDigests = certA,
+                archiveCertDigests = certA
+            ).isFailure
+        )
+        assertTrue(
+            SilentApkUpdater.validateDownloadedApkMetadata(
+                expectedPackage = "com.tjz.padguard",
+                archivePackage = "com.tjz.padguard",
+                localVersionCode = 248,
+                manifestVersionCode = 249,
+                archiveVersionCode = 249L,
+                installedCertDigests = certA,
+                archiveCertDigests = certB
+            ).isFailure
+        )
+    }
 }

@@ -290,14 +290,6 @@ function sanitizeCfgForPersistentStorage(cfg){
   };
 }
 
-if(typeof globalThis!=='undefined'){
-  globalThis.__SPROUT_REMOTE_CORE__={
-    SHA256,toHex,fromHex,hmac,pbkdf2Sha256,deriveDeviceE2eeKey,
-    deriveDirEncKey,deriveDirMacKey,encryptV2,decryptV2,decryptV2Text,
-    isSafeHttpLanUrl,sanitizeCfgForPersistentStorage
-  };
-}
-
 // 纯本地零外联 QR Code Version 8-L (49x49, 192 字节容量) SVG 生成器，确保配对密钥永不离开浏览器
 const makeQrSvg=(()=>{
   const EXP=new Uint8Array(512),LOG=new Uint8Array(256);
@@ -309,7 +301,8 @@ const makeQrSvg=(()=>{
   function bchFormat(d){let r=d<<10;for(let i=4;i>=0;i--)if((r>>(i+10))&1)r^=0x537<<i;return((d<<10)|r)^0x5412}
   function bchVersion(v){let r=v<<12;for(let i=5;i>=0;i--)if((r>>(i+12))&1)r^=0x1f25<<i;return(v<<12)|r}
   return function(text){
-    const bytes=enc.encode(text);
+    const bytes=enc.encode(String(text||''));
+    if(!bytes.length||bytes.length>192)return '';
     const bits=[];
     const pushBits=(val,len)=>{for(let i=len-1;i>=0;i--)bits.push((val>>i)&1)};
     pushBits(4,4);pushBits(bytes.length,8);
@@ -331,7 +324,7 @@ const makeQrSvg=(()=>{
     const set=(r,c,v)=>{if(r>=0&&r<N&&c>=0&&c<N)M[r][c]=v};
     const finder=(r0,c0)=>{for(let r=-1;r<=7;r++)for(let c=-1;c<=7;c++){const in7=r>=0&&r<=6&&c>=0&&c<=6;const on=in7&&(r===0||r===6||c===0||c===6||(r>=2&&r<=4&&c>=2&&c<=4));set(r0+r,c0+c,on?1:0)}};
     finder(0,0);finder(0,N-7);finder(N-7,0);
-    const align=(r0,c0)=>{for(let r=-2;r<=2;r++)for(let c=-2;r<=2;c++)set(r0+r,c0+c,(Math.abs(r)===2||Math.abs(c)===2||(r===0&&c===0))?1:0)};
+    const align=(r0,c0)=>{for(let r=-2;r<=2;r++)for(let c=-2;c<=2;c++)set(r0+r,c0+c,(Math.abs(r)===2||Math.abs(c)===2||(r===0&&c===0))?1:0)};
     [[6,24],[24,6],[24,24],[24,42],[42,24],[42,42]].forEach(([r,c])=>align(r,c));
     for(let i=8;i<N-8;i++){set(6,i,(i&1)^1);set(i,6,(i&1)^1)}
     set(N-8,8,1);
@@ -365,6 +358,14 @@ const makeQrSvg=(()=>{
     return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+(N+4)+' '+(N+4)+'" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="'+path+'" fill="#111"/></svg>';
   };
 })();
+
+if(typeof globalThis!=='undefined'){
+  globalThis.__SPROUT_REMOTE_CORE__={
+    SHA256,toHex,fromHex,hmac,pbkdf2Sha256,deriveDeviceE2eeKey,
+    deriveDirEncKey,deriveDirMacKey,encryptV2,decryptV2,decryptV2Text,
+    isSafeHttpLanUrl,sanitizeCfgForPersistentStorage,makeQrSvg
+  };
+}
 
 function b64UrlDecodeUtf8(str){
   let s=str.replace(/-/g,'+').replace(/_/g,'/');

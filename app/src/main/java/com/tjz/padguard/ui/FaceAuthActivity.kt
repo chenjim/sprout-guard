@@ -36,7 +36,9 @@ import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.remote.WeChatOfficialPushClient
 import com.tjz.padguard.security.FaceDescriptorEngine
 import com.tjz.padguard.security.FaceLivenessVerifier
+import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.security.ParentFaceStore
+import com.tjz.padguard.security.ParentSessionGuard
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -62,6 +64,7 @@ class FaceAuthActivity : AppCompatActivity() {
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var faceDetector: FaceDetector
     private lateinit var livenessVerifier: FaceLivenessVerifier
+    private var sessionGuard: ParentSessionGuard? = null
     private var cameraProvider: ProcessCameraProvider? = null
 
     private var mode: String = MODE_VERIFY
@@ -77,6 +80,10 @@ class FaceAuthActivity : AppCompatActivity() {
     private val sessionTimeoutRunnable = Runnable {
         if (mode == MODE_VERIFY) {
             triggerFallbackToPin("刷脸验证超过 15 秒未完成，已切换密码验证")
+        } else if (mode == MODE_ENROLL && finished.compareAndSet(false, true)) {
+            Toast.makeText(this, "人脸录入超时，请重试", Toast.LENGTH_SHORT).show()
+            setResult(RESULT_CANCELED)
+            finish()
         }
     }
 
@@ -113,6 +120,11 @@ class FaceAuthActivity : AppCompatActivity() {
             ?.takeIf { it.isNotBlank() }
             ?: "家长 ${faceStore.enrolledProfileCount() + 1}"
 
+        if (mode == MODE_ENROLL) {
+            sessionGuard = ParentSessionGuard(this).also { it.onCreate() }
+            if (isFinishing) return
+        }
+
         if (mode == MODE_VERIFY && faceStore.isTemporarilyLockedOut()) {
             Toast.makeText(this, "刷脸失败过多已临时暂停，请输入家长密码", Toast.LENGTH_SHORT).show()
             setResult(RESULT_FALLBACK_PIN)
@@ -139,6 +151,7 @@ class FaceAuthActivity : AppCompatActivity() {
             tvFaceTitle.text = "录入「$targetProfileName」人脸"
             tvFaceSubtitle.text = "仅在本地保存特征向量，请独自正对前置镜头（自动采集 4 帧）"
             btnFallbackPin.visibility = View.GONE
+            mainHandler.postDelayed(sessionTimeoutRunnable, ENROLL_SESSION_TIMEOUT_MS)
         } else {
             tvFaceTitle.text = "家长刷脸验证"
             tvFaceSubtitle.text = if (faceStore.requireBlinkLiveness) {
@@ -182,8 +195,30 @@ class FaceAuthActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (sessionGuard?.onResume() == true) return
+    }
+
+    override fun onPause() {
+        sessionGuard?.onPause()
+        if (mode == MODE_ENROLL) {
+            collectedSamples.clear()
+            lastEnrollCaptureMs = 0L
+        } else if (mode == MODE_VERIFY && !finished.get()) {
+            livenessVerifier.startSession(SystemClock.elapsedRealtime())
+        }
+        super.onPause()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        sessionGuard?.onUserInteraction()
+    }
+
     override fun onDestroy() {
         mainHandler.removeCallbacks(sessionTimeoutRunnable)
+        sessionGuard?.onDestroy()
         runCatching { cameraProvider?.unbindAll() }
         runCatching { faceDetector.close() }
         runCatching { if (::cameraExecutor.isInitialized) cameraExecutor.shutdown() }
@@ -295,6 +330,24 @@ class FaceAuthActivity : AppCompatActivity() {
         if (count < REQUIRED_ENROLL_SAMPLES) {
             updateStatus("已采集 $count/$REQUIRED_ENROLL_SAMPLES 帧，请稍微换个角度", R.color.brand_primary)
         } else if (finished.compareAndSet(false, true)) {
+            mainHandler.removeCallbacks(sessionTimeoutRunnable)
+            val consumed = ParentAuthSessionManager.global.consumeHighRiskAction(
+                ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
+                SystemClock.elapsedRealtime()
+            )
+            if (!consumed) {
+                collectedSamples.clear()
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "家长授权已超时，请重新验证密码后再录入人脸",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    setResult(RESULT_CANCELED)
+                    finish()
+                }
+                return
+            }
             val saved = faceStore.upsertProfile(targetProfileId, targetProfileName, collectedSamples)
             AuditLogStore.get(this).logEvent(
                 AuditEventType.POLICY_CHANGE,
@@ -430,5 +483,6 @@ class FaceAuthActivity : AppCompatActivity() {
         const val RESULT_FALLBACK_PIN = RESULT_FIRST_USER + 1
 
         private const val REQUIRED_ENROLL_SAMPLES = 4
+        private const val ENROLL_SESSION_TIMEOUT_MS = 60_000L
     }
 }

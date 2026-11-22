@@ -7,6 +7,7 @@ import android.os.Looper
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.util.MiniJson
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -31,6 +32,7 @@ object WeChatOfficialPushClient {
     const val API_STABLE_TOKEN = "https://api.weixin.qq.com/cgi-bin/stable_token"
     const val API_QRCODE_CREATE = "https://api.weixin.qq.com/cgi-bin/qrcode/create"
     const val API_USER_GET = "https://api.weixin.qq.com/cgi-bin/user/get"
+    const val API_USER_INFO = "https://api.weixin.qq.com/cgi-bin/user/info"
     const val API_TEMPLATE_LIST = "https://api.weixin.qq.com/cgi-bin/template/get_all_private_template"
     const val API_TEMPLATE_SEND = "https://api.weixin.qq.com/cgi-bin/message/template/send"
 
@@ -74,7 +76,8 @@ object WeChatOfficialPushClient {
     data class BindQrSession(
         val qrContentUrl: String,
         val ticket: String,
-        val baselineOpenIds: Set<String>
+        val baselineOpenIds: Set<String>,
+        val scene: String = ""
     )
 
     class PushThrottle(private val cooldownMs: Long) {
@@ -378,33 +381,82 @@ object WeChatOfficialPushClient {
 
     @Suppress("UNUSED_PARAMETER")
     fun createBindQrSessionSync(appId: String, appSecret: String, parentName: String): Result<BindQrSession> =
-        runCatching {
-            val token = fetchStableAccessToken(appId, appSecret).getOrThrow()
-            val encoded = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
-            val baseline = runCatching {
-                val fResp = httpGetText("$API_USER_GET?access_token=$encoded")
-                parseFollowerOpenIds(fResp).getOrDefault(emptyList()).toSet()
-            }.getOrDefault(emptySet())
+        createBindQrSessionWithTransport(
+            appId = appId,
+            appSecret = appSecret,
+            parentName = parentName,
+            tokenFetcher = { id, secret -> fetchStableAccessToken(id, secret) },
+            httpGet = { url -> httpGetText(url) },
+            httpPost = { url, body -> httpPostJson(url, body) }
+        )
 
-            val scene = "sg_${LanRemoteCrypto.randomHex(6)}"
-            val body = "{" +
-                "\"expire_seconds\":300," +
-                "\"action_name\":\"QR_STR_SCENE\"," +
-                "\"action_info\":{\"scene\":{\"scene_str\":\"$scene\"}}" +
-                "}"
-            val resp = httpPostJson("$API_QRCODE_CREATE?access_token=$encoded", body)
-            val errCode = extractJsonInt(resp, "errcode") ?: 0
-            if (errCode != 0) {
-                val errMsg = extractJsonString(resp, "errmsg").orEmpty()
-                throw IllegalStateException("申请微信二维码失败($errCode)：$errMsg")
-            }
-            val ticket = extractJsonString(resp, "ticket").orEmpty()
-            val qrUrl = extractJsonString(resp, "url").orEmpty()
-            if (qrUrl.isBlank()) {
-                throw IllegalStateException("微信接口未返回二维码内容")
-            }
-            BindQrSession(qrContentUrl = qrUrl, ticket = ticket, baselineOpenIds = baseline)
+    @Suppress("UNUSED_PARAMETER")
+    internal fun createBindQrSessionWithTransport(
+        appId: String,
+        appSecret: String,
+        parentName: String,
+        tokenFetcher: (String, String) -> Result<String>,
+        httpGet: (String) -> String,
+        httpPost: (String, String) -> String
+    ): Result<BindQrSession> = runCatching {
+        val token = tokenFetcher(appId, appSecret).getOrThrow()
+        val encoded = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
+        val fResp = httpGet("$API_USER_GET?access_token=$encoded")
+        val baseline = parseFollowerOpenIds(fResp).getOrThrow().toSet()
+
+        val scene = "sg_${LanRemoteCrypto.randomHex(6)}"
+        val body = "{" +
+            "\"expire_seconds\":300," +
+            "\"action_name\":\"QR_STR_SCENE\"," +
+            "\"action_info\":{\"scene\":{\"scene_str\":\"$scene\"}}" +
+            "}"
+        val resp = httpPost("$API_QRCODE_CREATE?access_token=$encoded", body)
+        val errCode = extractJsonInt(resp, "errcode") ?: 0
+        if (errCode != 0) {
+            val errMsg = extractJsonString(resp, "errmsg").orEmpty()
+            throw IllegalStateException("申请微信二维码失败($errCode)：$errMsg")
         }
+        val ticket = extractJsonString(resp, "ticket").orEmpty()
+        val qrUrl = extractJsonString(resp, "url").orEmpty()
+        if (qrUrl.isBlank()) {
+            throw IllegalStateException("微信接口未返回二维码内容")
+        }
+        BindQrSession(qrContentUrl = qrUrl, ticket = ticket, baselineOpenIds = baseline, scene = scene)
+    }
+
+    fun isFollowerSceneCompatible(userInfoJson: String, expectedScene: String): Boolean {
+        val obj = MiniJson.parseObject(userInfoJson) ?: return false
+        val errRaw = obj["errcode"]
+        val errCode = when (errRaw) {
+            is Number -> errRaw.toInt()
+            is String -> errRaw.trim().toIntOrNull()
+            else -> null
+        }
+        if (errCode != null && errCode != 0) return false
+        val qrSceneStr = MiniJson.optString(obj, "qr_scene_str", "").trim()
+        val cleanExpected = expectedScene.trim()
+        if (qrSceneStr.isNotBlank() && cleanExpected.isNotBlank() && qrSceneStr != cleanExpected) {
+            return false
+        }
+        return true
+    }
+
+    fun verifyCandidateFollowerSceneSync(
+        appId: String,
+        appSecret: String,
+        openId: String,
+        expectedScene: String
+    ): Boolean {
+        val cleanOpenId = openId.trim()
+        if (cleanOpenId.isBlank()) return false
+        return runCatching {
+            val token = fetchStableAccessToken(appId, appSecret).getOrThrow()
+            val encodedToken = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
+            val encodedOpenId = URLEncoder.encode(cleanOpenId, StandardCharsets.UTF_8.name())
+            val resp = httpGetText("$API_USER_INFO?access_token=$encodedToken&openid=$encodedOpenId&lang=zh_CN")
+            isFollowerSceneCompatible(resp, expectedScene)
+        }.getOrElse { false }
+    }
 
     private fun resolveTemplateSync(
         appId: String,
