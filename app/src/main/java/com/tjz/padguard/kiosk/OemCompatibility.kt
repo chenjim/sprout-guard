@@ -79,6 +79,50 @@ object OemCompatibility {
         }
     }
 
+    /**
+     * 适配小米 MIUI 12 / 12.5（如 MIX 2S Android 10）浅色背景深色状态栏文字与图标：
+     * MIUI 除标准 SYSTEM_UI_FLAG_LIGHT_STATUS_BAR 外还依赖私有 EXTRA_FLAG_STATUS_BAR_DARK_MODE，
+     * 缺失时状态栏时间与电池图标可能渲染为纯白色而在 #F2F2F7 浅灰背景上“隐身”。
+     */
+    private fun applyMiuiLightStatusBarIcons(window: android.view.Window, darkIcons: Boolean) {
+        if (!isXiaomiFamily()) return
+        runCatching {
+            val lpClass = Class.forName("android.view.MiuiWindowManager\$LayoutParams")
+            val field = lpClass.getField("EXTRA_FLAG_STATUS_BAR_DARK_MODE")
+            val darkModeFlag = field.getInt(lpClass)
+            val setExtraFlags = window.javaClass.getMethod(
+                "setExtraFlags",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            )
+            setExtraFlags.invoke(window, if (darkIcons) darkModeFlag else 0, darkModeFlag)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun ensureLegacyLightSystemBarFlags(window: android.view.Window) {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            var vis = window.decorView.systemUiVisibility
+            // 清除可能触发 MIUI 12 顶栏时间/电量被连带收起的沉浸隐藏标志
+            vis = vis and View.SYSTEM_UI_FLAG_FULLSCREEN.inv()
+            vis = vis and View.SYSTEM_UI_FLAG_HIDE_NAVIGATION.inv()
+            vis = vis and View.SYSTEM_UI_FLAG_IMMERSIVE.inv()
+            vis = vis and View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY.inv()
+            vis = vis or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vis = vis or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            }
+            window.decorView.systemUiVisibility = vis
+        }
+    }
+
+    private fun resolveFallbackStatusBarHeightPx(context: Context): Int {
+        val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (resId > 0) context.resources.getDimensionPixelSize(resId) else 0
+    }
+
     fun applyLauncherWindowPolicy(activity: Activity, hideNavBar: Boolean) {
         runCatching {
             val window = activity.window
@@ -93,14 +137,18 @@ object OemCompatibility {
                 window.statusBarColor = Color.TRANSPARENT
                 @Suppress("DEPRECATION")
                 window.navigationBarColor = Color.TRANSPARENT
+                controller.show(WindowInsetsCompat.Type.statusBars())
                 controller.isAppearanceLightStatusBars = true
                 controller.isAppearanceLightNavigationBars = true
-                controller.show(WindowInsetsCompat.Type.statusBars())
-                if (hideNavBar) {
+                // 小米/MIUI 手机已由 force_fsg_nav_bar=1 系统级隐藏三键；在 Android 10 (MIX 2S MIUI 12) 上再调
+                // hide(navigationBars()) 会注入 IMMERSIVE_STICKY 导致顶部状态栏时间与电量图标被连带隐藏
+                if (hideNavBar && !(isXiaomiFamily() && Build.VERSION.SDK_INT < Build.VERSION_CODES.R)) {
                     controller.hide(WindowInsetsCompat.Type.navigationBars())
-                } else {
+                } else if (!hideNavBar) {
                     controller.show(WindowInsetsCompat.Type.navigationBars())
                 }
+                ensureLegacyLightSystemBarFlags(window)
+                applyMiuiLightStatusBarIcons(window, darkIcons = true)
             } else {
                 WindowCompat.setDecorFitsSystemWindows(window, true)
                 if (hideNavBar) {
@@ -126,8 +174,11 @@ object OemCompatibility {
             @Suppress("DEPRECATION")
             window.navigationBarColor = Color.TRANSPARENT
             val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.show(WindowInsetsCompat.Type.statusBars())
             controller.isAppearanceLightStatusBars = true
             controller.isAppearanceLightNavigationBars = true
+            ensureLegacyLightSystemBarFlags(window)
+            applyMiuiLightStatusBarIcons(window, darkIcons = true)
             applySafeAreaPadding(rootView, applyTop = true, applyBottom = applyBottomInset)
         }
     }
@@ -145,7 +196,14 @@ object OemCompatibility {
             val bars = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            val topAdd = if (applyTop) bars.top else 0
+            val resolvedTop = if (bars.top > 0) {
+                bars.top
+            } else if (isPhone(v.context)) {
+                resolveFallbackStatusBarHeightPx(v.context)
+            } else {
+                0
+            }
+            val topAdd = if (applyTop) resolvedTop else 0
             val bottomAdd = if (applyBottom) bars.bottom else 0
             v.setPadding(baseLeft, baseTop + topAdd, baseRight, baseBottom + bottomAdd)
             windowInsets

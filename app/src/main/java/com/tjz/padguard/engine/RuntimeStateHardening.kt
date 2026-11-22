@@ -231,18 +231,31 @@ object NearTimeoutSimulator {
  */
 object KioskEnforcementPolicy {
 
+    /** 对应 android.app.admin.DevicePolicyManager.LOCK_TASK_FEATURE_* 标准位掩码常量 */
+    const val FEATURE_SYSTEM_INFO = 1 shl 0      // 1: 显示状态栏电量、Wi-Fi、信号等只读系统信息（不允许下拉）
+    const val FEATURE_NOTIFICATIONS = 1 shl 1    // 2: 下拉通知栏（严禁开启，防下拉逃逸）
+    const val FEATURE_HOME = 1 shl 2             // 4: 允许返回受控主桌面
+    const val FEATURE_OVERVIEW = 1 shl 3         // 8: 最近任务列表（严禁开启）
+    const val FEATURE_GLOBAL_ACTIONS = 1 shl 4   // 16: 电源菜单（默认关闭）
+    const val FEATURE_KEYGUARD = 1 shl 5         // 32: 锁屏键盘保护
+
     data class DeviceOwnerWindowAndKeyguardPolicy(
         val disallowCreateWindows: Boolean,
         val disableKeyguardSecureNotifications: Boolean,
-        val disableKeyguardUnredactedNotifications: Boolean
+        val disableKeyguardUnredactedNotifications: Boolean,
+        val lockTaskFeaturesMask: Int
     )
+
+    fun defaultLockTaskFeaturesMask(): Int =
+        FEATURE_SYSTEM_INFO or FEATURE_HOME or FEATURE_KEYGUARD
 
     fun resolveForMode(mode: GuardMode): DeviceOwnerWindowAndKeyguardPolicy {
         val lockKeyguardNotifications = mode == GuardMode.LOCKED
         return DeviceOwnerWindowAndKeyguardPolicy(
             disallowCreateWindows = false,
             disableKeyguardSecureNotifications = lockKeyguardNotifications,
-            disableKeyguardUnredactedNotifications = lockKeyguardNotifications
+            disableKeyguardUnredactedNotifications = lockKeyguardNotifications,
+            lockTaskFeaturesMask = defaultLockTaskFeaturesMask()
         )
     }
 }

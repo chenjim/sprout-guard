@@ -343,6 +343,13 @@ class CoreTimingHardeningTest {
         assertFalse(locked.disallowCreateWindows)
         assertTrue(locked.disableKeyguardSecureNotifications)
         assertTrue(locked.disableKeyguardUnredactedNotifications)
+        // LockTask 必须开启 SYSTEM_INFO 以保留手机/平板状态栏电量与信号显示，同时严禁开启下拉通知栏与多任务概览
+        assertTrue((locked.lockTaskFeaturesMask and KioskEnforcementPolicy.FEATURE_SYSTEM_INFO) != 0)
+        assertTrue((locked.lockTaskFeaturesMask and KioskEnforcementPolicy.FEATURE_HOME) != 0)
+        assertTrue((locked.lockTaskFeaturesMask and KioskEnforcementPolicy.FEATURE_KEYGUARD) != 0)
+        assertEquals(0, locked.lockTaskFeaturesMask and KioskEnforcementPolicy.FEATURE_NOTIFICATIONS)
+        assertEquals(0, locked.lockTaskFeaturesMask and KioskEnforcementPolicy.FEATURE_OVERVIEW)
+        assertEquals(0, locked.lockTaskFeaturesMask and KioskEnforcementPolicy.FEATURE_GLOBAL_ACTIONS)
 
         for (mode in listOf(
             GuardMode.TEMP_DESKTOP_KEEP_GUARD,
