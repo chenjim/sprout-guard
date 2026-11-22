@@ -126,6 +126,7 @@ class FaceAuthActivity : AppCompatActivity() {
         }
 
         if (mode == MODE_VERIFY && faceStore.isTemporarilyLockedOut()) {
+            finished.set(true)
             Toast.makeText(this, "刷脸失败过多已临时暂停，请输入家长密码", Toast.LENGTH_SHORT).show()
             setResult(RESULT_FALLBACK_PIN)
             finish()
@@ -205,7 +206,7 @@ class FaceAuthActivity : AppCompatActivity() {
         if (mode == MODE_ENROLL) {
             collectedSamples.clear()
             lastEnrollCaptureMs = 0L
-        } else if (mode == MODE_VERIFY && !finished.get()) {
+        } else if (mode == MODE_VERIFY && !finished.get() && ::livenessVerifier.isInitialized) {
             livenessVerifier.startSession(SystemClock.elapsedRealtime())
         }
         super.onPause()

@@ -44,6 +44,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.SimpleItemAnimator
@@ -140,6 +141,7 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     private var pendingAuthPurpose: String = ""
     private var pendingAuthCallback: (() -> Unit)? = null
+    private var pendingPostResumeAction: (() -> Unit)? = null
 
     private val faceVerifyLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -149,12 +151,25 @@ class KidsLauncherActivity : AppCompatActivity() {
         pendingAuthCallback = null
         pendingAuthPurpose = ""
 
-        when (result.resultCode) {
-            RESULT_OK -> callback?.invoke()
+        val nextAction: (() -> Unit)? = when (result.resultCode) {
+            RESULT_OK -> callback
             FaceAuthActivity.RESULT_FALLBACK_PIN -> {
                 if (callback != null) {
-                    showPinInputDialog(purpose, callback)
+                    { showPinInputDialog(purpose, callback) }
+                } else {
+                    null
                 }
+            }
+            else -> null
+        }
+
+        if (nextAction != null) {
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                nextAction.invoke()
+            } else {
+                // ActivityResult 在 ON_START 派发、早于 onResume()；
+                // 推迟到 onResume() 执行完 revokeParentSession() 后再签发新会话并执行回调
+                pendingPostResumeAction = nextAction
             }
         }
     }
@@ -618,6 +633,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                 store.guardMode == GuardMode.TEMP_DESKTOP_KEEP_GUARD ||
                 store.guardMode == GuardMode.PERMANENT_UNLOCKED)
         ) {
+            pendingPostResumeAction = null
             moveTaskToBack(true)
             return
         }
@@ -654,6 +670,12 @@ class KidsLauncherActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(periodicRefresh)
         uiHandler.post(periodicRefresh)
         refreshCards()
+
+        val postResumeAction = pendingPostResumeAction
+        if (postResumeAction != null) {
+            pendingPostResumeAction = null
+            postResumeAction.invoke()
+        }
     }
 
     override fun onPause() {
@@ -1588,6 +1610,7 @@ class KidsLauncherActivity : AppCompatActivity() {
             return
         }
         if (ParentFaceStore.get(this).isReadyForFaceUnlock()) {
+            pendingPostResumeAction = null
             pendingAuthPurpose = purpose
             pendingAuthCallback = onVerified
             val intent = Intent(this, FaceAuthActivity::class.java).apply {
