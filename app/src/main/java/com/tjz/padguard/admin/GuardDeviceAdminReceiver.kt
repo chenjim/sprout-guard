@@ -7,6 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.UserManager
 import android.widget.Toast
+import com.tjz.padguard.kiosk.KioskController
+import com.tjz.padguard.policy.GuardMode
+import com.tjz.padguard.policy.PolicyStore
 
 class GuardDeviceAdminReceiver : DeviceAdminReceiver() {
 
@@ -21,8 +24,8 @@ class GuardDeviceAdminReceiver : DeviceAdminReceiver() {
         if (!dpm.isDeviceOwnerApp(context.packageName)) return
         val admin = getComponentName(context)
         runCatching {
-            // 不启用 DISALLOW_CREATE_WINDOWS，避免误伤网课软件的连麦浮窗/画中画
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
+            // 与 KioskController 共用单一策略真源：不启用 DISALLOW_CREATE_WINDOWS，并在锁定态禁用锁屏通知
+            KioskController.applyWindowAndKeyguardPolicy(dpm, admin, GuardMode.LOCKED)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
         }
@@ -34,7 +37,8 @@ class GuardDeviceAdminReceiver : DeviceAdminReceiver() {
         if (!dpm.isDeviceOwnerApp(context.packageName)) return
         val admin = getComponentName(context)
         runCatching {
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
+            val mode = PolicyStore.get(context).guardMode
+            KioskController.applyWindowAndKeyguardPolicy(dpm, admin, mode)
         }
     }
 

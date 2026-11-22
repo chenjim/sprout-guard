@@ -2,6 +2,15 @@
 
 本文件由 CI 在发版时自动解析并同步到下载门户的 `history.json` 与 `version.json`。新增版本时按 `## [x.y.z] - YYYY-MM-DD` 格式追加在顶部即可；若未手动编写，CI 将自动提取非 Merge 提交标题作为更新摘要。
 
+## [3.26.4] - 2026-11-22
+- 核心计时与防绕过链路全量防御性加固（P0 / P1 / P2）：
+  - **P0 计时循环永不停摆与单调步长防抖**：重构 `TickSchedulerState`，息屏切换为 5 秒低频自愈心跳并在亮屏瞬间自动切回 1 秒节拍，消除锁屏推送唤醒竞态导致的计时永久停摆；基于单调时钟精准防抖（`<850ms` 重复唤醒不重复扣时、抖动结余补偿、Doze 大断层封顶 1 秒）；`KidsLauncherActivity.onResume()` 与 `onAppCardClicked()` 同步保活唤醒
+  - **P0 多源前台感知融合**：新增 `ForegroundPackageTracker`，`UsageEvents` 游标仅推进至实际观测事件时间戳（保留 2 秒重叠，空状态自动 60 秒 / 300 秒深度回溯并防御时钟回拨），融合 `GuardAccessibilityService` 实时窗口感知（严格过滤 Toast、SystemUI、输入法软键盘与本应用边缘手势条）及桌面显式回归/4 秒启动提示
+  - **P0 到点熔断先落盘与 BAL 安全拉起**：`UsageMonitorService` 先原子落盘新冷却/耗尽状态再触发策略同步与系统挂起；新增 `KioskController.launchKidsLauncherMaskFromBackground()`（`PendingIntent` + `MODE_BACKGROUND_ACTIVITY_START_ALLOWED` + `setLockTaskEnabled(true)`），`GuardAccessibilityService` 轻量拦截同步升级 BAL 安全拉起
+  - **P1 原子状态增量合并**：`PolicyStore` 新增 `stateResetGeneration` 与 `RuntimeStateMerger` 局部增量合并，防止后台 1 秒 tick 快照回写覆盖并发授予的远程/口令临时加时、清空或调试模拟状态
+  - **P1 锁屏通知禁用与 `DISALLOW_CREATE_WINDOWS` 统一**：新增 `KioskEnforcementPolicy` 单一策略真源，锁定态通过 Device Owner `setKeyguardDisabledFeatures` 禁用锁屏通知阻断锁屏推送直开应用，全模式统一清除 `DISALLOW_CREATE_WINDOWS` 消除与 `GuardDeviceAdminReceiver` 的策略冲突
+  - **P2 调试模拟边界修复**：新增 `NearTimeoutSimulator`，显式拦截工作日禁止/不限时规则，自动回拨已满日限额与窄日限额边界并联动检查跨分类总时长池，同时补齐纯 JVM 单元测试套件
+
 ## [3.26.3] - 2026-11-22
 - 修复家长刷脸验证通过后自动闪回受控桌面的问题：`KidsLauncherActivity` 将刷脸结果回调延迟至 `onResume()` 执行完 `revokeParentSession()` 之后，避免刚签发的家长会话被自身 `onResume()` 立刻吊销导致 `ParentDashboardActivity` / `GuardModeGuideActivity` 被守卫踢回桌面
 - 防御性修复 `FaceAuthActivity.onPause()` 在刷脸锁定期提前结束时访问未初始化 `livenessVerifier` 的潜在崩溃风险

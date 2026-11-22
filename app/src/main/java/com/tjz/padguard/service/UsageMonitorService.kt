@@ -1,5 +1,6 @@
 package com.tjz.padguard.service
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -25,10 +26,14 @@ import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.audit.CrashLogStore
 import com.tjz.padguard.engine.BlockReason
-import com.tjz.padguard.engine.SessionStateMachine
+import com.tjz.padguard.engine.ForegroundPackageTracker
+import com.tjz.padguard.engine.ObservedUsageEvent
+import com.tjz.padguard.engine.TickSchedulerState
+import com.tjz.padguard.engine.UsageEventKind
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.AppRule
+import com.tjz.padguard.policy.AppRuntimeState
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.remote.LanRemoteServer
@@ -37,7 +42,6 @@ import com.tjz.padguard.remote.WeChatIlinkBotClient
 import com.tjz.padguard.remote.WeChatOfficialPushClient
 import com.tjz.padguard.security.CrashGuardHandler
 import com.tjz.padguard.security.ParentAuthSessionManager
-import com.tjz.padguard.ui.BlockOverlayActivity
 import com.tjz.padguard.ui.KidsLauncherActivity
 import com.tjz.padguard.updater.SilentApkUpdater
 import com.tjz.padguard.util.TimeFormatters
@@ -52,10 +56,13 @@ class UsageMonitorService : Service() {
     private var mqttRemoteClient: MqttRemoteClient? = null
     private var ilinkBotClient: WeChatIlinkBotClient? = null
     private var activeForegroundPkg: String? = null
-    private var lastQueryEndMs: Long = 0L
+    private val tickScheduler = TickSchedulerState()
+    private val foregroundTracker = ForegroundPackageTracker()
     private var lastPolicySyncEpochSec: Long = 0L
     private var lastRelockAttemptEpochSec: Long = 0L
     private var lastDailyReportCheckEpochSec: Long = 0L
+    private var lastEnforcedBlockPkg: String? = null
+    private var lastEnforcedBlockElapsedMs: Long = 0L
     private val updateCheckInFlight = AtomicBoolean(false)
 
     // 详尽会话追踪状态（用于每日报表与时间轴审计）
@@ -68,13 +75,24 @@ class UsageMonitorService : Service() {
     private var lastBlockedLogKey: String = ""
     private var lastBlockedLogEpochSec: Long = 0L
 
+    private data class PendingImmediateBlock(
+        val pkg: String,
+        val appLabel: String,
+        val categoryId: String,
+        val categoryName: String,
+        val reason: BlockReason?
+    )
+
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     flushTrackedSession(System.currentTimeMillis() / 1000L)
                     activeForegroundPkg = null
-                    stopTickLoop()
+                    foregroundTracker.onScreenOff()
+                    tickScheduler.onTickStep(SystemClock.elapsedRealtime(), isInteractive = false)
+                    // 息屏后切入 5 秒低频自愈心跳而非彻底停止调度，彻底消除亮屏广播竞态导致计时永久停摆
+                    scheduleIdleHeartbeat()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     startTickLoop()
@@ -86,20 +104,27 @@ class UsageMonitorService : Service() {
     private val tickRunnable = object : Runnable {
         override fun run() {
             val pm = getSystemService(PowerManager::class.java)
-            if (pm?.isInteractive == true) {
+            val isInteractive = pm?.isInteractive == true
+            val nowElapsedMs = SystemClock.elapsedRealtime()
+            if (isInteractive) {
+                val deltaSec = tickScheduler.onTickStep(nowElapsedMs, isInteractive = true)
                 runCatching {
-                    onOneSecondTick()
+                    onOneSecondTick(deltaSec = deltaSec, nowElapsedMs = nowElapsedMs, isInteractive = true)
                 }.onFailure { e ->
                     CrashLogStore.get(this@UsageMonitorService)
                         .recordException(this@UsageMonitorService, "CAUGHT", Thread.currentThread().name, e)
                 }
-                mainHandler.postDelayed(this, 1000L)
+            } else {
+                tickScheduler.onTickStep(nowElapsedMs, isInteractive = false)
             }
+            val nextDelayMs = tickScheduler.nextScheduleDelayMs(isInteractive)
+            mainHandler.postDelayed(this, nextDelayMs)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         promoteToForeground()
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -117,6 +142,7 @@ class UsageMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        activeInstance = this
         promoteToForeground()
         syncLanRemoteServerLocked()
         startTickLoop()
@@ -141,6 +167,9 @@ class UsageMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         lanRemoteServer?.stop()
         lanRemoteServer = null
         mqttRemoteClient?.stop()
@@ -197,14 +226,18 @@ class UsageMonitorService : Service() {
         mainHandler.post(tickRunnable)
     }
 
+    private fun scheduleIdleHeartbeat() {
+        mainHandler.removeCallbacks(tickRunnable)
+        mainHandler.postDelayed(tickRunnable, TickSchedulerState.IDLE_HEARTBEAT_INTERVAL_MS)
+    }
+
     private fun stopTickLoop() {
         mainHandler.removeCallbacks(tickRunnable)
     }
 
-    private fun onOneSecondTick() {
+    private fun onOneSecondTick(deltaSec: Int, nowElapsedMs: Long, isInteractive: Boolean) {
         val store = PolicyStore.get(this)
         val nowMs = System.currentTimeMillis()
-        val nowElapsedMs = SystemClock.elapsedRealtime()
         val nowEpochSec = nowMs / 1000L
 
         // VULN-13：轻量辅助模式/非锁死场景下的系统时钟人为跳变（调表）检测
@@ -225,13 +258,22 @@ class UsageMonitorService : Service() {
         }
 
         val hasUsagePerm = KioskController.hasUsageStatsPermission(this)
-        val fgPkg = if (hasUsagePerm) resolveCurrentForegroundPackage(nowMs) else null
+        val km = getSystemService(KeyguardManager::class.java)
+        val isKeyguardLocked = km?.isKeyguardLocked == true
+        val fgPkg = resolveCurrentForegroundPackage(
+            nowWallMs = nowMs,
+            nowElapsedMs = nowElapsedMs,
+            hasUsagePerm = hasUsagePerm,
+            isInteractive = isInteractive,
+            isKeyguardLocked = isKeyguardLocked
+        )
+        activeForegroundPkg = fgPkg
         val rules = store.getAllRules()
         val categoryMap = store.getCategoryMap()
 
         // 即使处于解锁状态也持续记录每日使用时长与启动/退出日志，确保家长报表完整不漏记
-        if (hasUsagePerm) {
-            updateAuditSessionTracking(fgPkg, rules, categoryMap, nowEpochSec)
+        if (hasUsagePerm || fgPkg != null) {
+            updateAuditSessionTracking(fgPkg, rules, categoryMap, nowEpochSec, deltaSec)
         }
 
         // VULN-02：若家长跳转外部系统设置的 3 分钟维护窗口刚刚到期，立即拉回受控桌面重锁
@@ -271,15 +313,18 @@ class UsageMonitorService : Service() {
         val nowTime = LocalTime.now()
         maybeSendDailyWechatReport(store, nowEpochSec, today, nowTime)
 
-        if (!hasUsagePerm) return
+        if (!hasUsagePerm && fgPkg == null) return
 
         val minuteOfDay = nowTime.hour * 60 + nowTime.minute
 
-        val states = store.getAllStates().toMutableMap()
-        var stateMutated = false
+        val tickSnapshot = store.snapshotStatesForTick()
+        val states = tickSnapshot.states.toMutableMap()
+        val changedEntries = linkedMapOf<String, AppRuntimeState>()
+        val previousSnapshots = linkedMapOf<String, AppRuntimeState?>()
         var needPolicyResync = (nowEpochSec - lastPolicySyncEpochSec) >= 5L
         val tickedStateKeys = mutableSetOf<String>()
         val singleFocus = store.getSingleAppFocus()
+        var pendingBlock: PendingImmediateBlock? = null
 
         // 1. 先处理当前前台受控应用（包含单应用专注目标即使未事先加入 rules）
         val fgRule = fgPkg?.let { pkg ->
@@ -296,13 +341,14 @@ class UsageMonitorService : Service() {
                 today = today,
                 minuteOfDay = minuteOfDay,
                 isForegroundTick = true,
-                deltaSec = 1
+                deltaSec = deltaSec
             )
             tickedStateKeys.add(stateKey)
             val prevState = states[stateKey]
             if (eval.updatedState != prevState) {
+                previousSnapshots.putIfAbsent(stateKey, prevState)
                 states[stateKey] = eval.updatedState
-                stateMutated = true
+                changedEntries[stateKey] = eval.updatedState
             }
             if ((prevState?.cooldownUntilEpochSec ?: 0L) > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
                 needPolicyResync = true
@@ -313,7 +359,13 @@ class UsageMonitorService : Service() {
             }
             if (!eval.isAllowedNow || eval.justTriggeredFuse) {
                 needPolicyResync = true
-                enforceImmediateBlock(fgPkg, fgRule.appLabel, fgRule.categoryId, categoryMap[fgRule.categoryId]?.name ?: "未分类", eval.blockReason)
+                pendingBlock = PendingImmediateBlock(
+                    pkg = fgPkg,
+                    appLabel = fgRule.appLabel,
+                    categoryId = fgRule.categoryId,
+                    categoryName = categoryMap[fgRule.categoryId]?.name ?: "未分类",
+                    reason = eval.blockReason
+                )
             }
         }
 
@@ -336,14 +388,62 @@ class UsageMonitorService : Service() {
                 deltaSec = 0
             )
             if (eval.updatedState != prevState) {
+                previousSnapshots.putIfAbsent(stateKey, prevState)
                 states[stateKey] = eval.updatedState
-                stateMutated = true
+                changedEntries[stateKey] = eval.updatedState
             }
             if ((prevState?.cooldownUntilEpochSec ?: 0L) > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
                 needPolicyResync = true
             }
         }
 
+        // 3. P0+P1 原子先落盘（局部增量合并，不覆盖并发加时/重置），确保随后的策略同步与挂起读取到最新冷却状态
+        var committed = true
+        if (changedEntries.isNotEmpty()) {
+            committed = store.commitTickStates(
+                baseResetGeneration = tickSnapshot.resetGeneration,
+                changedEntries = changedEntries,
+                previousSnapshots = previousSnapshots
+            )
+            if (committed) {
+                sendBroadcast(Intent(ACTION_RUNTIME_STATE_TICK).setPackage(packageName))
+            }
+        }
+
+        var policySyncedDuringBlock = false
+
+        // 4. 若触发受控应用到点/冷却拦截，确认未在并发瞬间被重置或加时后，立即挂起并 BAL 安全拉起遮罩
+        if (pendingBlock != null) {
+            val stillBlocked = if (!committed && fgRule != null) {
+                val (_, recheck) = store.evaluateApp(
+                    rule = fgRule,
+                    category = categoryMap[fgRule.categoryId],
+                    states = store.getAllStates(),
+                    nowEpochSec = nowEpochSec,
+                    today = today,
+                    minuteOfDay = minuteOfDay,
+                    isForegroundTick = false,
+                    deltaSec = 0
+                )
+                !recheck.isAllowedNow
+            } else {
+                true
+            }
+            if (stillBlocked) {
+                enforceImmediateBlock(
+                    pkg = pendingBlock.pkg,
+                    appLabel = pendingBlock.appLabel,
+                    categoryId = pendingBlock.categoryId,
+                    categoryName = pendingBlock.categoryName,
+                    reason = pendingBlock.reason,
+                    nowElapsedMs = nowElapsedMs
+                )
+                policySyncedDuringBlock = true
+                lastPolicySyncEpochSec = nowEpochSec
+            }
+        }
+
+        // 5. 非白名单 / 整机停用 / 单应用专注锁定拦截
         val systemHomePkg = KioskController.getSystemHomePackageName(this)
         val allowSystemHomeNow = store.guardMode == GuardMode.TEMP_DESKTOP_KEEP_GUARD &&
             (OemCompatibility.isSystemHomePackage(this, fgPkg) || (systemHomePkg != null && fgPkg == systemHomePkg))
@@ -352,7 +452,8 @@ class UsageMonitorService : Service() {
         val isFrozenNow = store.isDeviceFrozenEffective(nowEpochSec)
         val clockPkg = if (!isFrozenNow) store.resolveEffectiveClockPackage(this) else null
         val isAllowedClockApp = !singleFocus.active && !isFrozenNow && !clockPkg.isNullOrBlank() && fgPkg == clockPkg
-        if (fgPkg != null &&
+        if (pendingBlock == null &&
+            fgPkg != null &&
             fgPkg != packageName &&
             !allowSystemHomeNow &&
             !isSystemEssentialPackage(fgPkg) &&
@@ -367,15 +468,19 @@ class UsageMonitorService : Service() {
                 singleFocus.active -> BlockReason.SingleAppFocusOnly(singleFocus.appLabel)
                 else -> BlockReason.NotAllowlisted
             }
-            enforceImmediateBlock(fgPkg, label, rules[fgPkg]?.categoryId ?: "", categoryMap[rules[fgPkg]?.categoryId]?.name ?: "未开放", reason)
+            enforceImmediateBlock(
+                pkg = fgPkg,
+                appLabel = label,
+                categoryId = rules[fgPkg]?.categoryId ?: "",
+                categoryName = categoryMap[rules[fgPkg]?.categoryId]?.name ?: "未开放",
+                reason = reason,
+                nowElapsedMs = nowElapsedMs
+            )
+            policySyncedDuringBlock = true
+            lastPolicySyncEpochSec = nowEpochSec
         }
 
-        if (stateMutated) {
-            store.saveStates(states)
-            sendBroadcast(Intent(ACTION_RUNTIME_STATE_TICK).setPackage(packageName))
-        }
-
-        if (needPolicyResync) {
+        if (needPolicyResync && !policySyncedDuringBlock) {
             lastPolicySyncEpochSec = nowEpochSec
             KioskController.syncEnforcementPolicies(this)
         }
@@ -425,35 +530,57 @@ class UsageMonitorService : Service() {
         }.start()
     }
 
-    private fun resolveCurrentForegroundPackage(nowMs: Long): String? {
-        val usm = getSystemService(UsageStatsManager::class.java) ?: return activeForegroundPkg
-        val beginMs = if (lastQueryEndMs in (nowMs - 15_000L)..nowMs) {
-            lastQueryEndMs - 500L
-        } else {
-            nowMs - 10_000L
-        }
-        lastQueryEndMs = nowMs
-
-        val events = usm.queryEvents(beginMs, nowMs) ?: return activeForegroundPkg
-        val event = UsageEvents.Event()
-        var latestMoveTs = -1L
-
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            if (event.timeStamp < latestMoveTs) continue
-            when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    latestMoveTs = event.timeStamp
-                    activeForegroundPkg = event.packageName
-                }
-                UsageEvents.Event.KEYGUARD_SHOWN,
-                UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
-                    latestMoveTs = event.timeStamp
-                    activeForegroundPkg = null
+    private fun resolveCurrentForegroundPackage(
+        nowWallMs: Long,
+        nowElapsedMs: Long,
+        hasUsagePerm: Boolean,
+        isInteractive: Boolean,
+        isKeyguardLocked: Boolean
+    ): String? {
+        if (hasUsagePerm) {
+            val usm = getSystemService(UsageStatsManager::class.java)
+            if (usm != null) {
+                val beginMs = foregroundTracker.computeUsageQueryBeginMs(nowWallMs)
+                val events = runCatching { usm.queryEvents(beginMs, nowWallMs) }.getOrNull()
+                if (events != null) {
+                    val observed = ArrayList<ObservedUsageEvent>()
+                    val event = UsageEvents.Event()
+                    while (events.hasNextEvent()) {
+                        events.getNextEvent(event)
+                        val kind = when (event.eventType) {
+                            UsageEvents.Event.ACTIVITY_RESUMED -> UsageEventKind.ACTIVITY_RESUMED
+                            UsageEvents.Event.KEYGUARD_SHOWN -> UsageEventKind.KEYGUARD_SHOWN
+                            UsageEvents.Event.KEYGUARD_HIDDEN -> UsageEventKind.KEYGUARD_HIDDEN
+                            UsageEvents.Event.SCREEN_NON_INTERACTIVE -> UsageEventKind.SCREEN_NON_INTERACTIVE
+                            UsageEvents.Event.SCREEN_INTERACTIVE -> UsageEventKind.SCREEN_INTERACTIVE
+                            else -> null
+                        }
+                        if (kind != null) {
+                            observed.add(
+                                ObservedUsageEvent(
+                                    eventTimeWallMs = event.timeStamp,
+                                    kind = kind,
+                                    packageName = event.packageName
+                                )
+                            )
+                        }
+                    }
+                    foregroundTracker.onUsageEventsBatch(
+                        events = observed,
+                        nowWallMs = nowWallMs,
+                        nowElapsedMs = nowElapsedMs,
+                        isInteractive = isInteractive,
+                        isKeyguardLocked = isKeyguardLocked
+                    )
                 }
             }
         }
-        return activeForegroundPkg
+        return foregroundTracker.resolveCurrentForeground(
+            ownPackage = packageName,
+            nowElapsedMs = nowElapsedMs,
+            isInteractive = isInteractive,
+            isKeyguardLocked = isKeyguardLocked
+        )
     }
 
     private fun issueHeadsUpWarning(appLabel: String, remainingSec: Int) {
@@ -481,11 +608,17 @@ class UsageMonitorService : Service() {
         appLabel: String,
         categoryId: String,
         categoryName: String,
-        reason: BlockReason?
+        reason: BlockReason?,
+        nowElapsedMs: Long
     ) {
+        if (pkg == lastEnforcedBlockPkg && (nowElapsedMs - lastEnforcedBlockElapsedMs) < ENFORCE_RETRY_COOLDOWN_MS) {
+            return
+        }
+        lastEnforcedBlockPkg = pkg
+        lastEnforcedBlockElapsedMs = nowElapsedMs
+
         val nowEpoch = System.currentTimeMillis() / 1000L
         flushTrackedSession(nowEpoch)
-        activeForegroundPkg = null
         KioskController.syncEnforcementPolicies(this)
 
         val reasonText = when (reason) {
@@ -518,20 +651,20 @@ class UsageMonitorService : Service() {
             AuditLogStore.get(this).recordAppBlocked(pkg, appLabel, categoryId, categoryName, reasonText, nowEpoch)
         }
 
-        val maskIntent = Intent(this, KidsLauncherActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra(KidsLauncherActivity.EXTRA_MASK_PACKAGE, pkg)
-            putExtra(KidsLauncherActivity.EXTRA_MASK_LABEL, appLabel)
-            putExtra(KidsLauncherActivity.EXTRA_MASK_REASON, reasonText)
-        }
-        startActivity(maskIntent)
+        KioskController.launchKidsLauncherMaskFromBackground(
+            context = this,
+            pkg = pkg,
+            appLabel = appLabel,
+            reasonText = reasonText
+        )
     }
 
     private fun updateAuditSessionTracking(
         fgPkg: String?,
         rules: Map<String, AppRule>,
         categoryMap: Map<String, com.tjz.padguard.policy.CategoryConfig>,
-        nowEpochSec: Long
+        nowEpochSec: Long,
+        deltaSec: Int
     ) {
         val isTrackableApp = fgPkg != null &&
             fgPkg != packageName &&
@@ -544,7 +677,9 @@ class UsageMonitorService : Service() {
         }
 
         if (fgPkg == trackedSessionPkg) {
-            trackedSessionDurationSec += 1
+            if (deltaSec > 0) {
+                trackedSessionDurationSec += deltaSec
+            }
             return
         }
 
@@ -560,7 +695,7 @@ class UsageMonitorService : Service() {
         trackedSessionCatId = catId
         trackedSessionCatName = catName
         trackedSessionStartEpochSec = nowEpochSec
-        trackedSessionDurationSec = 1
+        trackedSessionDurationSec = deltaSec.coerceAtLeast(1)
 
         AuditLogStore.get(this).recordAppLaunch(pkg, label, catId, catName, nowEpochSec)
     }
@@ -651,6 +786,10 @@ class UsageMonitorService : Service() {
         private const val NOTIFICATION_ID_MONITOR = 1001
         private const val NOTIFICATION_ID_HEADS_UP = 1002
         private const val UPDATE_CHECK_INTERVAL_SEC = 12 * 3600L
+        private const val ENFORCE_RETRY_COOLDOWN_MS = 1_500L
+
+        @Volatile
+        private var activeInstance: UsageMonitorService? = null
 
         fun start(context: Context, forceRelockLauncher: Boolean = false) {
             val intent = Intent(context, UsageMonitorService::class.java).apply {
@@ -659,6 +798,53 @@ class UsageMonitorService : Service() {
                 }
             }
             context.startForegroundService(intent)
+        }
+
+        /** 轻量保活：服务已在进程内运行时直接唤醒计时循环，否则拉起前台服务 */
+        fun ensureRunning(context: Context) {
+            val inst = activeInstance
+            if (inst != null) {
+                inst.startTickLoop()
+            } else {
+                runCatching { start(context.applicationContext, forceRelockLauncher = false) }
+            }
+        }
+
+        fun notifyOwnLauncherResumed(context: Context) {
+            val inst = activeInstance
+            if (inst != null) {
+                inst.foregroundTracker.onOwnLauncherResumed(SystemClock.elapsedRealtime())
+                inst.startTickLoop()
+            } else {
+                runCatching { start(context.applicationContext, forceRelockLauncher = false) }
+            }
+        }
+
+        fun notifyLauncherAppLaunched(context: Context, targetPkg: String) {
+            val inst = activeInstance
+            if (inst != null) {
+                inst.foregroundTracker.onLauncherAppLaunched(targetPkg, SystemClock.elapsedRealtime())
+                inst.startTickLoop()
+            } else {
+                runCatching { start(context.applicationContext, forceRelockLauncher = false) }
+            }
+        }
+
+        fun notifyAccessibilityWindowChanged(
+            pkg: String?,
+            className: String?,
+            ownPackage: String,
+            activeImePkg: String?,
+            isImeSystemOrNoLauncher: Boolean
+        ) {
+            activeInstance?.foregroundTracker?.onAccessibilityWindowChanged(
+                pkg = pkg,
+                className = className,
+                ownPackage = ownPackage,
+                activeImePkg = activeImePkg,
+                isImeSystemOrNoLauncher = isImeSystemOrNoLauncher,
+                nowElapsedMs = SystemClock.elapsedRealtime()
+            )
         }
 
         fun syncLanRemoteServer(context: Context) {
