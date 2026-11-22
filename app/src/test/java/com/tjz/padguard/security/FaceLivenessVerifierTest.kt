@@ -147,4 +147,76 @@ class FaceLivenessVerifierTest {
         }
         assertFalse(attempt is Outcome.Verified)
     }
+
+    @Test
+    fun actionChallengeRequiresHeadTurnAndReturnBeforeBlinkAndMatch() {
+        val verifier = FaceLivenessVerifier(
+            requireBlinkLiveness = true,
+            requireActionChallenge = true,
+            sessionTimeoutMs = FaceLivenessVerifier.PARENT_SESSION_TIMEOUT_MS,
+            fixedChallengeSequence = listOf(
+                FaceLivenessVerifier.LivenessChallenge.TURN_LEFT,
+                FaceLivenessVerifier.LivenessChallenge.BLINK
+            )
+        )
+        verifier.startSession(1_000L)
+
+        // 仅正脸不转头 -> 绝不能直接验证通过
+        val frontalOnly = verifier.onFrame(1_100L, 1, 5, true, 0f, 0.92f, 0.92f) {
+            MatchCandidate(matched = true, score = 0.95f, profileId = "dad", profileName = "爸爸")
+        }
+        assertTrue(frontalOnly is Outcome.Prompt)
+        assertFalse(verifier.isLivenessCompleted())
+
+        // 左转超过阈值 (-18°) 并回正 (2°) -> 完成第 1 步，进入第 2 步眨眼
+        val turnPeak = verifier.onFrame(1_300L, 1, 5, false, -18f, 0.90f, 0.90f) { null }
+        assertTrue(turnPeak is Outcome.Prompt)
+        val turnBack = verifier.onFrame(1_500L, 1, 5, true, 2f, 0.90f, 0.90f) { null }
+        assertTrue(turnBack is Outcome.Prompt)
+        assertEquals(1, verifier.currentChallengeIndex)
+
+        // 完成眨眼（睁眼 -> 闭眼 -> 睁眼）
+        verifier.onFrame(1_650L, 1, 5, true, 0f, 0.90f, 0.90f) { null }
+        verifier.onFrame(1_800L, 1, 5, true, 0f, 0.15f, 0.15f) { null }
+        val blinkDone = verifier.onFrame(1_950L, 1, 5, true, 0f, 0.88f, 0.88f) {
+            MatchCandidate(matched = true, score = 0.91f, profileId = "dad", profileName = "爸爸")
+        }
+        assertTrue(verifier.isLivenessCompleted())
+        assertTrue(blinkDone is Outcome.Prompt)
+
+        // 连续第 2 帧高分命中 -> 正式通过
+        val verified = verifier.onFrame(2_100L, 1, 5, true, 0f, 0.88f, 0.88f) {
+            MatchCandidate(matched = true, score = 0.92f, profileId = "dad", profileName = "爸爸")
+        }
+        assertTrue(verified is Outcome.Verified)
+        assertEquals("dad", (verified as Outcome.Verified).profileId)
+    }
+
+    @Test
+    fun parentActionChallengeTimesOutAt12SecondsAndLocks30MinAfterTwoFailures() {
+        val verifier = FaceLivenessVerifier(
+            requireBlinkLiveness = true,
+            requireActionChallenge = true,
+            sessionTimeoutMs = FaceLivenessVerifier.PARENT_SESSION_TIMEOUT_MS
+        )
+        verifier.startSession(10_000L)
+        val timedOut = verifier.onFrame(22_000L, 1, 1, true, 0f, 0.9f, 0.9f) { null }
+        assertTrue(timedOut is Outcome.FallbackToPin)
+        assertTrue((timedOut as Outcome.FallbackToPin).timedOut)
+
+        // 家长连续 2 次会话失败即冻结 30 分钟
+        val tracker = FaceLivenessVerifier.SessionFailureLockoutTracker(
+            maxFailedSessions = FaceLivenessVerifier.PARENT_MAX_FAILED_SESSIONS,
+            lockoutSec = FaceLivenessVerifier.PARENT_FACE_LOCKOUT_SEC
+        )
+        assertFalse(tracker.recordSessionFailed(10_000L))
+        assertTrue(tracker.recordSessionFailed(10_030L))
+        assertTrue(tracker.isLockedOut(10_030L + 1799L))
+        assertFalse(tracker.isLockedOut(10_030L + 1800L))
+
+        // 验证 192 维向量归一化与余弦相似度
+        val a = FloatArray(FaceVectorMath.MOBILE_FACENET_DIM) { if (it == 0) 3f else if (it == 1) 4f else 0f }
+        FaceVectorMath.l2NormalizeInPlace(a)
+        assertEquals(1.0f, FaceVectorMath.cosineSimilarity(a, a), 1e-4f)
+    }
 }

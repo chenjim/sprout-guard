@@ -283,6 +283,41 @@ class BlockOverlayActivity : AppCompatActivity() {
             onVerified()
             return
         }
+        if (store.parentFingerprintEnabled &&
+            com.tjz.padguard.security.ParentBiometricHelper.canUseStrongHardwareBiometric(this)
+        ) {
+            com.tjz.padguard.security.ParentBiometricHelper.authenticateStrongBiometric(
+                activity = this,
+                title = "家长硬件指纹验证",
+                subtitle = "操作：$purpose",
+                onSuccess = {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.PIN_SUCCESS,
+                        "拦截页家长硬件指纹验证通过",
+                        "用途：$purpose（Class 3 纯硬件指纹）",
+                        targetPkg
+                    )
+                    onVerified()
+                },
+                onFallbackPin = { reason ->
+                    if (!reason.isNullOrBlank()) {
+                        Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
+                    }
+                    showParentPinForAction(purpose, onVerified)
+                }
+            )
+            return
+        }
+        if (ParentFaceStore.get(this).isReadyForFaceUnlock()) {
+            pendingAfterAuthAction = onVerified
+            faceVerifyLauncher.launch(
+                Intent(this, FaceAuthActivity::class.java).apply {
+                    putExtra(FaceAuthActivity.EXTRA_MODE, FaceAuthActivity.MODE_VERIFY)
+                    putExtra(FaceAuthActivity.EXTRA_PURPOSE, purpose)
+                }
+            )
+            return
+        }
         showParentPinForAction(purpose, onVerified)
     }
 

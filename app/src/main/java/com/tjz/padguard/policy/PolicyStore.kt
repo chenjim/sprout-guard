@@ -644,15 +644,25 @@ class PolicyStore private constructor(appContext: Context) {
 
     var updateManifestUrl: String
         get() = synchronized(lock) {
-            prefs.getString(KEY_UPDATE_MANIFEST_URL, null)
-                ?.takeIf { it.isNotBlank() }
-                ?: DEFAULT_UPDATE_MANIFEST_URL
+            val saved = prefs.getString(KEY_UPDATE_MANIFEST_URL, null)?.trim().orEmpty()
+            when {
+                saved.isEmpty() -> DEFAULT_UPDATE_MANIFEST_URL
+                saved == OFFICIAL_LITE_MANIFEST_URL || saved == OFFICIAL_FACE_MANIFEST_URL ->
+                    DEFAULT_UPDATE_MANIFEST_URL
+                else -> saved
+            }
         }
         set(value) = synchronized(lock) {
             val clean = value.trim()
             if (clean.isEmpty() || clean.startsWith("https://", ignoreCase = true)) {
                 prefs.edit().putString(KEY_UPDATE_MANIFEST_URL, clean).apply()
             }
+        }
+
+    var parentFingerprintEnabled: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_PARENT_FINGERPRINT_ENABLED, true) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putBoolean(KEY_PARENT_FINGERPRINT_ENABLED, value).apply()
         }
 
     var autoSilentUpdateEnabled: Boolean
@@ -2175,8 +2185,13 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
         private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update_enabled"
         private const val KEY_LAST_UPDATE_CHECK = "last_update_check_epoch_sec"
-        const val DEFAULT_UPDATE_MANIFEST_URL =
+        private const val KEY_PARENT_FINGERPRINT_ENABLED = "parent_fingerprint_enabled"
+        const val OFFICIAL_LITE_MANIFEST_URL =
             "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json"
+        const val OFFICIAL_FACE_MANIFEST_URL =
+            "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version-face.json"
+        val DEFAULT_UPDATE_MANIFEST_URL: String
+            get() = com.tjz.padguard.BuildConfig.DEFAULT_OTA_MANIFEST_URL
         private const val KEY_ACTIVE_SCENARIO = "active_scenario_id"
         private const val KEY_TODAY_SCENARIO_DATE = "today_scenario_override_date"
         private const val KEY_TODAY_SCENARIO_ID = "today_scenario_override_id"

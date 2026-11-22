@@ -2,6 +2,7 @@ package com.tjz.padguard.security
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.tjz.padguard.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -19,7 +20,10 @@ data class FaceMatchResult(
 )
 
 /**
- * 多家长离线人脸特征存储仓库（支持爸爸、妈妈等多位家长，仅保存 272 维数值特征向量，不保存原始照片）
+ * 多家长离线深度学习人脸特征存储仓库（v3 MobileFaceNet 192 维深度特征）：
+ * - 仅在 face 卷积人脸版启用（lite 版 BuildConfig.FACE_EDITION_ENABLED == false 始终返回禁用）；
+ * - 使用独立键 parent_face_profiles_v3_mfn 存储 192 维 MobileFaceNet 单位向量，彻底废弃旧版 v2 272 维手写 HOG 特征；
+ * - 连续 2 次刷脸会话失败即自动冻结刷脸 30 分钟，期间强制使用青芽独立家长密码。
  */
 class ParentFaceStore private constructor(appContext: Context) {
 
@@ -29,18 +33,15 @@ class ParentFaceStore private constructor(appContext: Context) {
 
     private val lock = Any()
 
-    init {
-        synchronized(lock) {
-            if (prefs.getBoolean(KEY_ENABLED, false)) {
-                prefs.edit().putBoolean(KEY_ENABLED, false).apply()
-            }
-        }
-    }
-
     var faceUnlockEnabled: Boolean
-        get() = false
-        set(_) = synchronized(lock) {
-            prefs.edit().putBoolean(KEY_ENABLED, false).apply()
+        get() = if (!BuildConfig.FACE_EDITION_ENABLED) {
+            false
+        } else {
+            synchronized(lock) { prefs.getBoolean(KEY_ENABLED_V3, false) }
+        }
+        set(value) = synchronized(lock) {
+            val effective = BuildConfig.FACE_EDITION_ENABLED && value
+            prefs.edit().putBoolean(KEY_ENABLED_V3, effective).apply()
         }
 
     var requireBlinkLiveness: Boolean
@@ -50,13 +51,17 @@ class ParentFaceStore private constructor(appContext: Context) {
         }
 
     var matchThreshold: Float
-        get() = synchronized(lock) { prefs.getFloat(KEY_THRESHOLD, THRESHOLD_STANDARD) }
+        get() = synchronized(lock) { prefs.getFloat(KEY_THRESHOLD_V3, THRESHOLD_STANDARD) }
         set(value) = synchronized(lock) {
-            prefs.edit().putFloat(KEY_THRESHOLD, value.coerceIn(0.70f, 0.92f)).apply()
+            prefs.edit().putFloat(KEY_THRESHOLD_V3, value.coerceIn(0.65f, 0.88f)).apply()
         }
 
+    fun hasLegacyHogProfiles(): Boolean = synchronized(lock) {
+        !prefs.getString(KEY_PROFILES_LEGACY_V2, null).isNullOrBlank()
+    }
+
     fun getProfiles(): List<ParentFaceProfile> = synchronized(lock) {
-        val raw = prefs.getString(KEY_PROFILES_V2, null) ?: return emptyList()
+        val raw = prefs.getString(KEY_PROFILES_V3, null) ?: return emptyList()
         runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -71,7 +76,7 @@ class ParentFaceStore private constructor(appContext: Context) {
                         for (j in 0 until tplArr.length()) {
                             val inner = tplArr.optJSONArray(j) ?: continue
                             val vec = FloatArray(inner.length()) { k -> inner.optDouble(k, 0.0).toFloat() }
-                            if (vec.size == FaceDescriptorEngine.TOTAL_DIM) add(vec)
+                            if (vec.size == FaceVectorMath.MOBILE_FACENET_DIM) add(vec)
                         }
                     }
                     if (vectors.isNotEmpty()) {
@@ -87,13 +92,14 @@ class ParentFaceStore private constructor(appContext: Context) {
         name: String,
         templates: List<FloatArray>
     ): ParentFaceProfile = synchronized(lock) {
+        val validTemplates = templates.filter { it.size == FaceVectorMath.MOBILE_FACENET_DIM }
         val current = getProfiles().toMutableList()
         val cleanName = name.trim().ifBlank { "家长 ${current.size + 1}" }
         val resolvedId = profileId?.takeIf { it.isNotBlank() } ?: "parent_${System.currentTimeMillis()}"
         val updated = ParentFaceProfile(
             id = resolvedId,
             name = cleanName,
-            templates = templates,
+            templates = validTemplates,
             enrolledAtEpochSec = System.currentTimeMillis() / 1000L
         )
         val idx = current.indexOfFirst { it.id == resolvedId }
@@ -103,7 +109,10 @@ class ParentFaceStore private constructor(appContext: Context) {
             current.add(updated)
         }
         persistProfilesLocked(current)
-        prefs.edit().putBoolean(KEY_ENABLED, current.isNotEmpty()).apply()
+        prefs.edit()
+            .remove(KEY_PROFILES_LEGACY_V2)
+            .putBoolean(KEY_ENABLED_V3, BuildConfig.FACE_EDITION_ENABLED && current.isNotEmpty())
+            .apply()
         updated
     }
 
@@ -124,7 +133,7 @@ class ParentFaceStore private constructor(appContext: Context) {
         if (!removed) return false
         persistProfilesLocked(current)
         if (current.isEmpty()) {
-            prefs.edit().putBoolean(KEY_ENABLED, false).apply()
+            prefs.edit().putBoolean(KEY_ENABLED_V3, false).apply()
         }
         true
     }
@@ -135,8 +144,11 @@ class ParentFaceStore private constructor(appContext: Context) {
 
     fun clearTemplates() = synchronized(lock) {
         prefs.edit()
-            .remove(KEY_PROFILES_V2)
-            .putBoolean(KEY_ENABLED, false)
+            .remove(KEY_PROFILES_LEGACY_V2)
+            .remove(KEY_PROFILES_V3)
+            .putBoolean(KEY_ENABLED_V3, false)
+            .putInt(KEY_FAILED_SESSIONS, 0)
+            .putLong(KEY_LOCKOUT_UNTIL_EPOCH, 0L)
             .apply()
     }
 
@@ -159,12 +171,19 @@ class ParentFaceStore private constructor(appContext: Context) {
         true
     }
 
+    fun remainingLockoutSec(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Int = synchronized(lock) {
+        if (!isTemporarilyLockedOut(nowEpochSec)) return 0
+        val until = prefs.getLong(KEY_LOCKOUT_UNTIL_EPOCH, 0L)
+        (until - nowEpochSec).toInt().coerceAtLeast(1)
+    }
+
+    /** 家长连续 2 次刷脸会话失败即冻结 30 分钟，返回 true 表示刚刚触发冻结 */
     fun recordFaceVerifySessionFailure(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean = synchronized(lock) {
         val fails = prefs.getInt(KEY_FAILED_SESSIONS, 0) + 1
-        if (fails >= FaceLivenessVerifier.DEFAULT_MAX_FAILED_SESSIONS) {
+        if (fails >= FaceLivenessVerifier.PARENT_MAX_FAILED_SESSIONS) {
             prefs.edit()
                 .putInt(KEY_FAILED_SESSIONS, 0)
-                .putLong(KEY_LOCKOUT_UNTIL_EPOCH, nowEpochSec + FaceLivenessVerifier.DEFAULT_FACE_LOCKOUT_SEC)
+                .putLong(KEY_LOCKOUT_UNTIL_EPOCH, nowEpochSec + FaceLivenessVerifier.PARENT_FACE_LOCKOUT_SEC)
                 .apply()
             return true
         }
@@ -179,13 +198,13 @@ class ParentFaceStore private constructor(appContext: Context) {
             .apply()
     }
 
-    /**
-     * 安全加固（v3.30.2）：前置 2D 摄像头灰度梯度（HOG）+ 五官比例特征在亲生父母与子女之间余弦相似度可达 85%~86%（家长本人约 88%~89%），
-     * 无法满足家长高权限门禁防越权要求；所有家长设置与当面临时放行统一强制要求验证家长密码（PIN / 自定义密码）。
-     */
-    fun isReadyForFaceUnlock(@Suppress("UNUSED_PARAMETER") nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean = false
+    fun isReadyForFaceUnlock(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean {
+        if (!BuildConfig.FACE_EDITION_ENABLED) return false
+        return faceUnlockEnabled && hasEnrolledFace() && !isTemporarilyLockedOut(nowEpochSec)
+    }
 
     fun matchAgainstProfiles(probe: FloatArray): FaceMatchResult {
+        if (probe.size != FaceVectorMath.MOBILE_FACENET_DIM) return FaceMatchResult(false, 0f, null)
         val profiles = getProfiles()
         if (profiles.isEmpty()) return FaceMatchResult(false, 0f, null)
 
@@ -194,7 +213,7 @@ class ParentFaceStore private constructor(appContext: Context) {
 
         for (profile in profiles) {
             val scores = profile.templates
-                .map { FaceDescriptorEngine.cosineSimilarity(it, probe) }
+                .map { FaceVectorMath.cosineSimilarity(it, probe) }
                 .sortedDescending()
             if (scores.isEmpty()) continue
             val effectiveScore = if (scores.size >= 2) {
@@ -220,8 +239,8 @@ class ParentFaceStore private constructor(appContext: Context) {
     }
 
     fun describeThreshold(): String = when {
-        matchThreshold >= 0.84f -> "严格"
-        matchThreshold <= 0.76f -> "宽松"
+        matchThreshold >= 0.77f -> "严格"
+        matchThreshold <= 0.70f -> "宽松"
         else -> "标准"
     }
 
@@ -242,21 +261,22 @@ class ParentFaceStore private constructor(appContext: Context) {
             }
             arr.put(obj)
         }
-        prefs.edit().putString(KEY_PROFILES_V2, arr.toString()).apply()
+        prefs.edit().putString(KEY_PROFILES_V3, arr.toString()).apply()
     }
 
     companion object {
         private const val PREF_NAME = "pad_guard_parent_faces"
-        private const val KEY_PROFILES_V2 = "parent_face_profiles_v2"
-        private const val KEY_ENABLED = "face_unlock_enabled"
+        private const val KEY_PROFILES_LEGACY_V2 = "parent_face_profiles_v2"
+        private const val KEY_PROFILES_V3 = "parent_face_profiles_v3_mfn"
+        private const val KEY_ENABLED_V3 = "face_unlock_enabled_v3_mfn"
         private const val KEY_BLINK_LIVENESS = "require_blink_liveness"
-        private const val KEY_THRESHOLD = "match_threshold"
+        private const val KEY_THRESHOLD_V3 = "match_threshold_v3_mfn"
         private const val KEY_FAILED_SESSIONS = "face_failed_sessions"
         private const val KEY_LOCKOUT_UNTIL_EPOCH = "face_lockout_until_epoch"
 
-        const val THRESHOLD_STRICT = 0.85f
-        const val THRESHOLD_STANDARD = 0.80f
-        const val THRESHOLD_RELAXED = 0.75f
+        const val THRESHOLD_STRICT = 0.78f
+        const val THRESHOLD_STANDARD = 0.74f
+        const val THRESHOLD_RELAXED = 0.68f
 
         @Volatile
         private var instance: ParentFaceStore? = null

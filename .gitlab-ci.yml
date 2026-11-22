@@ -1,12 +1,9 @@
-# 青芽守护 (SproutGuard / PadTimeGuard) CI + OTA 自动发布流水线（单 Job 极速版）
+# 青芽守护 (SproutGuard / PadTimeGuard) CI + 双版本 (lite / face) OTA 自动发布流水线
 # Runner: 本机项目级 Runner "home-runner-sprout-time"（tag: home，shell 执行器）
 # Android 工具链: /srv/sites/android-toolchain/{jdk17, sdk, gradle}
-# 签名密钥来源（绝不进 Git，按优先级自动查找）：
-#   1) GitLab CI 变量 PADGUARD_KEYSTORE_B64（base64 编码）或 PADGUARD_KEYSTORE_FILE（File 类型变量）
-#   2) Runner 本机只读路径 /srv/sites/padguard-signing/pc-debug.keystore
-# OTA 发布目标：
-#   使用项目级受保护变量 APKDIST_TOKEN 直接上传签名 Release APK 到 altjz/apk-dist Generic Package Registry，
-#   并更新 altjz/apk-dist 非保护分支 ota 下的 pad-time-guard/version.json（不碰 Release/main，不影响 studyshell）
+# 双版本产物：
+#   - lite 普通轻量版：彻底剥离 CameraX / ML Kit / TFLite 与相机权限 -> 发布到 pad-time-guard/version.json
+#   - face 卷积人脸版：内置 MobileFaceNet 离线模型 + 随机动作活体 -> 发布到 pad-time-guard/version-face.json
 
 workflow:
   rules:
@@ -24,10 +21,11 @@ stages:
   - deploy
 
 variables:
-  # 与平板当前已安装版本（PC debug.keystore）一致的证书 SHA-256 指纹，防止误发签名不一致的包
+  # 与平板/手机当前已安装版本（PC debug.keystore）一致的证书 SHA-256 指纹，防止误发签名不一致的包
   PADGUARD_EXPECTED_CERT_SHA256: "8813d6cac38b80ef359b1a69c3300256410cbf45bced2d922d67b28016eef171"
+  MOBILEFACENET_MODEL_URL: "https://raw.githubusercontent.com/MCarlomagno/FaceRecognitionAuth/master/assets/mobilefacenet.tflite"
 
-# 非 main 分支 / MR 轻量快速校验：仅跑 Kotlin 编译与单元测试，不触发 R8 打包与 OTA，零影响 main 极速流水线
+# 非 main 分支 / MR 轻量快速校验：编译并单测 lite 与 face 双风味 + 文档站构建 + 安全门禁
 branch-verify:
   tags: [home]
   stage: build
@@ -46,16 +44,18 @@ branch-verify:
     - |
       set -euo pipefail
       T_START=$(date +%s)
-      $GRADLE --no-daemon --build-cache compileDebugKotlin testDebugUnitTest --rerun
+      $GRADLE --no-daemon --build-cache compileLiteDebugKotlin compileFaceDebugKotlin testLiteDebugUnitTest testFaceDebugUnitTest --rerun
       python3 scripts/build_pages.py --out /tmp/sprout-pages-verify --no-fetch
       python3 scripts/verify_security_gates.py /tmp/sprout-pages-verify --require-node
       rm -rf /tmp/sprout-pages-verify
       T_END=$(date +%s)
-      echo "⏱️ 分支快速校验 (Kotlin 编译 + 单元测试 + 文档站构建) 耗时: $((T_END - T_START))s"
+      echo "⏱️ 分支快速校验 (lite+face 双风味编译 + 单测 + 文档站构建) 耗时: $((T_END - T_START))s"
   artifacts:
     when: always
     reports:
-      junit: app/build/test-results/testDebugUnitTest/TEST-*.xml
+      junit:
+        - app/build/test-results/testLiteDebugUnitTest/TEST-*.xml
+        - app/build/test-results/testFaceDebugUnitTest/TEST-*.xml
     expire_in: 7 days
 
 test-build-publish:
@@ -95,17 +95,42 @@ test-build-publish:
       elif [ -f /srv/sites/padguard-signing/pc-debug.keystore ]; then
         export PADGUARD_KEYSTORE_FILE=/srv/sites/padguard-signing/pc-debug.keystore
       else
-        echo "[ERROR] 未找到签名 keystore：请配置 GitLab CI 变量 PADGUARD_KEYSTORE_FILE / PADGUARD_KEYSTORE_B64，或在宿主机运行 sudo bash ~/install-padguard-keystore-for-runner.sh" >&2
+        echo "[ERROR] 未找到签名 keystore" >&2
         exit 1
       fi
 
+      # 准备 face 版离线 MobileFaceNet 模型（优先复用 Runner 本地缓存）
+      MODEL_CACHE="$HOME/.cache/sprout-guard/mobilefacenet.tflite"
+      MODEL_DST="app/src/face/assets/models/mobilefacenet.tflite"
+      mkdir -p "$(dirname "$MODEL_CACHE")" "$(dirname "$MODEL_DST")"
+      if [ ! -s "$MODEL_CACHE" ]; then
+        echo "⬇️ 正在拉取 MobileFaceNet 离线模型到 Runner 缓存..."
+        curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 --retry-delay 5 \
+          "$MOBILEFACENET_MODEL_URL" -o "$MODEL_CACHE.tmp"
+        mv "$MODEL_CACHE.tmp" "$MODEL_CACHE"
+      fi
+      cp "$MODEL_CACHE" "$MODEL_DST"
+      python3 - "$MODEL_DST" <<'PYCHK'
+      import os, sys
+      p = sys.argv[1]
+      sz = os.path.getsize(p)
+      hdr = open(p, "rb").read(8)
+      if sz < 3_000_000 or hdr[4:8] != b"TFL3":
+          print(f"[ERROR] MobileFaceNet 模型校验失败: size={sz}, magic={hdr!r}", file=sys.stderr)
+          sys.exit(1)
+      print(f"✅ MobileFaceNet 模型就绪: {sz / (1024*1024):.2f} MB (TFL3)")
+      PYCHK
+
       export PADGUARD_REQUIRE_SIGNING=true
 
-      # 单次 Gradle 进程完成单测 + Release 打包，复用构建缓存并跳过耗时的 lintVitalRelease
+      # 单次 Gradle 进程完成双风味单测 + lite/face 双 Release 打包
       T_BUILD_START=$(date +%s)
-      $GRADLE --no-daemon --build-cache assembleRelease -x lintVitalRelease testDebugUnitTest --rerun
+      $GRADLE --no-daemon --build-cache \
+        assembleLiteRelease assembleFaceRelease \
+        -x lintVitalLiteRelease -x lintVitalFaceRelease \
+        testLiteDebugUnitTest testFaceDebugUnitTest --rerun
       T_BUILD_END=$(date +%s)
-      echo "⏱️ Gradle (单测 + Release 打包) 耗时: $((T_BUILD_END - T_BUILD_START))s"
+      echo "⏱️ Gradle (双风味单测 + lite/face Release 打包) 耗时: $((T_BUILD_END - T_BUILD_START))s"
 
       python3 scripts/verify_security_gates.py --require-node
 
@@ -113,26 +138,32 @@ test-build-publish:
       VER_CODE="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)"
       test -n "$VER_NAME" && test -n "$VER_CODE"
 
-      RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
-      if [ ! -f "$RELEASE_APK" ]; then
-        echo "[ERROR] 未找到已签名 APK: $RELEASE_APK（请检查 app/build.gradle.kts 中的 signingConfigs 是否被意外移除）" >&2
-        ls -la app/build/outputs/apk/release/ || true
-        exit 1
-      fi
+      LITE_APK="app/build/outputs/apk/lite/release/app-lite-release.apk"
+      FACE_APK="app/build/outputs/apk/face/release/app-face-release.apk"
+      for apk in "$LITE_APK" "$FACE_APK"; do
+        if [ ! -f "$apk" ]; then
+          echo "[ERROR] 未找到已签名 APK: $apk" >&2
+          exit 1
+        fi
+      done
 
       APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
-      ACTUAL_SHA="$("$APKSIGNER" verify --print-certs "$RELEASE_APK" | awk '/Signer #1 certificate SHA-256 digest:/ {print tolower($NF); exit}')"
       EXPECTED_SHA="$(printf '%s' "$PADGUARD_EXPECTED_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d ':')"
-      echo "Release APK cert SHA-256: $ACTUAL_SHA"
-      if [ -n "$EXPECTED_SHA" ] && [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-        echo "[ERROR] 签名指纹不匹配！实际=$ACTUAL_SHA，期望=$EXPECTED_SHA" >&2
-        exit 1
-      fi
+      for apk in "$LITE_APK" "$FACE_APK"; do
+        ACTUAL_SHA="$("$APKSIGNER" verify --print-certs "$apk" | awk '/Signer #1 certificate SHA-256 digest:/ {print tolower($NF); exit}')"
+        echo "Verified cert SHA-256 ($apk): $ACTUAL_SHA"
+        if [ -n "$EXPECTED_SHA" ] && [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+          echo "[ERROR] 签名指纹不匹配 ($apk)！实际=$ACTUAL_SHA，期望=$EXPECTED_SHA" >&2
+          exit 1
+        fi
+      done
 
-      APK_NAME="pad-time-guard-v${VER_NAME}.apk"
-      cp "$RELEASE_APK" "$APK_NAME"
+      LITE_APK_NAME="pad-time-guard-v${VER_NAME}-lite.apk"
+      FACE_APK_NAME="pad-time-guard-v${VER_NAME}-face.apk"
+      cp "$LITE_APK" "$LITE_APK_NAME"
+      cp "$FACE_APK" "$FACE_APK_NAME"
+      ls -lh "$LITE_APK_NAME" "$FACE_APK_NAME"
 
-      # 仅 main 分支或 tag 自动发布 OTA（避免 MR 误发布）
       if [ "${CI_COMMIT_BRANCH:-}" != "main" ] && [ -z "${CI_COMMIT_TAG:-}" ]; then
         echo "非 main/tag 分支，跳过 OTA 发布"
         exit 0
@@ -143,37 +174,44 @@ test-build-publish:
         exit 1
       fi
 
-      # 使用 GitLab Generic Package Registry 托管 APK（上限 5GB，不受 /uploads 10MB 限制，且不碰 Release/main）
       PROJ=88703576
       PKG_VER="v${VER_NAME}-${CI_COMMIT_SHORT_SHA}"
-      APK_URL="https://gitlab.com/api/v4/projects/${PROJ}/packages/generic/pad-time-guard/${PKG_VER}/${APK_NAME}"
-      ls -lh "$APK_NAME"
-      UPLOAD_STATS="$(curl -fsS -H "Expect:" --connect-timeout 20 --speed-limit 4096 --speed-time 45 --max-time 600 --retry 3 --retry-delay 5 --retry-all-errors \
-        -o /dev/null -w "http=%{http_code} time=%{time_total}s speed=%{speed_upload}B/s" \
-        -H "PRIVATE-TOKEN: $APKDIST_TOKEN" \
-        --upload-file "$APK_NAME" \
-        "$APK_URL")"
-      echo "⏱️ APK 上传结果: $UPLOAD_STATS"
+      LITE_APK_URL="https://gitlab.com/api/v4/projects/${PROJ}/packages/generic/pad-time-guard/${PKG_VER}/${LITE_APK_NAME}"
+      FACE_APK_URL="https://gitlab.com/api/v4/projects/${PROJ}/packages/generic/pad-time-guard/${PKG_VER}/${FACE_APK_NAME}"
 
-      export VER_NAME VER_CODE APK_NAME APK_URL
+      curl -fsS -H "Expect:" --connect-timeout 20 --speed-limit 4096 --speed-time 45 --max-time 600 --retry 3 --retry-delay 5 --retry-all-errors \
+        -o /dev/null -w "⏱️ lite APK 上传: http=%{http_code} time=%{time_total}s\n" \
+        -H "PRIVATE-TOKEN: $APKDIST_TOKEN" --upload-file "$LITE_APK_NAME" "$LITE_APK_URL"
+
+      curl -fsS -H "Expect:" --connect-timeout 20 --speed-limit 4096 --speed-time 45 --max-time 600 --retry 3 --retry-delay 5 --retry-all-errors \
+        -o /dev/null -w "⏱️ face APK 上传: http=%{http_code} time=%{time_total}s\n" \
+        -H "PRIVATE-TOKEN: $APKDIST_TOKEN" --upload-file "$FACE_APK_NAME" "$FACE_APK_URL"
+
+      export VER_NAME VER_CODE LITE_APK_NAME LITE_APK_URL FACE_APK_NAME FACE_APK_URL
       python3 - <<'PYEOF'
       import base64, datetime, hashlib, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
       token = os.environ["APKDIST_TOKEN"].strip()
       ver_name = os.environ["VER_NAME"].strip()
       ver_code = int(os.environ["VER_CODE"])
-      apk_file = os.environ["APK_NAME"].strip()
-      apk_url = os.environ["APK_URL"].strip()
+      lite_file = os.environ["LITE_APK_NAME"].strip()
+      lite_url = os.environ["LITE_APK_URL"].strip()
+      face_file = os.environ["FACE_APK_NAME"].strip()
+      face_url = os.environ["FACE_APK_URL"].strip()
 
       PROJ = 88703576
       API = "https://gitlab.com/api/v4"
       BASE = "https://gitlab.com"
-      MANIFEST_PATH = "pad-time-guard/version.json"
+      MANIFEST_LITE_PATH = "pad-time-guard/version.json"
+      MANIFEST_FACE_PATH = "pad-time-guard/version-face.json"
       HISTORY_PATH = "pad-time-guard/history.json"
 
-      payload = open(apk_file, "rb").read()
-      size = len(payload)
-      sha256 = hashlib.sha256(payload).hexdigest()
+      def file_meta(path):
+          data = open(path, "rb").read()
+          return len(data), hashlib.sha256(data).hexdigest()
+
+      lite_size, lite_sha = file_meta(lite_file)
+      face_size, face_sha = file_meta(face_file)
 
       commit_sha = os.environ.get("CI_COMMIT_SHORT_SHA", "")[:8]
       commit_title = os.environ.get("CI_COMMIT_TITLE", "").strip()
@@ -183,41 +221,14 @@ test-build-publish:
           if not os.path.isfile("CHANGELOG.md"):
               return []
           text = open("CHANGELOG.md", "r", encoding="utf-8").read()
-          pattern = re.compile(
-              r"^##\s+\[?v?" + re.escape(target_ver) + r"\]?(?:\s|$).*$",
-              re.MULTILINE,
-          )
+          pattern = re.compile(r"^##\s+\[?v?" + re.escape(target_ver) + r"\]?(?:\s|$).*$", re.MULTILINE)
           m = pattern.search(text)
           if not m:
               return []
           rest = text[m.end():]
           nxt = re.search(r"^##\s+", rest, re.MULTILINE)
           section = rest[:nxt.start()] if nxt else rest
-          items = []
-          for line in section.splitlines():
-              s = line.strip()
-              if s.startswith(("- ", "* ")):
-                  item = s[2:].strip()
-                  if item:
-                      items.append(item)
-          return items
-
-      def infer_commit_changelog():
-          try:
-              out = subprocess.check_output(
-                  ["git", "log", "--no-merges", "-n", "5", "--pretty=format:%s"],
-                  stderr=subprocess.DEVNULL,
-                  text=True,
-              ).strip()
-              lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
-              for ln in lines:
-                  if not ln.startswith("docs(") and not ln.startswith("chore("):
-                      return [ln]
-              if lines:
-                  return [lines[0]]
-          except Exception:
-              pass
-          return [commit_title] if commit_title else [f"青芽守护 v{ver_name} 常规构建更新"]
+          return [ln.strip()[2:].strip() for ln in section.splitlines() if ln.strip().startswith(("- ", "* ")) and ln.strip()[2:].strip()]
 
       md_changelog = parse_changelog_md(ver_name)
 
@@ -247,123 +258,109 @@ test-build-publish:
           return 0, {"err": last_err}
 
       BRANCH = "ota"
-      br_code, _ = api(f"/projects/{PROJ}/repository/branches/{BRANCH}", method="GET")
-      if br_code == 404:
-          c_br, r_br = api(f"/projects/{PROJ}/repository/branches", method="POST", data={"branch": BRANCH, "ref": "main"})
-          if c_br not in (200, 201):
-              print("[ERROR] 创建 ota 分支失败:", c_br, r_br, file=sys.stderr)
-              sys.exit(1)
-
-      enc_manifest = urllib.parse.quote(MANIFEST_PATH, safe="")
-      enc_history = urllib.parse.quote(HISTORY_PATH, safe="")
-      chk_manifest, _ = api(f"/projects/{PROJ}/repository/files/{enc_manifest}?ref={BRANCH}", method="GET")
-      chk_history, history_file_resp = api(f"/projects/{PROJ}/repository/files/{enc_history}?ref={BRANCH}", method="GET")
+      enc_lite = urllib.parse.quote(MANIFEST_LITE_PATH, safe="")
+      enc_face = urllib.parse.quote(MANIFEST_FACE_PATH, safe="")
+      enc_hist = urllib.parse.quote(HISTORY_PATH, safe="")
+      chk_lite, _ = api(f"/projects/{PROJ}/repository/files/{enc_lite}?ref={BRANCH}", method="GET")
+      chk_face, _ = api(f"/projects/{PROJ}/repository/files/{enc_face}?ref={BRANCH}", method="GET")
+      chk_hist, hist_resp = api(f"/projects/{PROJ}/repository/files/{enc_hist}?ref={BRANCH}", method="GET")
 
       existing_versions = []
-      if chk_history == 200 and isinstance(history_file_resp, dict) and history_file_resp.get("content"):
+      if chk_hist == 200 and isinstance(hist_resp, dict) and hist_resp.get("content"):
           try:
-              raw_hist = base64.b64decode(history_file_resp["content"]).decode("utf-8")
-              parsed_hist = json.loads(raw_hist)
+              parsed_hist = json.loads(base64.b64decode(hist_resp["content"]).decode("utf-8"))
               if isinstance(parsed_hist, dict) and isinstance(parsed_hist.get("versions"), list):
                   existing_versions = parsed_hist["versions"]
-          except Exception as ex:
-              print("[WARN] 解析既有 history.json 失败，将重建:", ex, file=sys.stderr)
+          except Exception:
+              pass
 
-      prev_same = next((v for v in existing_versions if v.get("versionName") == ver_name), None)
-      if md_changelog:
-          changelog_items = md_changelog
-      elif prev_same and prev_same.get("changelog"):
-          changelog_items = prev_same["changelog"]
-      else:
-          changelog_items = infer_commit_changelog()
+      changelog_items = md_changelog if md_changelog else ([commit_title] if commit_title else [f"青芽守护 v{ver_name} 更新"])
+      summary = changelog_items[0]
+      notes = f"v{ver_name} ({commit_sha}) - {summary}"
 
-      summary = (
-          prev_same.get("summary")
-          if (not md_changelog and prev_same and prev_same.get("summary"))
-          else changelog_items[0]
-      )
-      notes = f"v{ver_name} ({commit_sha}) - {summary}" if summary else f"v{ver_name} ({commit_sha})"
-
-      manifest = {
+      lite_manifest = {
           "versionCode": ver_code,
           "versionName": ver_name,
-          "apk": apk_file,
-          "apk_url": apk_url,
-          "sha256": sha256,
-          "size": size,
+          "edition": "lite",
+          "apk": lite_file,
+          "apk_url": lite_url,
+          "sha256": lite_sha,
+          "size": lite_size,
           "notes": notes,
       }
-      manifest_content = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+      face_manifest = {
+          "versionCode": ver_code,
+          "versionName": ver_name,
+          "edition": "face",
+          "apk": face_file,
+          "apk_url": face_url,
+          "sha256": face_sha,
+          "size": face_size,
+          "notes": notes,
+      }
+      lite_content = json.dumps(lite_manifest, ensure_ascii=False, indent=2) + "\n"
+      face_content = json.dumps(face_manifest, ensure_ascii=False, indent=2) + "\n"
       with open("version.json", "w", encoding="utf-8") as f:
-          f.write(manifest_content)
+          f.write(lite_content)
+      with open("version-face.json", "w", encoding="utf-8") as f:
+          f.write(face_content)
 
       new_entry = {
           "versionCode": ver_code,
           "versionName": ver_name,
-          "apk": apk_file,
-          "apk_url": apk_url,
-          "sha256": sha256,
-          "size": size,
+          "apk": lite_file,
+          "apk_url": lite_url,
+          "sha256": lite_sha,
+          "size": lite_size,
+          "face_apk": face_file,
+          "face_apk_url": face_url,
+          "face_sha256": face_sha,
+          "face_size": face_size,
           "released_at": now_iso,
           "commit": commit_sha,
           "summary": summary,
           "changelog": changelog_items,
       }
       deduped_versions = [new_entry] + [v for v in existing_versions if v.get("versionName") != ver_name]
-      history_payload = {
-          "updated_at": now_iso,
-          "versions": deduped_versions[:50],
-      }
-      history_content = json.dumps(history_payload, ensure_ascii=False, indent=2) + "\n"
+      history_content = json.dumps({"updated_at": now_iso, "versions": deduped_versions[:50]}, ensure_ascii=False, indent=2) + "\n"
 
       actions = [
-          {
-              "action": "update" if chk_manifest == 200 else "create",
-              "file_path": MANIFEST_PATH,
-              "content": manifest_content,
-          },
-          {
-              "action": "update" if chk_history == 200 else "create",
-              "file_path": HISTORY_PATH,
-              "content": history_content,
-          },
+          {"action": "update" if chk_lite == 200 else "create", "file_path": MANIFEST_LITE_PATH, "content": lite_content},
+          {"action": "update" if chk_face == 200 else "create", "file_path": MANIFEST_FACE_PATH, "content": face_content},
+          {"action": "update" if chk_hist == 200 else "create", "file_path": HISTORY_PATH, "content": history_content},
       ]
       code, resp = api(
           f"/projects/{PROJ}/repository/commits",
           method="POST",
           data={
               "branch": BRANCH,
-              "commit_message": f"chore(pad-time-guard): publish OTA v{ver_name} (code {ver_code})",
+              "commit_message": f"chore(pad-time-guard): publish dual-edition OTA v{ver_name} (code {ver_code})",
               "actions": actions,
           },
       )
       if code not in (200, 201):
-          print("[ERROR] 更新 version.json / history.json 失败:", code, resp, file=sys.stderr)
+          print("[ERROR] 更新 OTA 清单失败:", code, resp, file=sys.stderr)
           sys.exit(1)
 
-      public_manifest_url = f"{BASE}/altjz/apk-dist/-/raw/{BRANCH}/{MANIFEST_PATH}"
-      public_history_url = f"{BASE}/altjz/apk-dist/-/raw/{BRANCH}/{HISTORY_PATH}"
-      print(f"✅ OTA 发布成功: v{ver_name} (versionCode={ver_code})")
-      print(f"   Manifest: {public_manifest_url}")
-      print(f"   History : {public_history_url}")
-      print(f"   APK URL : {apk_url}")
-      print(f"   SHA-256 : {sha256}")
+      print(f"✅ 双版本 OTA 发布成功: v{ver_name} (code={ver_code})")
+      print(f"   lite ({lite_size / (1024*1024):.2f} MB): {lite_url}")
+      print(f"   face ({face_size / (1024*1024):.2f} MB): {face_url}")
       PYEOF
   artifacts:
     when: always
     name: "pad-time-guard-ota-$CI_COMMIT_SHORT_SHA"
     paths:
       - version.json
+      - version-face.json
     reports:
-      junit: app/build/test-results/testDebugUnitTest/TEST-*.xml
+      junit:
+        - app/build/test-results/testLiteDebugUnitTest/TEST-*.xml
+        - app/build/test-results/testFaceDebugUnitTest/TEST-*.xml
     expire_in: 30 days
   environment:
     name: ota
     url: https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json
 
-# GitLab Pages 统一站点（兼可选自动同步腾讯云 EdgeOne Pages）：
-# 官网首页 + 文档中心 + /remote/ 在线远程控制台 + /agent-setup-prompt.md
-# 排在 deploy 阶段，自动复用 test-build-publish 刚产出的最新 version.json 做构建期静态预填
 pages:
   tags: [home]
   stage: deploy
@@ -387,7 +384,7 @@ pages:
         elif command -v npx >/dev/null 2>&1; then
           npx -y edgeone makers deploy public -n "$EDGEONE_PROJECT_NAME" -t "$EDGEONE_API_TOKEN" -e production
         else
-          echo "[ERROR] 未在 Runner 宿主机找到 edgeone 或 npx，请先在宿主机安装 Node.js 18+ 与 edgeone CLI" >&2
+          echo "[ERROR] 未在 Runner 宿主机找到 edgeone 或 npx" >&2
           exit 1
         fi
         echo "✅ EdgeOne Pages 同步部署完成"
@@ -397,4 +394,3 @@ pages:
   artifacts:
     paths:
       - public
-

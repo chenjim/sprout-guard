@@ -21,6 +21,8 @@ WORKBUDDY_INVITE_URL = "https://www.workbuddy.cn/events/invite?inviteCode=zk9gtl
 GITLAB_REPO_URL = "https://gitlab.com/altjz/sprout-guard"
 MANIFEST_URL = "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json"
 MANIFEST_API_URL = "https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fversion.json/raw?ref=ota"
+MANIFEST_FACE_URL = "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version-face.json"
+MANIFEST_FACE_API_URL = "https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fversion-face.json/raw?ref=ota"
 HISTORY_URL = "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/history.json"
 HISTORY_API_URL = "https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fhistory.json/raw?ref=ota"
 PACKAGES_URL = "https://gitlab.com/altjz/apk-dist/-/packages"
@@ -149,6 +151,27 @@ def load_build_time_ota(no_fetch=False):
         hist = fetch_json_safe([HISTORY_API_URL, HISTORY_URL])
         if isinstance(hist, dict) and isinstance(hist.get("versions"), list):
             history_versions = hist["versions"]
+
+    face_release = None
+    local_face = ROOT / "version-face.json"
+    if local_face.is_file():
+        try:
+            parsed_face = json.loads(local_face.read_text(encoding="utf-8"))
+            if isinstance(parsed_face, dict) and parsed_face.get("apk_url"):
+                face_release = parsed_face
+        except Exception:
+            pass
+    if face_release is None and not no_fetch:
+        fetched_face = fetch_json_safe([MANIFEST_FACE_API_URL, MANIFEST_FACE_URL])
+        if isinstance(fetched_face, dict) and fetched_face.get("apk_url"):
+            face_release = fetched_face
+
+    if isinstance(release, dict) and isinstance(face_release, dict):
+        release = dict(release)
+        release["face_apk"] = face_release.get("apk", "")
+        release["face_apk_url"] = face_release.get("apk_url", "")
+        release["face_sha256"] = face_release.get("sha256", "")
+        release["face_size"] = face_release.get("size", 0)
 
     return release, history_versions
 
@@ -1509,7 +1532,19 @@ def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text, rel
         if release_data and release_data.get("apk_url")
         else PACKAGES_URL
     )
-    eff_apk_name = str(release_data.get("apk")) if release_data and release_data.get("apk") else f"pad-time-guard-v{eff_ver}.apk"
+    eff_apk_name = str(release_data.get("apk")) if release_data and release_data.get("apk") else f"pad-time-guard-v{eff_ver}-lite.apk"
+    face_apk_url = (
+        sanitize_https_apk_url(release_data.get("face_apk_url"), "")
+        if release_data and release_data.get("face_apk_url")
+        else ""
+    )
+    face_apk_name = str(release_data.get("face_apk")) if release_data and release_data.get("face_apk") else f"pad-time-guard-v{eff_ver}-face.apk"
+    face_size = format_bytes_py(release_data.get("face_size")) if release_data and release_data.get("face_size") else ""
+    face_dl_btn = (
+        f'<a href="{html.escape(face_apk_url, quote=True)}" download="{html.escape(face_apk_name, quote=True)}" class="btn btn-secondary">👤 卷积人脸版 ({html.escape(face_size)})</a>'
+        if face_apk_url
+        else ""
+    )
     dl_badge = "● 最新正式版已同步" if (release_data and release_data.get("apk_url")) else "● 正在同步最新构建..."
     ai_badge = f"● 已自动注入 v{eff_ver} 直链" if (release_data and release_data.get("apk_url")) else f"● 已就绪 · v{eff_ver}"
     dl_attr = f' download="{html.escape(eff_apk_name, quote=True)}"' if (release_data and release_data.get("apk_url")) else ""
@@ -1591,8 +1626,9 @@ def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text, rel
           </div>
         </div>
         <div class="dl-card-btns">
-          <a id="home-btn-dl" href="{html.escape(eff_apk_url, quote=True)}"{dl_attr} class="btn btn-primary">⬇ 下载 v{html.escape(eff_ver)} (.apk)</a>
-          <button type="button" id="home-btn-copy" class="btn btn-secondary">复制 APK 直链</button>
+          <a id="home-btn-dl" href="{html.escape(eff_apk_url, quote=True)}"{dl_attr} class="btn btn-primary">⬇ 轻量版 v{html.escape(eff_ver)} (.apk)</a>
+          {face_dl_btn}
+          <button type="button" id="home-btn-copy" class="btn btn-secondary">复制轻量版直链</button>
         </div>
       </div>
     </div>

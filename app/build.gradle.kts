@@ -76,8 +76,8 @@ android {
         applicationId = "com.tjz.padguard"
         minSdk = 28
         targetSdk = 34
-        versionCode = 258
-        versionName = "3.30.2"
+        versionCode = 259
+        versionName = "3.30.3"
 
         // 可选：通过 GitLab CI 受保护变量 WECHAT_SANDBOX_APP_ID / WECHAT_SANDBOX_APP_SECRET 安全注入
         // 微信官方测试号凭据（编译期 XOR + 位置盐混淆，绝不提交明文到 Git）；未注入时可在 App 内手动填或使用 iLink Bot
@@ -86,15 +86,44 @@ android {
         buildConfigField("int[]", "WECHAT_SECRET_MASK", wechatSandboxAppSecretObf.first)
         buildConfigField("int[]", "WECHAT_SECRET_DATA", wechatSandboxAppSecretObf.second)
 
-        // 目标设备（小米平板 5 / 小米平板 7 Pro）均为 64 位 ARM，仅打包 arm64-v8a 以大幅减小 ML Kit 体积
+        // 目标设备（小米平板 5 / 小米 MIX 2S / 小米平板 7 Pro）均为 64 位 ARM，仅打包 arm64-v8a
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    flavorDimensions += "edition"
+    productFlavors {
+        create("lite") {
+            dimension = "edition"
+            buildConfigField("boolean", "FACE_EDITION_ENABLED", "false")
+            buildConfigField("String", "EDITION_NAME", "\"lite\"")
+            buildConfigField(
+                "String",
+                "DEFAULT_OTA_MANIFEST_URL",
+                "\"https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json\""
+            )
+        }
+        create("face") {
+            dimension = "edition"
+            buildConfigField("boolean", "FACE_EDITION_ENABLED", "true")
+            buildConfigField("String", "EDITION_NAME", "\"face\"")
+            buildConfigField(
+                "String",
+                "DEFAULT_OTA_MANIFEST_URL",
+                "\"https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version-face.json\""
+            )
+        }
+    }
+
+    androidResources {
+        // 确保 face 版内置的 MobileFaceNet .tflite 模型不压缩，支持零拷贝 mmap 极速加载
+        noCompress += listOf("tflite")
+    }
+
     packaging {
         jniLibs {
-            // 压缩 .so（如 ML Kit 8.1MB libface_detector_v2_jni.so），APK 可再瘦身 ~5MB，安装时系统自动解压
+            // 压缩 .so（如 ML Kit / TFLite），APK 可显著瘦身，安装时系统自动解压
             useLegacyPackaging = true
         }
     }
@@ -145,14 +174,17 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
-
-    // 离线端侧家长刷脸验证（CameraX + Google ML Kit 离线人脸检测与眨眼活体）
-    implementation("androidx.camera:camera-core:1.3.4")
-    implementation("androidx.camera:camera-camera2:1.3.4")
-    implementation("androidx.camera:camera-lifecycle:1.3.4")
-    implementation("androidx.camera:camera-view:1.3.4")
-    implementation("com.google.mlkit:face-detection:16.1.6")
+    // 硬件强生物识别（Class 3 纯硬件指纹 BiometricPrompt，不支持系统锁屏密码回退）
+    implementation("androidx.biometric:biometric:1.1.0")
     implementation("com.google.zxing:core:3.5.3")
+
+    // 仅 face 卷积人脸版打包 CameraX + ML Kit 活体检测 + TensorFlow Lite MobileFaceNet；lite 版彻底零引入
+    "faceImplementation"("androidx.camera:camera-core:1.3.4")
+    "faceImplementation"("androidx.camera:camera-camera2:1.3.4")
+    "faceImplementation"("androidx.camera:camera-lifecycle:1.3.4")
+    "faceImplementation"("androidx.camera:camera-view:1.3.4")
+    "faceImplementation"("com.google.mlkit:face-detection:16.1.6")
+    "faceImplementation"("org.tensorflow:tensorflow-lite:2.16.1")
 
     testImplementation("junit:junit:4.13.2")
 }

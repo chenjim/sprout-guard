@@ -144,6 +144,26 @@ object TempUnlockChoiceDialog {
             val active: Boolean
         )
 
+        val useFingerprint = store.parentFingerprintEnabled &&
+            com.tjz.padguard.security.ParentBiometricHelper.canUseStrongHardwareBiometric(activity)
+        val useFace = !useFingerprint &&
+            com.tjz.padguard.security.ParentFaceStore.get(activity).isReadyForFaceUnlock()
+        val parentTileIcon = when {
+            useFingerprint -> "👆"
+            useFace -> "👤"
+            else -> "🔑"
+        }
+        val parentTileTitle = when {
+            useFingerprint -> "当面指纹"
+            useFace -> "当面刷脸"
+            else -> "当面密码"
+        }
+        val parentTileSub = when {
+            useFingerprint -> "验证家长指纹"
+            useFace -> "活体人脸验证"
+            else -> "验证家长密码"
+        }
+
         val tiles = listOf(
             UnlockTile(
                 id = "WECHAT",
@@ -155,10 +175,10 @@ object TempUnlockChoiceDialog {
             ),
             UnlockTile(
                 id = "PARENT",
-                icon = "🔑",
+                icon = parentTileIcon,
                 iconBgHex = "#E8F2FF",
-                title = "当面密码",
-                subtitle = "验证家长密码",
+                title = parentTileTitle,
+                subtitle = parentTileSub,
                 active = false
             ),
             UnlockTile(
@@ -424,18 +444,30 @@ object TempUnlockChoiceDialog {
             }
         }
 
+        val screenOffReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_SCREEN_OFF && dialog.isShowing) {
+                    dialog.dismiss()
+                }
+            }
+        }
+
         dialog.setOnShowListener {
             val filter = IntentFilter(UsageMonitorService.ACTION_RUNTIME_STATE_TICK)
+            val screenFilter = IntentFilter(Intent.ACTION_SCREEN_OFF)
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     activity.registerReceiver(tickReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                    activity.registerReceiver(screenOffReceiver, screenFilter, Context.RECEIVER_NOT_EXPORTED)
                 } else {
                     activity.registerReceiver(tickReceiver, filter)
+                    activity.registerReceiver(screenOffReceiver, screenFilter)
                 }
             }
         }
         dialog.setOnDismissListener {
             runCatching { activity.unregisterReceiver(tickReceiver) }
+            runCatching { activity.unregisterReceiver(screenOffReceiver) }
         }
 
         dialog.show()

@@ -1,11 +1,15 @@
 package com.tjz.padguard.ui
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -44,6 +48,12 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * 卷积人脸版（face）专属离线人脸验证与录入页：
+ * - 使用 MobileFaceNet 192 维深度卷积模型（TFLite 离线零拷贝加载）；
+ * - 家长验证强制启用随机 2 步动作活体（随机左/右转头 + 眨眼）、12 秒超时、连续 2 次失败冻结 30 分钟；
+ * - 息屏（ACTION_SCREEN_OFF）或退后台（onPause）立即销毁验证页，彻底杜绝黑屏唤醒瞬间偷刷家长脸。
+ */
 class FaceAuthActivity : AppCompatActivity() {
 
     private lateinit var faceStore: ParentFaceStore
@@ -67,15 +77,24 @@ class FaceAuthActivity : AppCompatActivity() {
     private var targetProfileId: String? = null
     private var targetProfileName: String = "家长"
     private var isChildRenewal: Boolean = false
+    private var awaitingPermissionDialog: Boolean = false
     private val finished = AtomicBoolean(false)
     private val processingFrame = AtomicBoolean(false)
 
     private val collectedSamples = mutableListOf<FloatArray>()
     private var lastEnrollCaptureMs = 0L
 
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                abortOnBackgroundOrScreenOff()
+            }
+        }
+    }
+
     private val sessionTimeoutRunnable = Runnable {
         when (mode) {
-            MODE_VERIFY -> triggerFallbackToPin("刷脸验证超过 15 秒未完成，已切换密码验证")
+            MODE_VERIFY -> triggerFallbackToPin("刷脸验证超过 12 秒未完成，已切换青芽家长密码")
             MODE_CHILD_IDENTIFY -> triggerChildIdentifyFallback("未能在 15 秒内识别使用人，可重试或请家长协助指定")
             MODE_ENROLL, MODE_CHILD_ENROLL -> {
                 if (finished.compareAndSet(false, true)) {
@@ -90,6 +109,7 @@ class FaceAuthActivity : AppCompatActivity() {
     private val cameraPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        awaitingPermissionDialog = false
         if (granted) {
             startCamera()
         } else {
@@ -132,9 +152,18 @@ class FaceAuthActivity : AppCompatActivity() {
             if (isFinishing) return
         }
 
+        if (!FaceDescriptorEngine.ensureLoaded(this)) {
+            finished.set(true)
+            Toast.makeText(this, "离线卷积人脸模型加载失败，已切换密码验证", Toast.LENGTH_SHORT).show()
+            setResult(if (mode == MODE_VERIFY) RESULT_FALLBACK_PIN else RESULT_CANCELED)
+            finish()
+            return
+        }
+
         if (mode == MODE_VERIFY && faceStore.isTemporarilyLockedOut()) {
             finished.set(true)
-            Toast.makeText(this, "刷脸失败过多已临时暂停，请输入家长密码", Toast.LENGTH_SHORT).show()
+            val remMin = ((faceStore.remainingLockoutSec() + 59) / 60).coerceAtLeast(1)
+            Toast.makeText(this, "刷脸连续失败已冻结（剩约 $remMin 分钟），请输入青芽家长密码", Toast.LENGTH_SHORT).show()
             setResult(RESULT_FALLBACK_PIN)
             finish()
             return
@@ -147,9 +176,16 @@ class FaceAuthActivity : AppCompatActivity() {
             return
         }
 
-        val mustBlink = if (mode == MODE_CHILD_IDENTIFY) true else faceStore.requireBlinkLiveness
+        val useActionChallenge = (mode == MODE_VERIFY)
+        val sessionTimeoutMs = if (mode == MODE_VERIFY) {
+            FaceLivenessVerifier.PARENT_SESSION_TIMEOUT_MS
+        } else {
+            FaceLivenessVerifier.DEFAULT_SESSION_TIMEOUT_MS
+        }
         livenessVerifier = FaceLivenessVerifier(
-            requireBlinkLiveness = mustBlink
+            requireBlinkLiveness = true,
+            requireActionChallenge = useActionChallenge,
+            sessionTimeoutMs = sessionTimeoutMs
         ).also {
             it.startSession(SystemClock.elapsedRealtime())
         }
@@ -165,8 +201,8 @@ class FaceAuthActivity : AppCompatActivity() {
 
         when (mode) {
             MODE_ENROLL -> {
-                tvFaceTitle.text = "录入「$targetProfileName」人脸"
-                tvFaceSubtitle.text = "仅在本地保存特征向量，请独自正对前置镜头（自动采集 4 帧）"
+                tvFaceTitle.text = "录入「$targetProfileName」卷积人脸"
+                tvFaceSubtitle.text = "MobileFaceNet 192 维离线特征 · 请独自正对前置镜头（自动采集 4 帧）"
                 btnFallbackPin.visibility = View.GONE
                 mainHandler.postDelayed(sessionTimeoutRunnable, ENROLL_SESSION_TIMEOUT_MS)
             }
@@ -200,13 +236,11 @@ class FaceAuthActivity : AppCompatActivity() {
                 mainHandler.postDelayed(sessionTimeoutRunnable, FaceLivenessVerifier.DEFAULT_SESSION_TIMEOUT_MS)
             }
             else -> {
+                val firstStepHint = livenessVerifier.currentChallenge()?.promptText ?: "请按提示完成活体动作"
                 tvFaceTitle.text = "家长刷脸验证"
-                tvFaceSubtitle.text = if (faceStore.requireBlinkLiveness) {
-                    "操作：$purpose · 请独自正对镜头并轻眨一下眼"
-                } else {
-                    "操作：$purpose · 请独自正对前置镜头"
-                }
+                tvFaceSubtitle.text = "操作：$purpose · 随机动作活体（$firstStepHint）"
                 btnFallbackPin.visibility = View.VISIBLE
+                btnFallbackPin.text = "改用青芽家长密码"
                 btnFallbackPin.setOnClickListener {
                     if (finished.compareAndSet(false, true)) {
                         mainHandler.removeCallbacks(sessionTimeoutRunnable)
@@ -214,7 +248,7 @@ class FaceAuthActivity : AppCompatActivity() {
                         finish()
                     }
                 }
-                mainHandler.postDelayed(sessionTimeoutRunnable, FaceLivenessVerifier.DEFAULT_SESSION_TIMEOUT_MS)
+                mainHandler.postDelayed(sessionTimeoutRunnable, FaceLivenessVerifier.PARENT_SESSION_TIMEOUT_MS)
             }
         }
 
@@ -223,6 +257,15 @@ class FaceAuthActivity : AppCompatActivity() {
                 mainHandler.removeCallbacks(sessionTimeoutRunnable)
                 setResult(RESULT_CANCELED)
                 finish()
+            }
+        }
+
+        val screenFilter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenOffReceiver, screenFilter, RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenOffReceiver, screenFilter)
             }
         }
 
@@ -239,6 +282,7 @@ class FaceAuthActivity : AppCompatActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCamera()
         } else {
+            awaitingPermissionDialog = true
             cameraPermLauncher.launch(Manifest.permission.CAMERA)
         }
     }
@@ -253,10 +297,19 @@ class FaceAuthActivity : AppCompatActivity() {
         if (mode == MODE_ENROLL || mode == MODE_CHILD_ENROLL) {
             collectedSamples.clear()
             lastEnrollCaptureMs = 0L
-        } else if ((mode == MODE_VERIFY || mode == MODE_CHILD_IDENTIFY) && !finished.get() && ::livenessVerifier.isInitialized) {
-            livenessVerifier.startSession(SystemClock.elapsedRealtime())
+        } else if (!awaitingPermissionDialog) {
+            // 息屏或退后台立即销毁验证页，杜绝“黑屏递给家长唤醒瞬间偷刷人脸”
+            abortOnBackgroundOrScreenOff()
         }
         super.onPause()
+    }
+
+    private fun abortOnBackgroundOrScreenOff() {
+        if (finished.compareAndSet(false, true)) {
+            mainHandler.removeCallbacks(sessionTimeoutRunnable)
+            setResult(RESULT_CANCELED)
+            finish()
+        }
     }
 
     override fun onUserInteraction() {
@@ -266,9 +319,10 @@ class FaceAuthActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(sessionTimeoutRunnable)
+        runCatching { unregisterReceiver(screenOffReceiver) }
         sessionGuard?.onDestroy()
         runCatching { cameraProvider?.unbindAll() }
-        runCatching { faceDetector.close() }
+        runCatching { if (::faceDetector.isInitialized) faceDetector.close() }
         runCatching { if (::cameraExecutor.isInitialized) cameraExecutor.shutdown() }
         super.onDestroy()
     }
@@ -371,13 +425,13 @@ class FaceAuthActivity : AppCompatActivity() {
         val now = System.currentTimeMillis()
         if (now - lastEnrollCaptureMs < 700L) return
 
-        val descriptor = FaceDescriptorEngine.extractDescriptor(bitmap, face) ?: return
+        val descriptor = FaceDescriptorEngine.extractDescriptor(this, bitmap, face) ?: return
         lastEnrollCaptureMs = now
         collectedSamples.add(descriptor)
         val count = collectedSamples.size
 
         if (count < REQUIRED_ENROLL_SAMPLES) {
-            updateStatus("已采集 $count/$REQUIRED_ENROLL_SAMPLES 帧，请稍微换个角度", R.color.brand_primary)
+            updateStatus("已采集 $count/$REQUIRED_ENROLL_SAMPLES 帧卷积特征，请微调角度", R.color.brand_primary)
         } else if (finished.compareAndSet(false, true)) {
             mainHandler.removeCallbacks(sessionTimeoutRunnable)
             val consumed = ParentAuthSessionManager.global.consumeHighRiskAction(
@@ -402,7 +456,7 @@ class FaceAuthActivity : AppCompatActivity() {
                 AuditLogStore.get(this).logEvent(
                     AuditEventType.POLICY_CHANGE,
                     "录入孩子人脸档案（${saved.name}）",
-                    "已在独立孩子库采集 $count 组离线特征，当前共 ${childFaceStore.enrolledProfileCount()} 位孩子"
+                    "已在独立孩子库采集 $count 组 MobileFaceNet 192 维特征，当前共 ${childFaceStore.enrolledProfileCount()} 位孩子"
                 )
                 runOnUiThread {
                     setRingColor(ContextCompat.getColor(this, R.color.apple_green))
@@ -415,13 +469,13 @@ class FaceAuthActivity : AppCompatActivity() {
                 val saved = faceStore.upsertProfile(targetProfileId, targetProfileName, collectedSamples)
                 AuditLogStore.get(this).logEvent(
                     AuditEventType.POLICY_CHANGE,
-                    "录入家长人脸（${saved.name}）",
-                    "已在本地采集 $count 组离线人脸特征向量，当前共 ${faceStore.enrolledProfileCount()} 位家长"
+                    "录入家长卷积人脸（${saved.name}）",
+                    "已在本地采集 $count 组 MobileFaceNet 192 维特征向量，当前共 ${faceStore.enrolledProfileCount()} 位家长"
                 )
                 runOnUiThread {
                     setRingColor(ContextCompat.getColor(this, R.color.apple_green))
-                    tvFaceStatus.text = "「${saved.name}」人脸录入成功！"
-                    Toast.makeText(this, "「${saved.name}」录入完成，可直接刷脸进入家长模式", Toast.LENGTH_LONG).show()
+                    tvFaceStatus.text = "「${saved.name}」卷积人脸录入成功！"
+                    Toast.makeText(this, "「${saved.name}」录入完成，验证时将自动启用随机动作活体", Toast.LENGTH_LONG).show()
                     setResult(RESULT_OK)
                     finish()
                 }
@@ -432,16 +486,18 @@ class FaceAuthActivity : AppCompatActivity() {
     private fun handleVerifyFaces(bitmap: Bitmap, faces: List<Face>) {
         val primary = if (faces.size == 1) faces.first() else null
         val isFrontal = primary != null && FaceDescriptorEngine.isFrontalAndClear(primary)
+        val yaw = primary?.headEulerAngleY ?: 0f
         val outcome = livenessVerifier.onFrame(
             nowMs = SystemClock.elapsedRealtime(),
             faceCount = faces.size,
             trackingId = primary?.trackingId,
             isFrontalAndClear = isFrontal,
+            headEulerAngleY = yaw,
             leftEyeOpenProb = primary?.leftEyeOpenProbability,
             rightEyeOpenProb = primary?.rightEyeOpenProbability
         ) {
             val f = primary ?: return@onFrame null
-            val probe = FaceDescriptorEngine.extractDescriptor(bitmap, f) ?: return@onFrame null
+            val probe = FaceDescriptorEngine.extractDescriptor(this, bitmap, f) ?: return@onFrame null
             if (mode == MODE_CHILD_IDENTIFY) {
                 val childMatch = childFaceStore.matchAgainstProfiles(probe)
                 FaceLivenessVerifier.MatchCandidate(
@@ -480,7 +536,7 @@ class FaceAuthActivity : AppCompatActivity() {
                         AuditLogStore.get(this).logEvent(
                             AuditEventType.POLICY_CHANGE,
                             if (isChildRenewal) "孩子连续使用复核通过（${outcome.profileName}）" else "孩子刷脸识别通过（${outcome.profileName}）",
-                            "已确认「${outcome.profileName}」独立计时账本（匹配度 $pct%）"
+                            "已确认「${outcome.profileName}」独立计时账本（MobileFaceNet 匹配度 $pct%）"
                         )
                         runOnUiThread {
                             setRingColor(ContextCompat.getColor(this, R.color.apple_green))
@@ -498,8 +554,8 @@ class FaceAuthActivity : AppCompatActivity() {
                         faceStore.recordFaceVerifySessionSuccess()
                         AuditLogStore.get(this).logEvent(
                             AuditEventType.PIN_SUCCESS,
-                            "家长刷脸验证通过（${outcome.profileName}）",
-                            "用途：$purpose（离线匹配度 $pct%）"
+                            "家长活体卷积刷脸验证通过（${outcome.profileName}）",
+                            "用途：$purpose（MobileFaceNet 匹配度 $pct%）"
                         )
                         runOnUiThread {
                             setRingColor(ContextCompat.getColor(this, R.color.apple_green))
@@ -553,14 +609,14 @@ class FaceAuthActivity : AppCompatActivity() {
             WeChatOfficialPushClient.sendSecurityAlertAsync(
                 this,
                 alertKey = "face_auth_lockout",
-                title = "设备刷脸验证连续失败已暂停 5 分钟",
-                detail = "用途：$purpose，连续 3 次刷脸会话未通过，已临时禁用刷脸并强制要求家长密码"
+                title = "设备刷脸验证连续 2 次失败已冻结 30 分钟",
+                detail = "用途：$purpose，已临时停用刷脸并强制要求青芽家长密码"
             )
         }
         runOnUiThread {
             Toast.makeText(
                 this,
-                if (trippedLockout) "刷脸连续失败已暂停 5 分钟，请输入家长密码" else reason,
+                if (trippedLockout) "刷脸连续 2 次未通过已冻结 30 分钟，请输入青芽家长密码" else reason,
                 Toast.LENGTH_SHORT
             ).show()
             setResult(RESULT_FALLBACK_PIN)
