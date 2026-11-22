@@ -42,43 +42,56 @@
                     android:textSize="30sp"
                     android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/tvHeaderDate"
+                <LinearLayout
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
-                    android:text="11月21日 周六"
-                    android:textColor="@color/ink_secondary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                    android:layout_marginTop="2dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-            <!-- 保留原生状态栏后隐藏重复自绘 Wi-Fi/电量视图（保持 ID 兼容） -->
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:visibility="gone">
+                    <TextView
+                        android:id="@+id/tvHeaderDate"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="11月21日 周六"
+                        android:textColor="@color/ink_secondary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
 
-                <ImageView
-                    android:id="@+id/ivStatusWifi"
-                    android:layout_width="13dp"
-                    android:layout_height="13dp"
-                    android:contentDescription="@null"
-                    android:src="@drawable/ic_status_wifi" />
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="7dp"
+                        android:layout_marginEnd="7dp"
+                        android:text="·"
+                        android:textColor="@color/ink_muted"
+                        android:textSize="12.5sp" />
 
-                <ImageView
-                    android:id="@+id/ivStatusBattery"
-                    android:layout_width="16dp"
-                    android:layout_height="11dp"
-                    android:contentDescription="@null"
-                    android:src="@drawable/ic_status_battery" />
+                    <ImageView
+                        android:id="@+id/ivStatusWifi"
+                        android:layout_width="13dp"
+                        android:layout_height="13dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_status_wifi" />
 
-                <TextView
-                    android:id="@+id/tvStatusBattery"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="100%" />
+                    <ImageView
+                        android:id="@+id/ivStatusBattery"
+                        android:layout_width="16dp"
+                        android:layout_height="11dp"
+                        android:layout_marginStart="7dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_status_battery" />
+
+                    <TextView
+                        android:id="@+id/tvStatusBattery"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="3dp"
+                        android:text="100%"
+                        android:textColor="@color/ink_secondary"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
             </LinearLayout>
 
             <!-- 控制中心圆角胶囊钮（亮度/音量/蓝牙） -->

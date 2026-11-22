@@ -565,6 +565,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         subtitle: String,
         checked: Boolean,
         addTopDivider: Boolean = false,
+        badgeText: String? = null,
         onChanged: (Boolean) -> Unit
     ) {
         if (addTopDivider) addCardDivider(card)
@@ -577,11 +578,39 @@ class ParentDashboardActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        textCol.addView(TextView(this).apply {
-            text = title
-            textSize = 15.5f
-            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary))
-        })
+        if (badgeText.isNullOrBlank()) {
+            textCol.addView(TextView(this).apply {
+                text = title
+                textSize = 15.5f
+                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary))
+            })
+        } else {
+            val titleRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            titleRow.addView(TextView(this).apply {
+                text = title
+                textSize = 15.5f
+                setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary))
+            })
+            titleRow.addView(TextView(this).apply {
+                text = badgeText
+                textSize = 10.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#B45309"))
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(Color.parseColor("#FEF3C7"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(7) }
+            })
+            textCol.addView(titleRow)
+        }
         textCol.addView(TextView(this).apply {
             text = subtitle
             textSize = 11.5f
@@ -595,6 +624,149 @@ class ParentDashboardActivity : AppCompatActivity() {
         row.addView(textCol)
         row.addView(sw)
         card.addView(row)
+    }
+
+    /**
+     * 高对比度可折叠抽屉组件（解决高级项展开后与普通白底行同色、滑到底部找不到折叠入口的问题）：
+     * - 收起态：右侧展示浅蓝胶囊「展开 ▾」；
+     * - 展开态：顶栏切换为醒目浅蓝底条 + 实心品牌蓝「收起 ▴」胶囊，内容区使用浅蓝灰内凹底色 + 左侧 3dp 蓝色导轨线，
+     *   并在内容区底部附带全宽「▴ 收起『...』」快捷条，无论在顶部还是滚到底部都可一眼定位并一键收起。
+     */
+    private fun addCollapsibleDrawer(
+        parentCard: LinearLayout? = null,
+        title: String,
+        subtitle: String,
+        expanded: Boolean,
+        addTopDivider: Boolean = false,
+        onToggle: () -> Unit,
+        populateExpandedBody: (LinearLayout) -> Unit
+    ) {
+        val hostCard = parentCard ?: createGroupedCard()
+        if (addTopDivider) addCardDivider(hostCard)
+
+        val cornerR = dp(16).toFloat()
+        val isStandalone = parentCard == null
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(14), dp(14), dp(14))
+            isClickable = true
+            isFocusable = true
+            if (expanded) {
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#EAF3FF"))
+                    if (isStandalone) {
+                        cornerRadii = floatArrayOf(cornerR, cornerR, cornerR, cornerR, 0f, 0f, 0f, 0f)
+                    }
+                }
+            }
+            setOnClickListener { onToggle() }
+        }
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        textCol.addView(TextView(this).apply {
+            text = title
+            textSize = 15.5f
+            typeface = if (expanded) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            setTextColor(
+                if (expanded) Color.parseColor("#005EC4")
+                else ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary)
+            )
+        })
+        textCol.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 11.5f
+            setTextColor(
+                if (expanded) Color.parseColor("#476B94")
+                else ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_muted)
+            )
+            setPadding(0, dp(3), dp(10), 0)
+        })
+        headerRow.addView(textCol)
+
+        headerRow.addView(TextView(this).apply {
+            text = if (expanded) "收起 ▴" else "展开 ▾"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setTextColor(
+                if (expanded) Color.WHITE
+                else ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary)
+            )
+            background = GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(
+                    if (expanded) ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary)
+                    else Color.parseColor("#E5F1FF")
+                )
+            }
+        })
+        hostCard.addView(headerRow)
+
+        if (!expanded) return
+
+        hostCard.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#C7DDFC"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        })
+
+        val railRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F4F8FD"))
+            }
+        }
+        railRow.addView(View(this).apply {
+            setBackgroundColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary))
+            layoutParams = LinearLayout.LayoutParams(dp(3), ViewGroup.LayoutParams.MATCH_PARENT)
+        })
+        val bodyCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        populateExpandedBody(bodyCol)
+        railRow.addView(bodyCol)
+        hostCard.addView(railRow)
+
+        hostCard.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#C7DDFC"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        })
+
+        hostCard.addView(TextView(this).apply {
+            text = "▴ 收起「$title」"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(11), dp(16), dp(11))
+            setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.brand_primary))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EAF3FF"))
+                cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, cornerR, cornerR, cornerR, cornerR)
+            }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onToggle() }
+        })
+    }
+
+    private fun addDrawerSubHeader(drawerBody: LinearLayout, text: String, addTopDivider: Boolean = false) {
+        if (addTopDivider) {
+            drawerBody.addView(View(this).apply {
+                setBackgroundColor(Color.parseColor("#DCE7F5"))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+            })
+        }
+        drawerBody.addView(TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#3B6998"))
+            setPadding(dp(18), dp(12), dp(16), dp(4))
+        })
     }
 
     // ==================== 1. 今日概览面板 ====================
@@ -695,13 +867,13 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         llSectionContent.addView(summaryCard)
 
-        // 多孩子独立计时开启或当日已有分孩数据时，展示紧凑「今日各孩子独立用时」分组卡（单人模式零展示）
-        if (store.isMultiChildEffective() || report.hasMultiChildData()) {
+        // 仅当多孩子独立计时开关实际生效时才在概览展示分孩卡，关闭后恢复 100% 纯净单人概览
+        if (store.isMultiChildEffective()) {
             val enrolledPairs = com.tjz.padguard.security.ChildFaceStore.get(this).getProfiles().map { it.id to it.name }
             val perChild = report.perChildTotals(enrolledPairs)
             if (perChild.isNotEmpty()) {
                 val activeId = store.getActiveChildProfile()?.id
-                addSectionHeader("今日各孩子独立用时")
+                addSectionHeader("今日各孩子独立用时 · Beta")
                 val childSummaryCard = createGroupedCard()
                 perChild.forEach { c ->
                     val statusBadge = if (activeId == c.childId) " · 当前使用中" else ""
@@ -1298,97 +1470,92 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
 
         // 80% 低频高阶能力默认折叠：总时长池 / 特殊情景 / 常用模板管理
-        val advToggleCard = createGroupedCard()
-        addCardActionRow(
-            advToggleCard,
-            title = if (timeAdvancedExpanded) "▾ 收起高级时间管理" else "▸ 高级时间管理",
+        addSectionHeader("高阶时间配置")
+        addCollapsibleDrawer(
+            title = "高级时间管理",
             subtitle = "跨分类总上限池、节假日/旅游特殊情景与预设模板",
-            showChevron = false
-        ) {
-            timeAdvancedExpanded = !timeAdvancedExpanded
-            renderCurrentSection()
-        }
-
-        if (!timeAdvancedExpanded) return
-
-        addSectionHeader("跨分类总时长上限池（可选）")
-        val poolCard = createGroupedCard()
-        val pools = store.getQuotaPools()
-        val catMap = store.getCategoryMap()
-        val states = store.getAllStates()
-        val todayKey = today.toString()
-        pools.forEachIndexed { idx, pool ->
-            val catNames = pool.categoryIds.mapNotNull { catMap[it]?.name }.joinToString(" + ").ifBlank { "未选分类" }
-            val usedMin = store.computeQuotaPoolUsedSec(pool, states, todayKey) / 60
-            val statusStr = if (pool.enabled) "今日已用 ${usedMin}/${pool.dailyLimitSec / 60} 分" else "已暂停"
-            addCardActionRow(
-                poolCard,
-                title = "${pool.name}（合计上限 ${pool.dailyLimitSec / 60} 分钟）",
-                subtitle = "包含分类：$catNames · $statusStr",
-                trailingText = if (pool.enabled) "已开启" else "未开启",
-                addTopDivider = idx > 0
-            ) {
-                showEditQuotaPoolDialog(pool)
-            }
-        }
-        addCardActionRow(
-            poolCard,
-            title = "+ 新增跨分类总时长上限池",
-            subtitle = "例如：视频(30分) + 游戏(20分) 共享一个 40 分钟总上限池",
-            showChevron = false,
-            addTopDivider = pools.isNotEmpty()
-        ) {
-            showEditQuotaPoolDialog(null)
-        }
-
-        addSectionHeader("特殊情景管理")
-        val scCard = createGroupedCard()
-        addCardActionRow(
-            scCard,
-            title = "管理特殊情景列表",
-            subtitle = "自定义寒暑假、节假日居家、出行旅游等专属时间方案",
-            trailingText = "${store.getSpecialScenarios().size} 个情景"
-        ) {
-            showManageSpecialScenariosDialog()
-        }
-        if (rewardOv != null) {
-            val ovDesc = if (rewardOv == 0) "今日不限" else "今日限 ${rewardOv / 60} 分钟"
-            addCardActionRow(
-                scCard,
-                title = "清除今日远程娱乐总限覆盖",
-                subtitle = "当前生效临时覆盖：$ovDesc，点击恢复默认情景额度",
-                destructive = true,
-                addTopDivider = true
-            ) {
-                store.clearTodayRewardQuotaOverride()
-                AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除今日远程娱乐总限覆盖", "已恢复当前情景默认娱乐总时长")
-                KioskController.syncEnforcementPolicies(this)
+            expanded = timeAdvancedExpanded,
+            onToggle = {
+                timeAdvancedExpanded = !timeAdvancedExpanded
                 renderCurrentSection()
-                Toast.makeText(this, "已恢复默认娱乐总时长", Toast.LENGTH_SHORT).show()
             }
-        }
-
-        addSectionHeader("常用预设档位维护")
-        val presetCard = createGroupedCard()
-        val presets = store.getTimePresets()
-        presets.forEachIndexed { idx, p ->
-            val desc = if (p.isUnlimited) "不限时" else "单次 ${p.singleSessionLimitSec / 60} 分钟 / 强制休息 ${p.cooldownSec / 60} 分钟"
+        ) { advBody ->
+            addDrawerSubHeader(advBody, "跨分类总时长上限池（可选）")
+            val pools = store.getQuotaPools()
+            val catMap = store.getCategoryMap()
+            val states = store.getAllStates()
+            val todayKey = today.toString()
+            pools.forEachIndexed { idx, pool ->
+                val catNames = pool.categoryIds.mapNotNull { catMap[it]?.name }.joinToString(" + ").ifBlank { "未选分类" }
+                val usedMin = store.computeQuotaPoolUsedSec(pool, states, todayKey) / 60
+                val statusStr = if (pool.enabled) "今日已用 ${usedMin}/${pool.dailyLimitSec / 60} 分" else "已暂停"
+                addCardActionRow(
+                    advBody,
+                    title = "${pool.name}（合计上限 ${pool.dailyLimitSec / 60} 分钟）",
+                    subtitle = "包含分类：$catNames · $statusStr",
+                    trailingText = if (pool.enabled) "已开启" else "未开启",
+                    addTopDivider = idx > 0
+                ) {
+                    showEditQuotaPoolDialog(pool)
+                }
+            }
             addCardActionRow(
-                presetCard,
-                title = p.name,
-                subtitle = desc,
-                addTopDivider = idx > 0
+                advBody,
+                title = "+ 新增跨分类总时长上限池",
+                subtitle = "例如：视频(30分) + 游戏(20分) 共享一个 40 分钟总上限池",
+                showChevron = false,
+                addTopDivider = pools.isNotEmpty()
             ) {
-                showEditTimePresetDialog(p)
+                showEditQuotaPoolDialog(null)
             }
-        }
-        addCardActionRow(
-            presetCard,
-            title = "+ 新增常用预设档位",
-            showChevron = false,
-            addTopDivider = presets.isNotEmpty()
-        ) {
-            showEditTimePresetDialog(null)
+
+            addDrawerSubHeader(advBody, "特殊情景管理", addTopDivider = true)
+            addCardActionRow(
+                advBody,
+                title = "管理特殊情景列表",
+                subtitle = "自定义寒暑假、节假日居家、出行旅游等专属时间方案",
+                trailingText = "${store.getSpecialScenarios().size} 个情景"
+            ) {
+                showManageSpecialScenariosDialog()
+            }
+            if (rewardOv != null) {
+                val ovDesc = if (rewardOv == 0) "今日不限" else "今日限 ${rewardOv / 60} 分钟"
+                addCardActionRow(
+                    advBody,
+                    title = "清除今日远程娱乐总限覆盖",
+                    subtitle = "当前生效临时覆盖：$ovDesc，点击恢复默认情景额度",
+                    destructive = true,
+                    addTopDivider = true
+                ) {
+                    store.clearTodayRewardQuotaOverride()
+                    AuditLogStore.get(this).logEvent(AuditEventType.POLICY_CHANGE, "清除今日远程娱乐总限覆盖", "已恢复当前情景默认娱乐总时长")
+                    KioskController.syncEnforcementPolicies(this)
+                    renderCurrentSection()
+                    Toast.makeText(this, "已恢复默认娱乐总时长", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            addDrawerSubHeader(advBody, "常用预设档位维护", addTopDivider = true)
+            val presets = store.getTimePresets()
+            presets.forEachIndexed { idx, p ->
+                val desc = if (p.isUnlimited) "不限时" else "单次 ${p.singleSessionLimitSec / 60} 分钟 / 强制休息 ${p.cooldownSec / 60} 分钟"
+                addCardActionRow(
+                    advBody,
+                    title = p.name,
+                    subtitle = desc,
+                    addTopDivider = idx > 0
+                ) {
+                    showEditTimePresetDialog(p)
+                }
+            }
+            addCardActionRow(
+                advBody,
+                title = "+ 新增常用预设档位",
+                showChevron = false,
+                addTopDivider = presets.isNotEmpty()
+            ) {
+                showEditTimePresetDialog(null)
+            }
         }
     }
 
@@ -1489,24 +1656,22 @@ class ParentDashboardActivity : AppCompatActivity() {
                 renderCurrentSection()
             }
         }
-        addCardActionRow(
-            remoteCard,
-            title = if (showAdvancedRemote) "▾ 收起高级远程设置" else "▸ 高级远程设置",
+        addCollapsibleDrawer(
+            parentCard = remoteCard,
+            title = "高级远程设置",
             subtitle = "电脑反向扫码登录、12 位远程口令、MQTT 节点、局域网地址与离线网页",
-            trailingText = if (showAdvancedRemote) "收起" else "展开",
-            showChevron = false,
-            addTopDivider = true
-        ) {
-            showAdvancedRemote = !showAdvancedRemote
-            renderCurrentSection()
-        }
-        if (showAdvancedRemote) {
+            expanded = showAdvancedRemote,
+            addTopDivider = true,
+            onToggle = {
+                showAdvancedRemote = !showAdvancedRemote
+                renderCurrentSection()
+            }
+        ) { advRemoteBody ->
             addCardActionRow(
-                remoteCard,
+                advRemoteBody,
                 title = "扫电脑二维码登录",
                 subtitle = "电脑浏览器点「反向扫码登录」后签发 7 天可单点撤销的短期授权",
-                trailingText = "立即扫码",
-                addTopDivider = true
+                trailingText = "立即扫码"
             ) {
                 requireHighRiskStepUp(
                     ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
@@ -1520,7 +1685,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             val activeGrants = store.listPairedRemoteGrants()
             addCardActionRow(
-                remoteCard,
+                advRemoteBody,
                 title = "已授权扫码客户端",
                 subtitle = if (activeGrants.isEmpty()) {
                     "当前无反向扫码短期授权客户端（最多保留 5 台，7 天自动过期）"
@@ -1538,7 +1703,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
             }
             addCardActionRow(
-                remoteCard,
+                advRemoteBody,
                 title = "公网远程强口令",
                 subtitle = if (mqttCfg.hasHardenedPassphrase()) {
                     "已启用 256-bit 密钥 + PBKDF2 15 万轮防穷举 + 非阻塞令牌桶限流"
@@ -1556,7 +1721,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
             }
             addCardActionRow(
-                remoteCard,
+                advRemoteBody,
                 title = "MQTT 节点与网址",
                 subtitle = "${mqttCfg.presetName} · ${mqttCfg.effectiveConsoleBaseUrl()}",
                 trailingText = "配置",
@@ -1573,7 +1738,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             val primaryIp = ips.firstOrNull()?.second
             val discoveredPeers = com.tjz.padguard.remote.LanNsdDiscoveryManager.listPeers()
             addCardActionRow(
-                remoteCard,
+                advRemoteBody,
                 title = "局域网地址与附近设备",
                 subtitle = if (!store.lanRemoteEnabled) {
                     "局域网远程当前未开启（默认关闭以收敛内网暴露面）"
@@ -1593,7 +1758,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
             }
             addCardActionRow(
-                remoteCard,
+                advRemoteBody,
                 title = "导出离线远程网页",
                 subtitle = "零依赖 .html 单文件本地备份（不含明文密码）",
                 trailingText = "导出",
@@ -1721,30 +1886,61 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
 
+        addSectionHeader("守护总控")
+        val guardCard = createGroupedCard()
+        addCardSwitchRow(
+            guardCard,
+            title = "永久解开管控",
+            subtitle = "暂停锁屏与时长拦截（高危操作需验证当前家长密码）",
+            checked = store.isPermanentUnlocked
+        ) { checked ->
+            if (checked) {
+                renderCurrentSection()
+                requireHighRiskStepUp(
+                    ParentAuthSessionManager.HighRiskAction.ENABLE_PERMANENT_UNLOCK,
+                    "开启永久解开管控"
+                ) {
+                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.ENABLE_PERMANENT_UNLOCK)) {
+                        return@requireHighRiskStepUp
+                    }
+                    KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = false)
+                    Toast.makeText(this, "已永久解开管控", Toast.LENGTH_SHORT).show()
+                    renderCurrentSection()
+                }
+            } else {
+                store.guardMode = GuardMode.LOCKED
+                AuditLogStore.get(this).logEvent(AuditEventType.UNLOCK_MODE, "管理台关闭永久解开开关", "已恢复受控锁定模式")
+                KioskController.syncEnforcementPolicies(this)
+                Toast.makeText(this, "已恢复受控锁定模式", Toast.LENGTH_SHORT).show()
+                renderCurrentSection()
+            }
+        }
+
         val childFaceStore = com.tjz.padguard.security.ChildFaceStore.get(this)
         val childProfiles = childFaceStore.getProfiles()
         val multiChildOn = store.multiChildModeEnabled
         val renMin = store.multiChildRenewalMinutes
         val catLookup = store.getCategoryMap()
-        addSectionHeader("多孩子独立计时（共用设备）")
+        addSectionHeader("多孩子独立计时 · 实验性 Beta")
         val childCard = createGroupedCard()
         addCardSwitchRow(
             childCard,
             title = "开启多孩子人脸独立计时",
             subtitle = when {
-                !multiChildOn -> "默认关闭（单孩零打扰）；开启后每次使用刷脸区分孩子，独立计时与专属配额"
-                childProfiles.isEmpty() -> "已开启 · 请点击下方录入至少 1 位孩子人脸后正式生效（未录入前暂按单人运行）"
+                !multiChildOn -> "实验性 Beta · 仅供多孩共用设备按需开启，单孩家庭保持关闭即可（零额外耗电与打扰）"
+                childProfiles.isEmpty() -> "已开启（Beta）· 请点击下方录入至少 1 位孩子人脸后正式生效"
                 else -> {
                     val renLabel = if (renMin <= 0) "息屏 15 秒重刷" else "每 ${renMin} 分钟眨眼复核 + 息屏 15 秒重刷"
-                    "运行中（共 ${childProfiles.size} 位孩子）· $renLabel"
+                    "Beta 运行中（共 ${childProfiles.size} 位孩子）· $renLabel"
                 }
             },
-            checked = multiChildOn
+            checked = multiChildOn,
+            badgeText = "Beta"
         ) { checked ->
             renderCurrentSection()
             requireHighRiskStepUp(
                 ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                if (checked) "开启多孩子独立计时" else "关闭多孩子独立计时"
+                if (checked) "开启多孩子独立计时（Beta）" else "关闭多孩子独立计时"
             ) {
                 if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE)) {
                     return@requireHighRiskStepUp
@@ -1753,13 +1949,13 @@ class ParentDashboardActivity : AppCompatActivity() {
                 KioskController.syncEnforcementPolicies(this)
                 AuditLogStore.get(this).logEvent(
                     AuditEventType.POLICY_CHANGE,
-                    if (checked) "开启多孩子人脸独立计时" else "关闭多孩子人脸独立计时",
+                    if (checked) "开启多孩子人脸独立计时（Beta）" else "关闭多孩子人脸独立计时",
                     if (checked) "当前已录入 ${childProfiles.size} 位孩子档案" else "已切回默认单人计时账本"
                 )
                 Toast.makeText(
                     this,
                     if (checked) {
-                        if (childProfiles.isEmpty()) "已开启，请继续录入孩子人脸档案" else "多孩子独立计时已生效"
+                        if (childProfiles.isEmpty()) "已开启，请继续录入孩子人脸档案" else "多孩子独立计时（Beta）已生效"
                     } else {
                         "已切回单人模式"
                     },
@@ -1823,57 +2019,23 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
 
-        addSectionHeader("守护总控")
-        val guardCard = createGroupedCard()
-        addCardSwitchRow(
-            guardCard,
-            title = "永久解开管控",
-            subtitle = "暂停锁屏与时长拦截（高危操作需验证当前家长密码）",
-            checked = store.isPermanentUnlocked
-        ) { checked ->
-            if (checked) {
-                renderCurrentSection()
-                requireHighRiskStepUp(
-                    ParentAuthSessionManager.HighRiskAction.ENABLE_PERMANENT_UNLOCK,
-                    "开启永久解开管控"
-                ) {
-                    if (!consumeStepUpOrToast(ParentAuthSessionManager.HighRiskAction.ENABLE_PERMANENT_UNLOCK)) {
-                        return@requireHighRiskStepUp
-                    }
-                    KioskController.setPermanentUnlocked(this, enabled = true, launchHomeIfEnabled = false)
-                    Toast.makeText(this, "已永久解开管控", Toast.LENGTH_SHORT).show()
-                    renderCurrentSection()
-                }
-            } else {
-                store.guardMode = GuardMode.LOCKED
-                AuditLogStore.get(this).logEvent(AuditEventType.UNLOCK_MODE, "管理台关闭永久解开开关", "已恢复受控锁定模式")
-                KioskController.syncEnforcementPolicies(this)
-                Toast.makeText(this, "已恢复受控锁定模式", Toast.LENGTH_SHORT).show()
+        addSectionHeader("高级安全与急救")
+        addCollapsibleDrawer(
+            title = "高级安全与急救",
+            subtitle = "人脸活体、离线 6 位口令、无后门防破解、逃生页与解除 Device Owner",
+            expanded = showAdvancedSecurity,
+            onToggle = {
+                showAdvancedSecurity = !showAdvancedSecurity
                 renderCurrentSection()
             }
-        }
-
-        addSectionHeader("高级安全与急救")
-        val advSecCard = createGroupedCard()
-        addCardActionRow(
-            advSecCard,
-            title = if (showAdvancedSecurity) "▾ 收起高级安全与急救" else "▸ 高级安全与急救",
-            subtitle = "人脸活体、离线 6 位口令、无后门防破解、逃生页与解除 Device Owner",
-            trailingText = if (showAdvancedSecurity) "收起" else "展开",
-            showChevron = false
-        ) {
-            showAdvancedSecurity = !showAdvancedSecurity
-            renderCurrentSection()
-        }
-
-        if (showAdvancedSecurity) {
+        ) { advSecBody ->
+            var hasPrevRow = false
             if (profiles.isNotEmpty()) {
                 addCardSwitchRow(
-                    advSecCard,
+                    advSecBody,
                     title = "眨眼活体检测",
                     subtitle = "刷脸时需轻眨眼，防止用照片解锁",
-                    checked = faceStore.requireBlinkLiveness,
-                    addTopDivider = true
+                    checked = faceStore.requireBlinkLiveness
                 ) { checked ->
                     renderCurrentSection()
                     requireHighRiskStepUp(
@@ -1888,7 +2050,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     }
                 }
                 addCardActionRow(
-                    advSecCard,
+                    advSecBody,
                     title = "人脸匹配严格度",
                     subtitle = "暗光环境可调宽松，日常建议保持标准",
                     trailingText = faceStore.describeThreshold(),
@@ -1917,7 +2079,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     }
                 }
                 addCardActionRow(
-                    advSecCard,
+                    advSecBody,
                     title = "清除全部人脸数据",
                     subtitle = "删除本机保存的所有家长人脸特征",
                     destructive = true,
@@ -1937,12 +2099,13 @@ class ParentDashboardActivity : AppCompatActivity() {
                         Toast.makeText(this, "已清除全部家长人脸数据", Toast.LENGTH_SHORT).show()
                     }
                 }
+                hasPrevRow = true
             }
             addCardActionRow(
-                advSecCard,
+                advSecBody,
                 title = "离线 6 位口令密钥",
                 subtitle = "查看 16 位密钥与 5 分钟实时离线口令",
-                addTopDivider = true
+                addTopDivider = hasPrevRow
             ) {
                 requireHighRiskStepUp(
                     ParentAuthSessionManager.HighRiskAction.MANAGE_TOTP_SECRET,
@@ -1952,7 +2115,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
             }
             addCardActionRow(
-                advSecCard,
+                advSecBody,
                 title = "导出离线口令网页",
                 subtitle = "无网时可在家长手机本地生成临时口令 (.html)",
                 trailingText = "导出",
@@ -1966,7 +2129,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
             }
             addCardSwitchRow(
-                advSecCard,
+                advSecBody,
                 title = "极致防破解模式",
                 subtitle = "无后门：锁定态禁用 USB 调试与外接存储，开启前须设安全问题",
                 checked = store.strictAntiBypassEnabled,
@@ -2023,7 +2186,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 ).show()
             }
             addCardActionRow(
-                advSecCard,
+                advSecBody,
                 title = "双音量键紧急逃生",
                 subtitle = "任意界面同时长按音量上下 5 秒或连续崩溃 3 次，自动弹出急救页",
                 trailingText = "测试",
@@ -2033,7 +2196,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             if (isDo) {
                 addCardActionRow(
-                    advSecCard,
+                    advSecBody,
                     title = "解除 Device Owner",
                     subtitle = "高危：清除 ADB 授权以允许卸载，之后须重连电脑激活",
                     destructive = true,
@@ -2256,30 +2419,25 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
 
         addSectionHeader("高级维护与诊断")
-        val advMaintCard = createGroupedCard()
-        addCardActionRow(
-            advMaintCard,
-            title = if (showAdvancedMaintenance) "▾ 收起高级维护与诊断" else "▸ 高级维护与诊断",
+        addCollapsibleDrawer(
+            title = "高级维护与诊断",
             subtitle = "配置导出/导入、崩溃日志与模拟超时测试",
-            trailingText = if (showAdvancedMaintenance) "收起" else "展开",
-            showChevron = false
-        ) {
-            showAdvancedMaintenance = !showAdvancedMaintenance
-            renderCurrentSection()
-        }
-
-        if (showAdvancedMaintenance) {
+            expanded = showAdvancedMaintenance,
+            onToggle = {
+                showAdvancedMaintenance = !showAdvancedMaintenance
+                renderCurrentSection()
+            }
+        ) { advMaintBody ->
             addCardActionRow(
-                advMaintCard,
+                advMaintBody,
                 title = "导出全部设置",
                 subtitle = "导出分类、排序、总上限池、白名单与情景（不含密码与人脸）",
-                trailingText = "导出",
-                addTopDivider = true
+                trailingText = "导出"
             ) {
                 showExportBackupDialog()
             }
             addCardActionRow(
-                advMaintCard,
+                advMaintBody,
                 title = "导入恢复设置",
                 subtitle = "从 .json 备份文件或剪贴板恢复全部策略（高危操作需验证密码）",
                 trailingText = "导入",
@@ -2295,7 +2453,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             val hasSimBackup = store.hasSimulationBackup(LocalDate.now())
             val crashRecords = CrashLogStore.get(this).getRecords()
             addCardActionRow(
-                advMaintCard,
+                advMaintBody,
                 title = "崩溃日志与健康",
                 subtitle = if (crashRecords.isEmpty()) {
                     "运行稳定 · 已启用自愈重锁与 3 次崩溃熔断保护"
@@ -2308,7 +2466,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 showCrashLogsDialog()
             }
             addCardActionRow(
-                advMaintCard,
+                advMaintBody,
                 title = "模拟临近超时",
                 subtitle = "将指定应用拨至仅剩 30 秒或 1 分钟以便实测提醒",
                 trailingText = "模拟",
@@ -2317,7 +2475,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 showSimulateNearTimeoutDialog()
             }
             addCardActionRow(
-                advMaintCard,
+                advMaintBody,
                 title = "清理模拟数据",
                 subtitle = if (hasSimBackup) {
                     "检测到模拟前快照，可一键还原真实计时"
@@ -3292,15 +3450,33 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         var appAdvExpanded = false
         val tvAppAdv = TextView(ctx).apply {
-            text = "▸ 高级选项（开放时段 / 合并窗口）"
+            text = "高级选项（开放时段 / 合并窗口） · 展开 ▾"
             textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(ContextCompat.getColor(ctx, R.color.brand_primary))
-            setPadding(0, dp(10), 0, dp(4))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#EAF3FF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
         }
         customOverrideBox.addView(tvAppAdv)
         val appAdvBox = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            setPadding(dp(12), dp(8), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#F4F8FD"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
         }
         val etMergeMin = buildNumberField(appAdvBox, "防切桌面刷零合并窗口（分钟）：", workingRule.mergeWindowSec / 60)
         appAdvBox.addView(TextView(ctx).apply { text = "独立开放时段（如 18:30-20:30，留空全天）："; textSize = 12.5f; setPadding(0, dp(8), 0, dp(2)) })
@@ -3310,7 +3486,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         tvAppAdv.setOnClickListener {
             appAdvExpanded = !appAdvExpanded
             appAdvBox.visibility = if (appAdvExpanded) View.VISIBLE else View.GONE
-            tvAppAdv.text = if (appAdvExpanded) "▾ 高级选项（开放时段 / 合并窗口）" else "▸ 高级选项（开放时段 / 合并窗口）"
+            tvAppAdv.text = if (appAdvExpanded) "高级选项（开放时段 / 合并窗口） · 收起 ▴" else "高级选项（开放时段 / 合并窗口） · 展开 ▾"
         }
         rootLayout.addView(customOverrideBox)
 

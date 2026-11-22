@@ -29,9 +29,20 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:layout_weight="1"
-            android:text="青芽守护 · v3.17.1"
+            android:text="青芽守护 · v3.30.1"
             android:textColor="@color/ink_muted"
             android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <TextClock
+            android:id="@+id/tvDashboardPhoneClock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:format12Hour="HH:mm"
+            android:format24Hour="HH:mm"
+            android:textColor="@color/ink_secondary"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <TextView
