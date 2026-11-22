@@ -10,7 +10,7 @@ import org.junit.Test
 class WeChatOfficialPushTest {
 
     @Test
-    fun credentialsValidationAndObfuscationRoundTripWork() {
+    fun credentialsValidationAndZeroBuiltInSecretsEnforced() {
         assertNull(WeChatPushConfig.validateAppId(""))
         assertNull(WeChatPushConfig.validateAppId("wx1234567890abcdef"))
         assertNotNull(WeChatPushConfig.validateAppId("bad_prefix_12345"))
@@ -20,12 +20,11 @@ class WeChatOfficialPushTest {
         assertNull(WeChatPushConfig.validateAppSecret("abcdef0123456789abcdef0123456789"))
         assertNotNull(WeChatPushConfig.validateAppSecret("short"))
 
-        val secret = "wx9f8e7d6c5b4a3210"
-        val mask = intArrayOf(0x41, 0xA9, 0x12, 0xEE, 0x57, 0x83, 0x0C, 0x7D)
-        val encoded = WeChatPushConfig.encodeObfuscatedSecret(secret, mask)
-        assertEquals(secret.length, encoded.size)
-        assertFalse(encoded[0] == 'w'.code && encoded[1] == 'x'.code)
-        assertEquals(secret, WeChatPushConfig.decodeObfuscatedSecret(mask, encoded))
+        // 公开安装包严禁内置任何开发者微信测试号凭据
+        assertEquals("", WeChatPushConfig.builtInAppId())
+        assertEquals("", WeChatPushConfig.builtInAppSecret())
+        assertFalse(WeChatPushConfig().isUsingBuiltInCredentials())
+        assertFalse(WeChatPushConfig().hasOfficialCredentials())
     }
 
     @Test

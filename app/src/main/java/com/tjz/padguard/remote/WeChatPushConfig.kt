@@ -1,6 +1,5 @@
 package com.tjz.padguard.remote
 
-import com.tjz.padguard.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -200,39 +199,9 @@ data class WeChatPushConfig(
     companion object {
         const val MAX_PARENTS = 10
 
-        private val cachedBuiltInAppId: String by lazy {
-            decodeObfuscatedSecret(BuildConfig.WECHAT_APPID_MASK, BuildConfig.WECHAT_APPID_DATA)
-        }
-
-        private val cachedBuiltInAppSecret: String by lazy {
-            decodeObfuscatedSecret(BuildConfig.WECHAT_SECRET_MASK, BuildConfig.WECHAT_SECRET_DATA)
-        }
-
-        fun builtInAppId(): String = cachedBuiltInAppId
-        fun builtInAppSecret(): String = cachedBuiltInAppSecret
-
-        fun decodeObfuscatedSecret(mask: IntArray, data: IntArray): String {
-            if (mask.isEmpty() || data.isEmpty()) return ""
-            val out = ByteArray(data.size)
-            for (i in data.indices) {
-                val m = mask[i % mask.size] and 0xFF
-                val salt = ((i * 31) + 73) and 0xFF
-                out[i] = ((data[i] xor m xor salt) and 0xFF).toByte()
-            }
-            return String(out, Charsets.UTF_8).trim()
-        }
-
-        fun encodeObfuscatedSecret(raw: String, mask: IntArray): IntArray {
-            val clean = raw.trim()
-            if (clean.isEmpty() || mask.isEmpty()) return IntArray(0)
-            val rawBytes = clean.toByteArray(Charsets.UTF_8)
-            return IntArray(rawBytes.size) { i ->
-                val b = rawBytes[i].toInt() and 0xFF
-                val m = mask[i % mask.size] and 0xFF
-                val salt = ((i * 31) + 73) and 0xFF
-                b xor m xor salt
-            }
-        }
+        /** 公开构建版零内置开发者微信凭据，统一由各家庭自助申请并在本机填入 */
+        fun builtInAppId(): String = ""
+        fun builtInAppSecret(): String = ""
 
         fun validateAppId(raw: String): String? {
             val t = raw.trim()

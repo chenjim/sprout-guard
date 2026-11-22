@@ -302,13 +302,10 @@ object WeChatPushUiHelper {
 
         fun refreshView() {
             val hasCreds = cfg.hasOfficialCredentials()
-            val credSource = when {
-                cfg.appId.isNotBlank() && cfg.appSecret.isNotBlank() ->
-                    "手动配置（${WeChatPushConfig.maskSecret(cfg.appId)}）"
-                cfg.isUsingBuiltInCredentials() ->
-                    "已由构建环境变量安全注入（XOR 混淆）"
-                else ->
-                    "未配置（点「配置测试号凭据」填 AppID/Secret，或展开下方 iLink 免配置扫码）"
+            val credSource = if (cfg.appId.isNotBlank() && cfg.appSecret.isNotBlank()) {
+                "已配置本机专属测试号（${WeChatPushConfig.maskSecret(cfg.appId)}）"
+            } else {
+                "未配置（点「配置测试号凭据」填入自己的 AppID/Secret，或展开下方 iLink 免配置扫码）"
             }
             tvStatusBanner.text = "当前状态：${cfg.statusSummary()}\n测试号凭据：$credSource"
             btnScanBind.text = if (hasCreds) {
@@ -988,10 +985,10 @@ object WeChatPushUiHelper {
             setPadding(dp(20), dp(14), dp(20), dp(8))
         }
         root.addView(TextView(activity).apply {
-            text = "1 分钟开通腾讯官方测试号（免认证、每日 10 万条免费）：\n" +
-                "1) 浏览器打开 mp.weixin.qq.com/debug/cgi-bin/sandbox?t=sandbox/login 微信扫码登录；\n" +
-                "2) 点「新增测试模板」，标题填「青芽守护提醒」，正文粘贴下方推荐模板；\n" +
-                "3) 将页面顶部的 appID 与 appsecret 填进下方（或填进 GitLab CI 变量自动混淆打包），模板 ID 留空自动识别。"
+            text = "1 分钟免费开通自己的腾讯官方测试号（免认证、每日 10 万条免费、凭据仅存本机）：\n" +
+                "1) 电脑或手机浏览器打开 mp.weixin.qq.com/debug/cgi-bin/sandbox?t=sandbox/login 微信扫码登录；\n" +
+                "2) 下滑到「模板消息接口」→ 点「新增测试模板」，标题填「青芽守护提醒」，正文粘贴下方推荐模板并保存；\n" +
+                "3) 将页面顶部的 appID 与 appsecret 粘贴到下方即可（模板 ID 留空自动识别）。"
             textSize = 12.5f
             setLineSpacing(dp(3).toFloat(), 1f)
             setTextColor(ContextCompat.getColor(activity, R.color.ink_secondary))
@@ -999,20 +996,12 @@ object WeChatPushUiHelper {
         })
 
         val etAppId = EditText(activity).apply {
-            hint = if (current.isUsingBuiltInCredentials()) {
-                "已内置构建注入的 AppID（留空即用内置）"
-            } else {
-                "微信测试号 AppID（wx 开头）"
-            }
+            hint = "微信测试号 AppID（wx 开头）"
             setText(current.appId)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         }
         val etAppSecret = EditText(activity).apply {
-            hint = if (current.isUsingBuiltInCredentials()) {
-                "已内置构建注入的 AppSecret（留空即用内置）"
-            } else {
-                "微信测试号 AppSecret"
-            }
+            hint = "微信测试号 AppSecret"
             setText(current.appSecret)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         }

@@ -1,5 +1,3 @@
-import java.security.MessageDigest
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -37,33 +35,6 @@ if (enableFixedSigning) {
     }
 }
 
-fun obfuscateSecretToBuildConfig(rawSecret: String, domainTag: String): Pair<String, String> {
-    val clean = rawSecret.trim()
-    if (clean.isEmpty()) return "new int[]{}" to "new int[]{}"
-    val rawBytes = clean.toByteArray(Charsets.UTF_8)
-    val digest = MessageDigest.getInstance("SHA-256")
-        .digest(("$domainTag:$clean").toByteArray(Charsets.UTF_8))
-    val maskBytes = digest.copyOfRange(0, 16)
-    val obfInts = IntArray(rawBytes.size) { i ->
-        val b = rawBytes[i].toInt() and 0xFF
-        val m = maskBytes[i % maskBytes.size].toInt() and 0xFF
-        val salt = ((i * 31) + 73) and 0xFF
-        b xor m xor salt
-    }
-    val maskLiteral = "new int[]{${maskBytes.joinToString(",") { b -> (b.toInt() and 0xFF).toString() }}}"
-    val dataLiteral = "new int[]{${obfInts.joinToString(",") { it.toString() }}}"
-    return maskLiteral to dataLiteral
-}
-
-val wechatSandboxAppIdObf = obfuscateSecretToBuildConfig(
-    System.getenv("WECHAT_SANDBOX_APP_ID") ?: "",
-    "SproutGuard-WxAppId-v1"
-)
-val wechatSandboxAppSecretObf = obfuscateSecretToBuildConfig(
-    System.getenv("WECHAT_SANDBOX_APP_SECRET") ?: "",
-    "SproutGuard-WxSecret-v1"
-)
-
 android {
     namespace = "com.tjz.padguard"
     compileSdk = 34
@@ -76,15 +47,8 @@ android {
         applicationId = "com.tjz.padguard"
         minSdk = 28
         targetSdk = 34
-        versionCode = 260
-        versionName = "3.30.4"
-
-        // 可选：通过 GitLab CI 受保护变量 WECHAT_SANDBOX_APP_ID / WECHAT_SANDBOX_APP_SECRET 安全注入
-        // 微信官方测试号凭据（编译期 XOR + 位置盐混淆，绝不提交明文到 Git）；未注入时可在 App 内手动填或使用 iLink Bot
-        buildConfigField("int[]", "WECHAT_APPID_MASK", wechatSandboxAppIdObf.first)
-        buildConfigField("int[]", "WECHAT_APPID_DATA", wechatSandboxAppIdObf.second)
-        buildConfigField("int[]", "WECHAT_SECRET_MASK", wechatSandboxAppSecretObf.first)
-        buildConfigField("int[]", "WECHAT_SECRET_DATA", wechatSandboxAppSecretObf.second)
+        versionCode = 261
+        versionName = "3.30.5"
 
         // 目标设备（小米平板 5 / 小米 MIX 2S / 小米平板 7 Pro）均为 64 位 ARM，仅打包 arm64-v8a
         ndk {
