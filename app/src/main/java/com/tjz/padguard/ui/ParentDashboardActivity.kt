@@ -1480,7 +1480,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 renderCurrentSection()
             }
         ) { advBody ->
-            addDrawerSubHeader(advBody, "跨分类总时长上限池（可选）")
+            addDrawerSubHeader(advBody, "跨分类总上限（可选）")
             val pools = store.getQuotaPools()
             val catMap = store.getCategoryMap()
             val states = store.getAllStates()
@@ -1491,7 +1491,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 val statusStr = if (pool.enabled) "今日已用 ${usedMin}/${pool.dailyLimitSec / 60} 分" else "已暂停"
                 addCardActionRow(
                     advBody,
-                    title = "${pool.name}（合计上限 ${pool.dailyLimitSec / 60} 分钟）",
+                    title = "${pool.name}（上限 ${pool.dailyLimitSec / 60} 分钟）",
                     subtitle = "包含分类：$catNames · $statusStr",
                     trailingText = if (pool.enabled) "已开启" else "未开启",
                     addTopDivider = idx > 0
@@ -1501,8 +1501,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 advBody,
-                title = "+ 新增跨分类总时长上限池",
-                subtitle = "例如：视频(30分) + 游戏(20分) 共享一个 40 分钟总上限池",
+                title = "添加总上限组合",
+                subtitle = "例如：视频 + 游戏合计每天最多 40 分钟",
                 showChevron = false,
                 addTopDivider = pools.isNotEmpty()
             ) {
@@ -1512,7 +1512,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             addDrawerSubHeader(advBody, "特殊情景管理", addTopDivider = true)
             addCardActionRow(
                 advBody,
-                title = "管理特殊情景列表",
+                title = "特殊情景方案",
                 subtitle = "自定义寒暑假、节假日居家、出行旅游等专属时间方案",
                 trailingText = "${store.getSpecialScenarios().size} 个情景"
             ) {
@@ -1522,8 +1522,8 @@ class ParentDashboardActivity : AppCompatActivity() {
                 val ovDesc = if (rewardOv == 0) "今日不限" else "今日限 ${rewardOv / 60} 分钟"
                 addCardActionRow(
                     advBody,
-                    title = "清除今日远程娱乐总限覆盖",
-                    subtitle = "当前生效临时覆盖：$ovDesc，点击恢复默认情景额度",
+                    title = "恢复今日默认限额",
+                    subtitle = "当前临时覆盖：$ovDesc，点击恢复默认情景额度",
                     destructive = true,
                     addTopDivider = true
                 ) {
@@ -1535,7 +1535,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
             }
 
-            addDrawerSubHeader(advBody, "常用预设档位维护", addTopDivider = true)
+            addDrawerSubHeader(advBody, "常用时长模板", addTopDivider = true)
             val presets = store.getTimePresets()
             presets.forEachIndexed { idx, p ->
                 val desc = if (p.isUnlimited) "不限时" else "单次 ${p.singleSessionLimitSec / 60} 分钟 / 强制休息 ${p.cooldownSec / 60} 分钟"
@@ -1550,7 +1550,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 advBody,
-                title = "+ 新增常用预设档位",
+                title = "添加时长模板",
                 showChevron = false,
                 addTopDivider = presets.isNotEmpty()
             ) {
@@ -1572,8 +1572,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         val remoteCard = createGroupedCard()
         addCardSwitchRow(
             remoteCard,
-            title = "开启手机远程控制",
-            subtitle = "启用局域网直连与公网加密双通道（默认关闭，需密码确认开启）",
+            title = "手机远程管理",
+            subtitle = "启用家里局域网与外出公网双通道，需密码确认开启",
             checked = remoteOn
         ) { checked ->
             if (checked) {
@@ -1642,11 +1642,11 @@ class ParentDashboardActivity : AppCompatActivity() {
         val wxCfg = store.getWeChatPushConfig()
         addCardActionRow(
             remoteCard,
-            title = "微信官方消息推送（扫码绑定）",
+            title = "微信消息通知",
             subtitle = if (wxCfg.isAnyPushChannelActive()) {
                 "已开启 · ${wxCfg.statusSummary()}"
             } else {
-                "直连腾讯官方接口 · 不装额外 App · 支持扫码绑定、孩子申请加时与晚间日报"
+                "接收孩子加时申请、安全告警与晚间日报"
             },
             trailingText = if (wxCfg.isAnyPushChannelActive()) "已开启" else "去绑定",
             addTopDivider = true
@@ -1715,32 +1715,32 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 advRemoteBody,
-                title = "公网远程强口令",
+                title = "远程访问口令",
                 subtitle = if (mqttCfg.hasHardenedPassphrase()) {
-                    "已启用 256-bit 密钥 + PBKDF2 15 万轮防穷举 + 非阻塞令牌桶限流"
+                    "12 位独立加密口令，用于手机远程登录"
                 } else {
-                    "首次扫码将自动生成 12 位随机强口令，也可手动自定义"
+                    "首次扫码将自动生成 12 位独立口令，也可手动自定义"
                 },
                 trailingText = if (mqttCfg.hasHardenedPassphrase()) "已加固" else "去设置",
                 addTopDivider = true
             ) {
                 requireHighRiskStepUp(
                     ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
-                    "修改或轮换公网远程强口令"
+                    "修改或轮换远程访问口令"
                 ) {
                     showMqttHardenedPassphraseDialog(mqttCfg)
                 }
             }
             addCardActionRow(
                 advRemoteBody,
-                title = "MQTT 节点与网址",
+                title = "远程服务器",
                 subtitle = "${mqttCfg.presetName} · ${mqttCfg.effectiveConsoleBaseUrl()}",
                 trailingText = "配置",
                 addTopDivider = true
             ) {
                 requireHighRiskStepUp(
                     ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
-                    "修改 MQTT 节点与网址"
+                    "修改远程服务器与控制台网址"
                 ) {
                     showMqttConfigDialog(mqttCfg)
                 }
@@ -1750,13 +1750,13 @@ class ParentDashboardActivity : AppCompatActivity() {
             val discoveredPeers = com.tjz.padguard.remote.LanNsdDiscoveryManager.listPeers()
             addCardActionRow(
                 advRemoteBody,
-                title = "局域网地址与附近设备",
+                title = "局域网直连",
                 subtitle = if (!store.lanRemoteEnabled) {
-                    "局域网远程当前未开启（默认关闭以收敛内网暴露面）"
+                    "同 Wi-Fi 下的本地直连地址（当前未开启）"
                 } else if (primaryIp != null) {
                     "http://$primaryIp:${store.lanRemotePort} · 同 Wi-Fi 已发现 ${discoveredPeers.size} 台"
                 } else {
-                    "暂未检测到局域网 IP，请确认已连接 Wi-Fi 或 Tailscale"
+                    "暂未检测到局域网 IP，请确认已连接 Wi-Fi"
                 },
                 trailingText = "查看",
                 addTopDivider = true
@@ -1821,9 +1821,9 @@ class ParentDashboardActivity : AppCompatActivity() {
         val hasStrongBio = com.tjz.padguard.security.ParentBiometricHelper.canUseStrongHardwareBiometric(this)
         addCardSwitchRow(
             secCard,
-            title = "家长硬件指纹免密（Class 3）",
+            title = "指纹解锁",
             subtitle = if (hasStrongBio) {
-                "优先调用硬件指纹（仅认指纹，不走系统锁屏密码），失败自动回退青芽密码"
+                "仅认设备硬件指纹，失败自动回退家长密码"
             } else {
                 com.tjz.padguard.security.ParentBiometricHelper.describeAvailability(this)
             },
@@ -1847,16 +1847,16 @@ class ParentDashboardActivity : AppCompatActivity() {
         if (com.tjz.padguard.BuildConfig.FACE_EDITION_ENABLED) {
             addCardSwitchRow(
                 secCard,
-                title = "家长卷积刷脸免密（MobileFaceNet）",
+                title = "人脸解锁",
                 subtitle = when {
                     profiles.isEmpty() && faceStore.hasLegacyHogProfiles() ->
-                        "已升级为 MobileFaceNet 192 维卷积模型 + 随机动作活体，旧版 2D 特征已失效，请重新录入"
+                        "人脸引擎已升级，旧版人脸数据已失效，请重新录入"
                     profiles.isEmpty() ->
-                        "离线卷积神经网络 + 随机转头/眨眼活体 + 息屏即关 + 连错 2 次冻结 30 分钟"
+                        "离线活体识别，防照片与防误认；连错 2 次锁定 30 分钟"
                     faceStore.isTemporarilyLockedOut() ->
-                        "连续 2 次刷脸失败冻结中（剩约 ${(faceStore.remainingLockoutSec() + 59) / 60} 分钟）"
+                        "连续 2 次刷脸失败锁定中（剩约 ${(faceStore.remainingLockoutSec() + 59) / 60} 分钟）"
                     else ->
-                        "已录入 ${profiles.size} 位家长 · 随机动作活体 · 严格度：${faceStore.describeThreshold()}"
+                        "已录入 ${profiles.size} 位家长 · 活体识别 · 严格度：${faceStore.describeThreshold()}"
                 },
                 checked = faceStore.faceUnlockEnabled && profiles.isNotEmpty(),
                 addTopDivider = true
@@ -1865,7 +1865,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     renderCurrentSection()
                     requireHighRiskStepUp(
                         ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                        "录入家长卷积人脸"
+                        "录入家长人脸"
                     ) {
                         showAddParentFaceDialog()
                     }
@@ -1873,8 +1873,8 @@ class ParentDashboardActivity : AppCompatActivity() {
                     faceStore.faceUnlockEnabled = checked
                     AuditLogStore.get(this).logEvent(
                         AuditEventType.POLICY_CHANGE,
-                        if (checked) "开启家长卷积刷脸免密" else "关闭家长卷积刷脸免密",
-                        "MobileFaceNet 192D + 随机动作活体"
+                        if (checked) "开启家长人脸解锁" else "关闭家长人脸解锁",
+                        "离线活体识别"
                     )
                     renderCurrentSection()
                 }
@@ -1883,7 +1883,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 addCardActionRow(
                     secCard,
                     title = "👤 ${fp.name}",
-                    subtitle = "MobileFaceNet 192 维卷积特征 · 已采集 ${fp.templates.size} 帧",
+                    subtitle = "离线人脸档案 · 已采集 ${fp.templates.size} 组样本",
                     trailingText = "管理",
                     addTopDivider = true
                 ) {
@@ -1897,14 +1897,14 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 secCard,
-                title = if (profiles.isEmpty()) "录入家长卷积人脸" else "+ 添加其他家长人脸",
-                subtitle = "100% 离线提取 192 维骨相向量（不存原图），配合随机动作活体防照片与防偷刷",
+                title = if (profiles.isEmpty()) "录入家长人脸" else "添加家长人脸",
+                subtitle = "仅保存在本机不存原图，验证时需配合转头/眨眼",
                 trailingText = if (profiles.isEmpty()) "去录入" else "共 ${profiles.size} 位",
                 addTopDivider = true
             ) {
                 requireHighRiskStepUp(
                     ParentAuthSessionManager.HighRiskAction.MANAGE_PARENT_FACE,
-                    "录入家长卷积人脸"
+                    "录入家长人脸"
                 ) {
                     showAddParentFaceDialog()
                 }
@@ -1912,14 +1912,14 @@ class ParentDashboardActivity : AppCompatActivity() {
             if (profiles.isNotEmpty()) {
                 addCardActionRow(
                     secCard,
-                    title = "卷积识别严格度",
-                    subtitle = "当前：${faceStore.describeThreshold()}（阈值 ${(faceStore.matchThreshold * 100).toInt()}%，严格模式更防亲属误识）",
+                    title = "识别严格度",
+                    subtitle = "当前：${faceStore.describeThreshold()}（调高可进一步防止亲属误认）",
                     trailingText = faceStore.describeThreshold(),
                     addTopDivider = true
                 ) {
-                    val opts = arrayOf("严格（78%，推荐防亲属误识）", "标准（74%，平衡体验与安全）", "宽松（68%，暗光更易通过）")
+                    val opts = arrayOf("严格（推荐，更防亲属误认）", "标准（平衡速度与安全）", "宽松（暗光更易通过）")
                     AlertDialog.Builder(this)
-                        .setTitle("选择 MobileFaceNet 识别严格度")
+                        .setTitle("选择人脸识别严格度")
                         .setItems(opts) { _, which ->
                             faceStore.matchThreshold = when (which) {
                                 0 -> ParentFaceStore.THRESHOLD_STRICT
@@ -1935,22 +1935,22 @@ class ParentDashboardActivity : AppCompatActivity() {
         } else {
             addCardActionRow(
                 secCard,
-                title = "家长卷积刷脸免密（MobileFaceNet）",
-                subtitle = "当前为轻量版（不含人脸模型与相机组件）· 点击应用内下载升级为人脸版（约 17 MB，无损保留配置与 Device Owner）",
+                title = "人脸解锁",
+                subtitle = "轻量版不含人脸模块，点击应用内升级为人脸版（无损保留配置）",
                 trailingText = "需人脸版",
                 addTopDivider = true
             ) {
-                showUpgradeToFaceEditionDialog("家长卷积刷脸免密")
+                showUpgradeToFaceEditionDialog("人脸解锁")
             }
         }
         val secQConfigured = store.isSecurityQuestionsConfigured()
         addCardActionRow(
             secCard,
-            title = "忘记密码找回",
+            title = "密保问题",
             subtitle = if (secQConfigured) {
-                "已设置 2 道成人专属安全问题"
+                "已设 2 道密保问题，用于忘记家长密码时重置"
             } else {
-                "配置 2 道只有大人知道的安全问题；无后门模式必填"
+                "设置 2 道仅大人知晓的密保问题；无后门防破解必填"
             },
             trailingText = if (secQConfigured) "已设置" else "去设置",
             addTopDivider = true
@@ -2006,17 +2006,17 @@ class ParentDashboardActivity : AppCompatActivity() {
             val multiChildOn = store.multiChildModeEnabled
             val renMin = store.multiChildRenewalMinutes
             val catLookup = store.getCategoryMap()
-            addSectionHeader("多孩子独立计时 · 实验性 Beta")
+            addSectionHeader("多孩子管理")
             val childCard = createGroupedCard()
             addCardSwitchRow(
                 childCard,
-                title = "开启多孩子人脸独立计时",
+                title = "多孩子分账计时",
                 subtitle = when {
-                    !multiChildOn -> "实验性 Beta · 仅供多孩共用设备按需开启，单孩家庭保持关闭即可（零额外耗电与打扰）"
-                    childProfiles.isEmpty() -> "已开启（Beta）· 请点击下方录入至少 1 位孩子人脸后正式生效"
+                    !multiChildOn -> "通过人脸区分不同孩子，各自独立统计时长与限额（单孩家庭保持关闭即可）"
+                    childProfiles.isEmpty() -> "已开启 · 请点击下方录入至少 1 位孩子人脸后生效"
                     else -> {
-                        val renLabel = if (renMin <= 0) "息屏 15 秒重刷" else "每 ${renMin} 分钟眨眼复核 + 息屏 15 秒重刷"
-                        "Beta 运行中（共 ${childProfiles.size} 位孩子）· $renLabel"
+                        val renLabel = if (renMin <= 0) "息屏 15 秒重刷" else "每 ${renMin} 分钟复核 + 息屏 15 秒重刷"
+                        "运行中（共 ${childProfiles.size} 位孩子）· $renLabel"
                     }
                 },
                 checked = multiChildOn,
@@ -2052,8 +2052,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             if (multiChildOn || childProfiles.isNotEmpty()) {
                 addCardActionRow(
                     childCard,
-                    title = "连续使用自动复核",
-                    subtitle = "防中途不锁屏递给其他孩子代玩（短按电源键息屏不会重置复核计时）",
+                    title = "防代玩复核",
+                    subtitle = "防止中途不锁屏递给其他孩子玩，到点自动重刷",
                     trailingText = if (renMin <= 0) "仅息屏重刷" else "每 ${renMin} 分钟",
                     addTopDivider = true
                 ) {
@@ -2104,22 +2104,22 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
             }
         } else {
-            addSectionHeader("多孩子独立计时 · 实验性 Beta")
+            addSectionHeader("多孩子管理")
             val childCard = createGroupedCard()
             addCardActionRow(
                 childCard,
-                title = "开启多孩子人脸独立计时",
-                subtitle = "实验性 Beta · 需人脸识别区分不同孩子并独立分账计时，点击应用内下载升级人脸版",
+                title = "多孩子分账计时",
+                subtitle = "需人脸识别区分不同孩子并独立分账计时，点击应用内升级为人脸版",
                 trailingText = "需人脸版"
             ) {
-                showUpgradeToFaceEditionDialog("多孩子人脸独立计时")
+                showUpgradeToFaceEditionDialog("多孩子分账计时")
             }
         }
 
         addSectionHeader("高级安全与急救")
         addCollapsibleDrawer(
             title = "高级安全与急救",
-            subtitle = "离线 6 位口令、无后门防破解、逃生页与解除 Device Owner",
+            subtitle = "离线动态口令、无后门防破解、紧急逃生与解除深度守护",
             expanded = showAdvancedSecurity,
             onToggle = {
                 showAdvancedSecurity = !showAdvancedSecurity
@@ -2128,8 +2128,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         ) { advSecBody ->
             addCardActionRow(
                 advSecBody,
-                title = "离线 6 位口令密钥",
-                subtitle = "查看 16 位密钥与 5 分钟实时离线口令",
+                title = "离线动态口令",
+                subtitle = "无网时用 6 位动态码临时放行或调整限额",
                 addTopDivider = false
             ) {
                 requireHighRiskStepUp(
@@ -2141,8 +2141,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 advSecBody,
-                title = "导出离线口令网页",
-                subtitle = "无网时可在家长手机本地生成临时口令 (.html)",
+                title = "离线口令工具",
+                subtitle = "导出单页网页到家长手机，断网也能生成动态码",
                 trailingText = "导出",
                 addTopDivider = true
             ) {
@@ -2155,8 +2155,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardSwitchRow(
                 advSecBody,
-                title = "极致防破解模式",
-                subtitle = "无后门：锁定态禁用 USB 调试与外接存储，开启前须设安全问题",
+                title = "无后门防破解",
+                subtitle = "锁定时禁用 USB 调试与外接存储，开启前需先设密保",
                 checked = store.strictAntiBypassEnabled,
                 addTopDivider = true
             ) { checked ->
@@ -2212,7 +2212,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
             addCardActionRow(
                 advSecBody,
-                title = "双音量键紧急逃生",
+                title = "紧急逃生入口",
                 subtitle = "任意界面同时长按音量上下 5 秒或连续崩溃 3 次，自动弹出急救页",
                 trailingText = "测试",
                 addTopDivider = true
@@ -2222,8 +2222,8 @@ class ParentDashboardActivity : AppCompatActivity() {
             if (isDo) {
                 addCardActionRow(
                     advSecBody,
-                    title = "解除 Device Owner",
-                    subtitle = "高危：清除 ADB 授权以允许卸载，之后须重连电脑激活",
+                    title = "解除深度守护",
+                    subtitle = "解除系统级管理权限（Device Owner）以允许卸载，之后须重连电脑激活",
                     destructive = true,
                     addTopDivider = true
                 ) {
@@ -2375,8 +2375,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         addCardActionRow(
             gestureCard,
-            title = "检查更新与静默升级",
-            subtitle = if (isDo) "Device Owner 已就绪，支持零弹窗后台自动升级" else "未激活 Device Owner，升级时将弹出系统安装页",
+            title = "检查更新",
+            subtitle = if (isDo) "已就绪后台自动静默升级（Device Owner）" else "未激活深度守护，升级时将弹出系统安装页",
             trailingText = "v$verName ($verCode)",
             addTopDivider = true
         ) {
@@ -2387,8 +2387,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         val sysCard = createGroupedCard()
         addCardActionRow(
             sysCard,
-            title = "Device Owner 权限",
-            subtitle = if (isDo) "已激活，支持锁定桌面、防卸载与静默更新" else "未激活，连电脑执行 activate_device_owner.sh 激活",
+            title = "深度守护权限",
+            subtitle = if (isDo) "已激活（Device Owner），支持锁桌面、防卸载与静默更新" else "未激活，连电脑执行激活脚本开启（Device Owner）",
             trailingText = if (isDo) "已激活" else "未激活",
             showChevron = false
         ) {}
@@ -3260,9 +3260,9 @@ class ParentDashboardActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("需要升级至「人脸版」")
             .setMessage(
-                "「$featureName」需要内置 MobileFaceNet 深度学习人脸与相机组件，当前安装的「轻量版 (lite)」不包含该模块。\n\n" +
-                    "点击下方按钮可在应用内直接下载并升级为「人脸版 (face)」（约 17 MB）：\n" +
-                    "• 同包名同签名，100% 保留现有白名单、策略与 Device Owner 权限\n" +
+                "「$featureName」需要内置离线人脸识别与相机组件，当前安装的「轻量版」不包含该模块。\n\n" +
+                    "点击下方按钮可在应用内直接下载并升级为「人脸版」（约 17 MB）：\n" +
+                    "• 同包名同签名，100% 保留现有白名单、策略与深度守护权限\n" +
                     "$installHint\n" +
                     "• 升级后后续 OTA 更新将自动跟随人脸版通道"
             )

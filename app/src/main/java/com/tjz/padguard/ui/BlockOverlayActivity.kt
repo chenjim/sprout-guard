@@ -288,7 +288,7 @@ class BlockOverlayActivity : AppCompatActivity() {
         ) {
             com.tjz.padguard.security.ParentBiometricHelper.authenticateStrongBiometric(
                 activity = this,
-                title = "家长硬件指纹验证",
+                title = "验证家长指纹",
                 subtitle = "操作：$purpose",
                 onSuccess = {
                     AuditLogStore.get(this).logEvent(

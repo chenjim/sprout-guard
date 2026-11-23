@@ -18,7 +18,7 @@ class FaceAuthActivity : AppCompatActivity() {
             MODE_VERIFY -> setResult(RESULT_FALLBACK_PIN)
             MODE_CHILD_IDENTIFY -> setResult(RESULT_FALLBACK_PARENT_ASSIST)
             else -> {
-                Toast.makeText(this, "当前为普通轻量版，不含人脸识别模块；如需刷脸请安装卷积人脸版", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "当前为轻量版，不含人脸识别功能；请在家长设置中升级为人脸版", Toast.LENGTH_LONG).show()
                 setResult(RESULT_CANCELED)
             }
         }

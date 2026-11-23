@@ -1,18 +1,18 @@
 package com.tjz.padguard.ui
 
+import android.animation.ObjectAnimator
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PinVerifyOutcome
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.remote.WeChatOfficialPushClient
@@ -27,10 +28,9 @@ import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.security.SecurityQuestionManager
 
 /**
- * 家长「安全问题」设置与忘记密码找回弹窗（VULN-12 加固版）：
- * - 支持 6 道预设成人问题 + 家长完全自定义问题题干；
- * - 答案最小长度提升至 4 个非空字符；
- * - 连错采用阶梯退避锁定（5 分钟 → 30 分钟），并在锁定及重置成功时主动发送微信安全告警。
+ * Apple iOS / iPadOS 风格家长「密保问题」设置与找回密码弹窗：
+ * - 手机端底部 Bottom Sheet（带顶部拖拽条），平板端居中圆角卡片，全量适配深色模式；
+ * - 用圆角分组卡片 + 题目选择行替代原生 Spinner，底部采用全宽品牌蓝主按钮与抖动报错反馈。
  */
 object SecurityQuestionDialog {
 
@@ -43,16 +43,101 @@ object SecurityQuestionDialog {
     ) {
         val density = context.resources.displayMetrics.density
         fun dp(v: Int) = (v * density + 0.5f).toInt()
-        val inkSecondary = ContextCompat.getColor(context, R.color.ink_secondary)
-        val errRed = ContextCompat.getColor(context, R.color.apple_red)
+        val isPhone = OemCompatibility.isPhone(context)
+
+        val colorCard = ContextCompat.getColor(context, R.color.bg_card)
+        val colorCanvas = ContextCompat.getColor(context, R.color.bg_canvas)
+        val colorInkPrimary = ContextCompat.getColor(context, R.color.ink_primary)
+        val colorInkSecondary = ContextCompat.getColor(context, R.color.ink_secondary)
+        val colorInkMuted = ContextCompat.getColor(context, R.color.ink_muted)
+        val colorBrand = ContextCompat.getColor(context, R.color.brand_primary)
+        val colorTrack = ContextCompat.getColor(context, R.color.bg_segment_track)
+        val colorDivider = ContextCompat.getColor(context, R.color.divider_line)
+        val colorRed = ContextCompat.getColor(context, R.color.apple_red)
 
         val questions = SecurityQuestionManager.PRESET_QUESTIONS
         val customOptionIdx = questions.size
-        val labels = questions.map { it.question } + "自定义安全问题（自行填写题干）"
+        val optionLabels = (questions.map { it.question } + "自定义问题（自行填写）").toTypedArray()
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(14), dp(20), dp(8))
+            background = GradientDrawable().apply {
+                if (isPhone) {
+                    val r = dp(26).toFloat()
+                    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                } else {
+                    cornerRadius = dp(22).toFloat()
+                }
+                setColor(colorCard)
+            }
+            if (isPhone) {
+                setPadding(0, dp(10), 0, dp(22))
+            } else {
+                setPadding(0, dp(16), 0, dp(18))
+            }
+        }
+
+        if (isPhone) {
+            root.addView(View(context).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(colorTrack)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(10)
+                }
+            })
+        }
+
+        val dialog = AlertDialog.Builder(context).setView(root).create()
+
+        // 顶部标题栏
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(2), dp(16), dp(12))
+        }
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(context).apply {
+            text = "设置密保问题"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colorInkPrimary)
+        })
+        titleCol.addView(TextView(context).apply {
+            text = "用于忘记家长密码时重置，仅加密保存在本机"
+            textSize = 12f
+            setTextColor(colorInkMuted)
+            setPadding(0, dp(2), 0, 0)
+        })
+        header.addView(titleCol)
+        header.addView(TextView(context).apply {
+            text = "✕"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(colorInkSecondary)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(colorTrack)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+            setOnClickListener { dialog.dismiss() }
+        })
+        root.addView(header)
+
+        root.addView(View(context).apply {
+            setBackgroundColor(colorDivider)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        })
+
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(6))
         }
 
         if (!mandatoryReason.isNullOrBlank()) {
@@ -60,8 +145,8 @@ object SecurityQuestionDialog {
                 orientation = LinearLayout.VERTICAL
                 background = GradientDrawable().apply {
                     cornerRadius = dp(12).toFloat()
-                    setColor(Color.parseColor("#FDECEB"))
-                    setStroke(dp(1), errRed)
+                    setColor(Color.argb(26, Color.red(colorRed), Color.green(colorRed), Color.blue(colorRed)))
+                    setStroke(dp(1), colorRed)
                 }
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(
@@ -72,20 +157,10 @@ object SecurityQuestionDialog {
             banner.addView(TextView(context).apply {
                 text = mandatoryReason
                 textSize = 12.5f
-                setTextColor(errRed)
+                setTextColor(colorRed)
             })
-            root.addView(banner)
+            body.addView(banner)
         }
-
-        root.addView(TextView(context).apply {
-            text = "请设置 2 道仅大人知晓的私密问题（支持自定义题干；每题答案至少 ${SecurityQuestionManager.MIN_ANSWER_LENGTH} 个字符，仅做加盐哈希存储）。"
-            textSize = 12.5f
-            setTextColor(inkSecondary)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-        })
 
         val existing = store.getSecurityQuestions()
         fun initialIndexFor(slot: Int, fallback: Int): Int {
@@ -94,46 +169,115 @@ object SecurityQuestionDialog {
             val found = questions.indexOfFirst { it.id == item.questionId }
             return if (found >= 0) found else fallback
         }
-        val idx1 = initialIndexFor(0, 0)
-        val idx2Raw = initialIndexFor(1, 1)
-        val idx2 = if (idx2Raw != customOptionIdx && idx2Raw == idx1) (if (idx1 == 0) 1 else 0) else idx2Raw
+        val selectedIndices = intArrayOf(
+            initialIndexFor(0, 0),
+            run {
+                val i1 = initialIndexFor(0, 0)
+                val i2Raw = initialIndexFor(1, 1)
+                if (i2Raw != customOptionIdx && i2Raw == i1) (if (i1 == 0) 1 else 0) else i2Raw
+            }
+        )
 
-        val adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, labels)
-
-        fun addQuestionBlock(slotNum: Int, initIdx: Int, initCustomText: String): Triple<Spinner, EditText, EditText> {
-            root.addView(TextView(context).apply {
-                text = "安全问题 $slotNum"
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-            })
-            val sp = Spinner(context).apply {
-                this.adapter = adapter
-                setSelection(initIdx)
-            }
-            val etCustomQ = EditText(context).apply {
-                hint = "输入自定义问题题干（至少 ${SecurityQuestionManager.MIN_CUSTOM_QUESTION_LENGTH} 个字）"
-                textSize = 14f
-                setText(initCustomText)
-                visibility = if (initIdx == customOptionIdx) View.VISIBLE else View.GONE
-            }
-            sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    etCustomQ.visibility = if (position == customOptionIdx) View.VISIBLE else View.GONE
-                }
-                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-            }
-            val etAns = EditText(context).apply {
-                hint = "输入问题 $slotNum 的答案（至少 ${SecurityQuestionManager.MIN_ANSWER_LENGTH} 个字符）"
+        fun buildStyledInput(hintText: String, initialValue: String = ""): EditText {
+            return EditText(context).apply {
+                hint = hintText
+                setText(initialValue)
                 textSize = 14.5f
+                setTextColor(colorInkPrimary)
+                setHintTextColor(colorInkMuted)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(colorCard)
+                    setStroke(dp(1), colorDivider)
+                }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = if (slotNum == 1) dp(14) else dp(4) }
+                )
             }
-            root.addView(sp)
-            root.addView(etCustomQ)
-            root.addView(etAns)
-            return Triple(sp, etCustomQ, etAns)
+        }
+
+        fun addQuestionCard(slotIdx: Int, initCustomText: String): Pair<EditText, EditText> {
+            val slotNum = slotIdx + 1
+            val groupCard = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(colorCanvas)
+                }
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+
+            groupCard.addView(TextView(context).apply {
+                text = "密保问题 $slotNum"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(colorInkMuted)
+                setPadding(dp(2), 0, 0, dp(6))
+            })
+
+            val tvSelectedQ = TextView(context).apply {
+                text = optionLabels[selectedIndices[slotIdx]]
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(colorInkPrimary)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val etCustomQ = buildStyledInput(
+                "输入自定义问题（至少 ${SecurityQuestionManager.MIN_CUSTOM_QUESTION_LENGTH} 个字）",
+                initCustomText
+            ).apply {
+                (layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
+                visibility = if (selectedIndices[slotIdx] == customOptionIdx) View.VISIBLE else View.GONE
+            }
+
+            val pickerRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(colorCard)
+                    setStroke(dp(1), colorDivider)
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    AlertDialog.Builder(context)
+                        .setTitle("选择密保问题 $slotNum")
+                        .setSingleChoiceItems(optionLabels, selectedIndices[slotIdx]) { dlg, which ->
+                            selectedIndices[slotIdx] = which
+                            tvSelectedQ.text = optionLabels[which]
+                            etCustomQ.visibility = if (which == customOptionIdx) View.VISIBLE else View.GONE
+                            if (which == customOptionIdx) etCustomQ.requestFocus()
+                            dlg.dismiss()
+                        }
+                        .setNegativeButton("取消", null)
+                        .show()
+                }
+            }
+            pickerRow.addView(tvSelectedQ)
+            pickerRow.addView(TextView(context).apply {
+                text = "更换 ▾"
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(colorBrand)
+                setPadding(dp(8), 0, 0, 0)
+            })
+            groupCard.addView(pickerRow)
+            groupCard.addView(etCustomQ)
+
+            val etAns = buildStyledInput("输入答案（至少 ${SecurityQuestionManager.MIN_ANSWER_LENGTH} 个字符，不区分大小写）").apply {
+                (layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
+            }
+            groupCard.addView(etAns)
+            body.addView(groupCard)
+            return etCustomQ to etAns
         }
 
         val initCustom1 = existing.getOrNull(0)
@@ -143,35 +287,53 @@ object SecurityQuestionDialog {
             ?.takeIf { it.questionId.startsWith(SecurityQuestionManager.CUSTOM_QUESTION_PREFIX) }
             ?.questionText.orEmpty()
 
-        val (sp1, etCustom1, et1) = addQuestionBlock(1, idx1, initCustom1)
-        val (sp2, etCustom2, et2) = addQuestionBlock(2, idx2, initCustom2)
+        val (etCustom1, et1) = addQuestionCard(0, initCustom1)
+        val (etCustom2, et2) = addQuestionCard(1, initCustom2)
 
         val tvError = TextView(context).apply {
             text = ""
             textSize = 12.5f
-            setTextColor(errRed)
+            setTextColor(colorRed)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            ).apply { bottomMargin = dp(8) }
+            visibility = View.GONE
         }
-        root.addView(tvError)
+        body.addView(tvError)
 
-        val dialog = AlertDialog.Builder(context)
-            .setTitle("设置忘记密码安全问题")
-            .setView(ScrollView(context).apply { addView(root) })
-            .setPositiveButton("保存安全问题", null)
-            .setNegativeButton("取消", null)
-            .create()
+        fun showInlineError(msg: String) {
+            tvError.text = msg
+            tvError.visibility = View.VISIBLE
+            ObjectAnimator.ofFloat(
+                tvError,
+                "translationX",
+                0f, -dp(8).toFloat(), dp(8).toFloat(), -dp(4).toFloat(), dp(4).toFloat(), 0f
+            ).apply { duration = 260L; start() }
+        }
 
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val p1 = sp1.selectedItemPosition
-                val p2 = sp2.selectedItemPosition
+        val btnSave = TextView(context).apply {
+            text = "保存密保问题"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(colorBrand)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                val p1 = selectedIndices[0]
+                val p2 = selectedIndices[1]
                 val (qid1, qtext1) = if (p1 == customOptionIdx) {
                     val customErr = SecurityQuestionManager.validateCustomQuestionText(etCustom1.text?.toString().orEmpty())
                     if (customErr != null) {
-                        tvError.text = "问题 1：$customErr"
+                        showInlineError("问题 1：$customErr")
                         return@setOnClickListener
                     }
                     "${SecurityQuestionManager.CUSTOM_QUESTION_PREFIX}1" to etCustom1.text.toString().trim()
@@ -181,7 +343,7 @@ object SecurityQuestionDialog {
                 val (qid2, qtext2) = if (p2 == customOptionIdx) {
                     val customErr = SecurityQuestionManager.validateCustomQuestionText(etCustom2.text?.toString().orEmpty())
                     if (customErr != null) {
-                        tvError.text = "问题 2：$customErr"
+                        showInlineError("问题 2：$customErr")
                         return@setOnClickListener
                     }
                     "${SecurityQuestionManager.CUSTOM_QUESTION_PREFIX}2" to etCustom2.text.toString().trim()
@@ -190,17 +352,17 @@ object SecurityQuestionDialog {
                 }
 
                 if (qtext1.equals(qtext2, ignoreCase = true)) {
-                    tvError.text = "请设置 2 道不同的安全问题"
+                    showInlineError("请设置 2 道不同的密保问题")
                     return@setOnClickListener
                 }
                 val err1 = SecurityQuestionManager.validateAnswerCandidate(et1.text?.toString().orEmpty())
                 if (err1 != null) {
-                    tvError.text = err1
+                    showInlineError("问题 1：$err1")
                     return@setOnClickListener
                 }
                 val err2 = SecurityQuestionManager.validateAnswerCandidate(et2.text?.toString().orEmpty())
                 if (err2 != null) {
-                    tvError.text = err2
+                    showInlineError("问题 2：$err2")
                     return@setOnClickListener
                 }
                 if (requireStepUpConsume) {
@@ -226,15 +388,36 @@ object SecurityQuestionDialog {
                 store.saveSecurityQuestions(entries)
                 AuditLogStore.get(context).logEvent(
                     AuditEventType.POLICY_CHANGE,
-                    "配置家长安全问题（2 题）",
-                    "已保存高熵加密安全问题，可用于忘记密码找回"
+                    "配置家长密保问题（2 题）",
+                    "已保存加密密保问题，可用于忘记密码找回"
                 )
                 dialog.dismiss()
-                Toast.makeText(context, "安全问题已保存（仅加密存储哈希）", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "密保问题已保存", Toast.LENGTH_SHORT).show()
                 onSaved()
             }
         }
+        body.addView(btnSave)
+
+        root.addView(ScrollView(context).apply {
+            addView(body)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        })
+
         dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.35f)
+            if (isPhone) {
+                setGravity(Gravity.BOTTOM)
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            } else {
+                val widthPx = minOf(dp(420), (context.resources.displayMetrics.widthPixels * 0.92f).toInt())
+                setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        }
     }
 
     fun showRecoveryDialog(
@@ -245,8 +428,8 @@ object SecurityQuestionDialog {
         val entries = store.getSecurityQuestions()
         if (entries.size < SecurityQuestionManager.REQUIRED_QUESTION_COUNT) {
             AlertDialog.Builder(context)
-                .setTitle("尚未设置安全问题")
-                .setMessage("本设备尚未配置忘记密码安全问题。\n\n如果您已录入家长人脸，可优先使用刷脸进入管理台后再操作。")
+                .setTitle("尚未设置密保问题")
+                .setMessage("本设备尚未配置密保问题。\n\n如果您已开启指纹或人脸解锁，可先验证进入家长管理台后再重新设置。")
                 .setPositiveButton("知道了", null)
                 .show()
             return
@@ -254,68 +437,202 @@ object SecurityQuestionDialog {
 
         val density = context.resources.displayMetrics.density
         fun dp(v: Int) = (v * density + 0.5f).toInt()
-        val errRed = ContextCompat.getColor(context, R.color.apple_red)
-        val inkPrimary = ContextCompat.getColor(context, R.color.ink_primary)
+        val isPhone = OemCompatibility.isPhone(context)
+
+        val colorCard = ContextCompat.getColor(context, R.color.bg_card)
+        val colorCanvas = ContextCompat.getColor(context, R.color.bg_canvas)
+        val colorInkPrimary = ContextCompat.getColor(context, R.color.ink_primary)
+        val colorInkSecondary = ContextCompat.getColor(context, R.color.ink_secondary)
+        val colorInkMuted = ContextCompat.getColor(context, R.color.ink_muted)
+        val colorBrand = ContextCompat.getColor(context, R.color.brand_primary)
+        val colorTrack = ContextCompat.getColor(context, R.color.bg_segment_track)
+        val colorDivider = ContextCompat.getColor(context, R.color.divider_line)
+        val colorRed = ContextCompat.getColor(context, R.color.apple_red)
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(14), dp(20), dp(8))
+            background = GradientDrawable().apply {
+                if (isPhone) {
+                    val r = dp(26).toFloat()
+                    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                } else {
+                    cornerRadius = dp(22).toFloat()
+                }
+                setColor(colorCard)
+            }
+            if (isPhone) {
+                setPadding(0, dp(10), 0, dp(22))
+            } else {
+                setPadding(0, dp(16), 0, dp(18))
+            }
+        }
+
+        if (isPhone) {
+            root.addView(View(context).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(colorTrack)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(10)
+                }
+            })
+        }
+
+        val dialog = AlertDialog.Builder(context).setView(root).create()
+
+        // 顶部标题栏
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(2), dp(16), dp(12))
+        }
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(context).apply {
+            text = "密保找回密码"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colorInkPrimary)
+        })
+        titleCol.addView(TextView(context).apply {
+            text = "回答以下 2 道密保问题以重置家长密码"
+            textSize = 12f
+            setTextColor(colorInkMuted)
+            setPadding(0, dp(2), 0, 0)
+        })
+        header.addView(titleCol)
+        header.addView(TextView(context).apply {
+            text = "✕"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(colorInkSecondary)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(colorTrack)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+            setOnClickListener { dialog.dismiss() }
+        })
+        root.addView(header)
+
+        root.addView(View(context).apply {
+            setBackgroundColor(colorDivider)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        })
+
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(6))
         }
 
         val inputs = mutableListOf<EditText>()
         entries.forEachIndexed { idx, entry ->
-            root.addView(TextView(context).apply {
-                text = "问题 ${idx + 1}：${entry.questionText}"
-                textSize = 13.5f
+            val qCard = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(colorCanvas)
+                }
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+            qCard.addView(TextView(context).apply {
+                text = "问题 ${idx + 1}"
+                textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(inkPrimary)
-                setPadding(0, if (idx > 0) dp(12) else 0, 0, dp(4))
+                setTextColor(colorInkMuted)
+            })
+            qCard.addView(TextView(context).apply {
+                text = entry.questionText
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(colorInkPrimary)
+                setPadding(0, dp(3), 0, dp(8))
             })
             val et = EditText(context).apply {
-                hint = "请输入答案（忽略空格与大小写）"
+                hint = "输入答案（忽略空格与大小写）"
                 textSize = 14.5f
+                setTextColor(colorInkPrimary)
+                setHintTextColor(colorInkMuted)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(colorCard)
+                    setStroke(dp(1), colorDivider)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
             }
             inputs.add(et)
-            root.addView(et)
+            qCard.addView(et)
+            body.addView(qCard)
         }
 
         val tvError = TextView(context).apply {
             text = ""
             textSize = 12.5f
-            setTextColor(errRed)
+            setTextColor(colorRed)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            ).apply { bottomMargin = dp(8) }
+            visibility = View.GONE
         }
-        root.addView(tvError)
+        body.addView(tvError)
 
-        val dialog = AlertDialog.Builder(context)
-            .setTitle("通过安全问题找回密码")
-            .setView(ScrollView(context).apply { addView(root) })
-            .setPositiveButton("验证并重置密码", null)
-            .setNegativeButton("取消", null)
-            .create()
+        fun showInlineError(msg: String) {
+            tvError.text = msg
+            tvError.visibility = View.VISIBLE
+            ObjectAnimator.ofFloat(
+                tvError,
+                "translationX",
+                0f, -dp(8).toFloat(), dp(8).toFloat(), -dp(4).toFloat(), dp(4).toFloat(), 0f
+            ).apply { duration = 260L; start() }
+        }
 
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val btnVerify = TextView(context).apply {
+            text = "验证并重置密码"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(colorBrand)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
                 val answers = inputs.map { it.text?.toString().orEmpty() }
                 if (answers.any { it.trim().isEmpty() }) {
-                    tvError.text = "请填写全部安全问题答案"
+                    showInlineError("请填写全部密保问题答案")
                     return@setOnClickListener
                 }
                 when (val outcome = store.verifySecurityQuestionsWithLockout(answers)) {
                     is PinVerifyOutcome.Success -> {
                         AuditLogStore.get(context).logEvent(
                             AuditEventType.PIN_SUCCESS,
-                            "安全问题验证通过",
-                            "家长通过安全问题触发重置密码"
+                            "密保问题验证通过",
+                            "家长通过密保问题触发重置密码"
                         )
                         WeChatOfficialPushClient.sendSecurityAlertAsync(
                             context,
                             alertKey = "sec_question_reset_pin",
-                            title = "设备正通过安全问题重置家长密码",
-                            detail = "安全问题已验证通过，正在重新设置本机家长密码"
+                            title = "设备正通过密保问题重置家长密码",
+                            detail = "密保问题已验证通过，正在重新设置本机家长密码"
                         )
                         dialog.dismiss()
                         ParentPinSetupDialog.show(
@@ -331,28 +648,49 @@ object SecurityQuestionDialog {
                         val remainMin = (outcome.remainingSec + 59) / 60
                         AuditLogStore.get(context).logEvent(
                             AuditEventType.PIN_FAIL,
-                            "安全问题连续答错已锁定",
+                            "密保问题连续答错已锁定",
                             "阶梯退避锁定剩余 ${outcome.remainingSec} 秒"
                         )
                         WeChatOfficialPushClient.sendSecurityAlertAsync(
                             context,
                             alertKey = "sec_question_lockout",
-                            title = "安全问题连续答错触发阶梯锁定",
-                            detail = "有人尝试通过安全问题找回密码但连续答错，已锁定约 ${remainMin} 分钟"
+                            title = "密保问题连续答错触发锁定",
+                            detail = "有人尝试通过密保找回密码但连续答错，已锁定约 ${remainMin} 分钟"
                         )
-                        tvError.text = "连续答错过多，请 ${outcome.remainingSec} 秒后再试"
+                        showInlineError("连续答错过多，请 ${outcome.remainingSec} 秒后再试")
                     }
                     is PinVerifyOutcome.Invalid -> {
                         AuditLogStore.get(context).logEvent(
                             AuditEventType.PIN_FAIL,
-                            "安全问题回答错误",
+                            "密保问题回答错误",
                             "剩余 ${outcome.remainingAttempts} 次机会"
                         )
-                        tvError.text = "安全问题答案不正确（还可重试 ${outcome.remainingAttempts} 次）"
+                        showInlineError("密保答案不正确（还可重试 ${outcome.remainingAttempts} 次）")
                     }
                 }
             }
         }
+        body.addView(btnVerify)
+
+        root.addView(ScrollView(context).apply {
+            addView(body)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        })
+
         dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.35f)
+            if (isPhone) {
+                setGravity(Gravity.BOTTOM)
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            } else {
+                val widthPx = minOf(dp(420), (context.resources.displayMetrics.widthPixels * 0.92f).toInt())
+                setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        }
     }
 }
