@@ -346,6 +346,25 @@ test-build-publish:
       print(f"   lite ({lite_size / (1024*1024):.2f} MB): {lite_url}")
       print(f"   face ({face_size / (1024*1024):.2f} MB): {face_url}")
       PYEOF
+
+      if [ -f /srv/sites/apk-latest/publish-latest.py ]; then
+        LITE_NOTES="$(python3 -c 'import json; print(json.load(open("version.json", encoding="utf-8")).get("notes", ""))')"
+        python3 /srv/sites/apk-latest/publish-latest.py \
+          --app sprout-guard \
+          --name "青芽守护" \
+          --subtitle "SproutGuard · 手机 & 平板专注成长桌面" \
+          --category "家庭与学习" \
+          --icon sprout \
+          --version "$VER_NAME" \
+          --version-code "$VER_CODE" \
+          --commit "${CI_COMMIT_SHORT_SHA:-}" \
+          --notes "$LITE_NOTES" \
+          --homepage "https://altjz.gitlab.io/sprout-guard/" \
+          --repo-url "https://gitlab.com/altjz/sprout-guard" \
+          --artifact "lite|轻量版 APK|推荐 · 无相机权限|${LITE_APK_NAME}|latest-lite.apk|${LITE_APK_URL}|primary" \
+          --artifact "face|人脸识别版 APK|离线人脸活体|${FACE_APK_NAME}|latest-face.apk|${FACE_APK_URL}|" \
+          || echo "⚠️ 局域网最新版同步失败（不影响公网 OTA 发布）"
+      fi
   artifacts:
     when: always
     name: "pad-time-guard-ota-$CI_COMMIT_SHORT_SHA"
