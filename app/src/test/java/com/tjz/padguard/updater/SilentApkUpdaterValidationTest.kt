@@ -155,6 +155,26 @@ class SilentApkUpdaterValidationTest {
         )
         assertTrue(okRes is CheckResult.HasUpdate)
         assertEquals(249, (okRes as CheckResult.HasUpdate).info.versionCode)
+
+        // 跨风味（lite -> face）显式开启 allowSameVersion 时允许同版本号覆盖，但仍严格拒绝降级
+        val sameEditionSwitchRes = SilentApkUpdater.validateAndParseManifest(
+            SilentApkUpdater.FACE_EDITION_MANIFEST_URL,
+            sameCodeHigherName,
+            localCode = 248,
+            localName = "3.26.1",
+            allowSameVersion = true
+        )
+        assertTrue(sameEditionSwitchRes is CheckResult.HasUpdate)
+        assertEquals(248, (sameEditionSwitchRes as CheckResult.HasUpdate).info.versionCode)
+
+        val downgradeEditionSwitchRes = SilentApkUpdater.validateAndParseManifest(
+            SilentApkUpdater.FACE_EDITION_MANIFEST_URL,
+            downgradeCode,
+            localCode = 248,
+            localName = "3.26.1",
+            allowSameVersion = true
+        )
+        assertFalse(downgradeEditionSwitchRes is CheckResult.HasUpdate)
     }
 
     @Test

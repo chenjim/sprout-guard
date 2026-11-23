@@ -62,7 +62,7 @@ class SilentApkUpdater(private val ctx: Context) {
         }
     }
 
-    fun checkUpdate(manifestUrl: String): CheckResult {
+    fun checkUpdate(manifestUrl: String, allowSameVersion: Boolean = false): CheckResult {
         val cleanUrl = manifestUrl.trim()
         if (!isValidHttpsUrl(cleanUrl)) {
             return CheckResult.Error("更新清单地址必须使用 https:// 安全协议")
@@ -75,7 +75,8 @@ class SilentApkUpdater(private val ctx: Context) {
                 manifestUrl = cleanUrl,
                 rawManifestJson = raw,
                 localCode = localCode,
-                localName = localName
+                localName = localName,
+                allowSameVersion = allowSameVersion
             )
         } catch (e: Exception) {
             CheckResult.Error("检查更新失败：${e.message}")
@@ -84,6 +85,7 @@ class SilentApkUpdater(private val ctx: Context) {
 
     fun downloadAndCommitInstall(
         info: UpdateInfo,
+        allowSameVersion: Boolean = false,
         onStatus: (String) -> Unit,
         onProgress: (downloadedBytes: Long, totalBytes: Long, percent: Int) -> Unit = { _, _, _ -> }
     ): Result<Unit> {
@@ -101,7 +103,7 @@ class SilentApkUpdater(private val ctx: Context) {
         if (info.sizeBytes <= MIN_APK_BYTES || info.sizeBytes > MAX_APK_BYTES) {
             return Result.failure(SecurityException("清单声明的安装包体积超出安全边界"))
         }
-        if (!isStrictUpgradeCode(info.versionCode, localCode)) {
+        if (!isAllowedVersionCode(info.versionCode, localCode, allowSameVersion)) {
             return Result.failure(SecurityException("目标版本 (${info.versionCode}) 未高于当前版本 ($localCode)"))
         }
 
@@ -161,7 +163,7 @@ class SilentApkUpdater(private val ctx: Context) {
             }
 
             onStatus("正在校验安装包签名与版本...")
-            verifyDownloadedApkArchive(tmpFile, localCode, info.versionCode)
+            verifyDownloadedApkArchive(tmpFile, localCode, info.versionCode, allowSameVersion)
 
             if (apkFile.exists()) apkFile.delete()
             if (!tmpFile.renameTo(apkFile)) {
@@ -183,7 +185,12 @@ class SilentApkUpdater(private val ctx: Context) {
         }
     }
 
-    private fun verifyDownloadedApkArchive(apkFile: File, localCode: Int, manifestVersionCode: Int) {
+    private fun verifyDownloadedApkArchive(
+        apkFile: File,
+        localCode: Int,
+        manifestVersionCode: Int,
+        allowSameVersion: Boolean = false
+    ) {
         val pm = ctx.packageManager
         val archiveInfo: PackageInfo = getPackageArchiveInfoWithCerts(pm, apkFile.absolutePath)
             ?: throw SecurityException("无法解析下载的 APK 安装包结构")
@@ -207,7 +214,8 @@ class SilentApkUpdater(private val ctx: Context) {
             manifestVersionCode = manifestVersionCode,
             archiveVersionCode = archiveVersionCode,
             installedCertDigests = installedCertDigests,
-            archiveCertDigests = archiveCertDigests
+            archiveCertDigests = archiveCertDigests,
+            allowSameVersion = allowSameVersion
         ).getOrThrow()
     }
 
@@ -336,6 +344,10 @@ class SilentApkUpdater(private val ctx: Context) {
     }
 
     companion object {
+        const val LITE_EDITION_MANIFEST_URL: String =
+            "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json"
+        const val FACE_EDITION_MANIFEST_URL: String =
+            "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version-face.json"
         const val MAX_MANIFEST_BYTES: Int = 64 * 1024
         const val MIN_APK_BYTES: Long = 64 * 1024L
         const val MAX_APK_BYTES: Long = 150L * 1024L * 1024L
@@ -379,12 +391,18 @@ class SilentApkUpdater(private val ctx: Context) {
             manifestVersionCode: Int,
             archiveVersionCode: Long,
             installedCertDigests: Set<String>,
-            archiveCertDigests: Set<String>
+            archiveCertDigests: Set<String>,
+            allowSameVersion: Boolean = false
         ): Result<Unit> {
             if (archivePackage.isBlank() || archivePackage != expectedPackage) {
                 return Result.failure(SecurityException("APK 包名不匹配：$archivePackage"))
             }
-            if (archiveVersionCode <= localVersionCode.toLong()) {
+            val versionOk = if (allowSameVersion) {
+                archiveVersionCode >= localVersionCode.toLong()
+            } else {
+                archiveVersionCode > localVersionCode.toLong()
+            }
+            if (!versionOk) {
                 return Result.failure(
                     SecurityException("APK 实际版本号 ($archiveVersionCode) 未高于当前已安装版本 ($localVersionCode)")
                 )
@@ -423,6 +441,9 @@ class SilentApkUpdater(private val ctx: Context) {
         fun isStrictUpgradeCode(remoteCode: Int, localCode: Int): Boolean =
             remoteCode > 0 && localCode > 0 && remoteCode > localCode
 
+        fun isAllowedVersionCode(remoteCode: Int, localCode: Int, allowSameVersion: Boolean): Boolean =
+            remoteCode > 0 && localCode > 0 && (if (allowSameVersion) remoteCode >= localCode else remoteCode > localCode)
+
         fun readBoundedUtf8(input: InputStream, maxBytes: Int = MAX_MANIFEST_BYTES): String {
             val baos = ByteArrayOutputStream()
             val buf = ByteArray(4096)
@@ -443,7 +464,8 @@ class SilentApkUpdater(private val ctx: Context) {
             manifestUrl: String,
             rawManifestJson: String,
             localCode: Int,
-            localName: String
+            localName: String,
+            allowSameVersion: Boolean = false
         ): CheckResult {
             val cleanManifestUrl = manifestUrl.trim()
             if (!isValidHttpsUrl(cleanManifestUrl)) {
@@ -486,7 +508,7 @@ class SilentApkUpdater(private val ctx: Context) {
                 return CheckResult.Error("更新清单安装包大小异常（须大于 64KB 且不超过 150MB）")
             }
 
-            if (!isStrictUpgradeCode(remoteCode, localCode)) {
+            if (!isAllowedVersionCode(remoteCode, localCode, allowSameVersion)) {
                 return CheckResult.UpToDate(localName, localCode)
             }
             val info = UpdateInfo(
