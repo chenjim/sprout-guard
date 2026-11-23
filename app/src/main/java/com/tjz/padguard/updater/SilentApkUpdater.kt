@@ -64,12 +64,17 @@ class SilentApkUpdater(private val ctx: Context) {
 
     fun checkUpdate(manifestUrl: String, allowSameVersion: Boolean = false): CheckResult {
         val cleanUrl = manifestUrl.trim()
-        if (!isValidHttpsUrl(cleanUrl)) {
-            return CheckResult.Error("更新清单地址必须使用 https:// 安全协议")
+        if (!isValidUpdateUrl(cleanUrl)) {
+            return CheckResult.Error("更新清单地址必须使用 https:// 或私网 IP 局域网镜像 http://")
         }
         val (localCode, localName) = localVersionInfo()
+        val isLan = isPrivateLanHttpUrl(cleanUrl)
         return try {
-            val (ins, _) = openGet(cleanUrl, 8_000, 15_000)
+            val (ins, _) = openGet(
+                cleanUrl,
+                connectTimeoutMs = if (isLan) 2_000 else 8_000,
+                readTimeoutMs = if (isLan) 4_000 else 15_000
+            )
             val raw = ins.use { readBoundedUtf8(it, MAX_MANIFEST_BYTES) }
             validateAndParseManifest(
                 manifestUrl = cleanUrl,
@@ -83,6 +88,27 @@ class SilentApkUpdater(private val ctx: Context) {
         }
     }
 
+    /**
+     * 多源顺序检查：优先尝试局域网镜像源（短超时 2s），失败后自动无感回退至 GitLab 公网源。
+     */
+    fun checkUpdateWithFallbacks(
+        candidateUrls: List<String>,
+        allowSameVersion: Boolean = false
+    ): CheckResult {
+        val cleaned = candidateUrls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleaned.isEmpty()) {
+            return CheckResult.Error("未配置可用的更新清单地址")
+        }
+        var lastError: CheckResult.Error? = null
+        for (url in cleaned) {
+            when (val res = checkUpdate(url, allowSameVersion = allowSameVersion)) {
+                is CheckResult.HasUpdate, is CheckResult.UpToDate -> return res
+                is CheckResult.Error -> lastError = res
+            }
+        }
+        return lastError ?: CheckResult.Error("所有更新源均不可用")
+    }
+
     fun downloadAndCommitInstall(
         info: UpdateInfo,
         allowSameVersion: Boolean = false,
@@ -94,8 +120,8 @@ class SilentApkUpdater(private val ctx: Context) {
         if (!isTrustedUpdateManifestAndApkOrigin(effectiveManifestUrl, info.downloadUrl)) {
             return Result.failure(SecurityException("安装包下载地址域名不受信任或与更新清单来源不一致"))
         }
-        if (!isValidHttpsUrl(info.downloadUrl)) {
-            return Result.failure(SecurityException("安装包下载地址必须使用 https:// 安全协议"))
+        if (!isValidUpdateUrl(info.downloadUrl)) {
+            return Result.failure(SecurityException("安装包下载地址必须使用 https:// 或私网 IP 局域网镜像 http://"))
         }
         if (!isValidSha256Hex(info.sha256)) {
             return Result.failure(SecurityException("缺少合法的 64 位 SHA-256 完整性摘要"))
@@ -301,8 +327,8 @@ class SilentApkUpdater(private val ctx: Context) {
 
     private fun openGet(urlStr: String, connectTimeoutMs: Int, readTimeoutMs: Int): Pair<InputStream, Long> {
         var curUrl = urlStr.trim()
-        if (!isValidHttpsUrl(curUrl)) {
-            throw IOException("仅允许 HTTPS 安全下载连接")
+        if (!isValidUpdateUrl(curUrl)) {
+            throw IOException("仅允许 HTTPS 或私网 IP 局域网镜像下载连接")
         }
         for (hop in 0..5) {
             val conn = (URL(curUrl).openConnection() as HttpURLConnection).apply {
@@ -315,9 +341,9 @@ class SilentApkUpdater(private val ctx: Context) {
             if (code in 301..308) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
-                val nextUrlRes = resolveSafeRedirectHttpsUrl(curUrl, loc)
+                val nextUrlRes = resolveSafeRedirectUrl(curUrl, loc)
                 curUrl = nextUrlRes.getOrElse { err ->
-                    throw IOException(err.message ?: "禁止重定向降级至非 HTTPS 地址")
+                    throw IOException(err.message ?: "禁止重定向降级至不受信任地址")
                 }
                 continue
             }
@@ -366,13 +392,89 @@ class SilentApkUpdater(private val ctx: Context) {
             return parsed.protocol.equals("https", ignoreCase = true) && parsed.host.isNotBlank()
         }
 
+        /**
+         * 仅匹配 RFC1918 私网、Tailscale CGNAT (100.64.0.0/10) 与回环 IPv4 字面量，严禁放行公网 IP 或域名明文。
+         */
+        fun isPrivateLanHost(host: String): Boolean {
+            val clean = host.trim()
+            val parts = clean.split('.')
+            if (parts.size != 4) return false
+            val octets = IntArray(4)
+            for (i in 0 until 4) {
+                val p = parts[i]
+                if (p.isEmpty() || p.length > 3 || !p.all { it.isDigit() }) return false
+                val v = p.toIntOrNull() ?: return false
+                if (v !in 0..255) return false
+                octets[i] = v
+            }
+            val a = octets[0]
+            val b = octets[1]
+            return a == 10 ||
+                (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168) ||
+                (a == 100 && b in 64..127) ||
+                a == 127
+        }
+
+        fun isPrivateLanHttpUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (!trimmed.startsWith("http://", ignoreCase = true)) return false
+            val parsed = runCatching { URL(trimmed) }.getOrNull() ?: return false
+            return parsed.protocol.equals("http", ignoreCase = true) && isPrivateLanHost(parsed.host)
+        }
+
+        fun isValidUpdateUrl(rawUrl: String): Boolean =
+            isValidHttpsUrl(rawUrl) || isPrivateLanHttpUrl(rawUrl)
+
+        private fun effectivePort(url: URL): Int = when {
+            url.port > 0 -> url.port
+            url.protocol.equals("https", ignoreCase = true) -> 443
+            url.protocol.equals("http", ignoreCase = true) -> 80
+            else -> -1
+        }
+
+        /**
+         * 将逗号/换行分隔的局域网镜像基址（如 http://192.168.x.x）展开为对应风味的完整清单 URL 列表。
+         */
+        fun expandLanMirrorUrls(rawBases: String, manifestFileName: String): List<String> {
+            val cleanFile = manifestFileName.trim().trimStart('/')
+            if (cleanFile.isEmpty()) return emptyList()
+            val out = LinkedHashSet<String>()
+            for (token in rawBases.split(',', '\n', ';')) {
+                val base = token.trim().trimEnd('/')
+                if (base.isEmpty()) continue
+                val candidate = if (base.endsWith(".json", ignoreCase = true)) {
+                    base
+                } else {
+                    "$base/apps/sprout-guard/$cleanFile"
+                }
+                if (isValidUpdateUrl(candidate)) {
+                    out.add(candidate)
+                }
+            }
+            return out.toList()
+        }
+
         fun isTrustedUpdateManifestAndApkOrigin(manifestUrl: String, apkUrl: String): Boolean {
-            if (!isValidHttpsUrl(manifestUrl) || !isValidHttpsUrl(apkUrl)) return false
-            val manifestHost = runCatching { URL(manifestUrl.trim()).host.lowercase() }.getOrNull()
-                ?.takeIf { it.isNotBlank() } ?: return false
-            val apkHost = runCatching { URL(apkUrl.trim()).host.lowercase() }.getOrNull()
-                ?.takeIf { it.isNotBlank() } ?: return false
-            return apkHost == manifestHost || apkHost in TRUSTED_OTA_HOSTS
+            if (!isValidUpdateUrl(manifestUrl) || !isValidUpdateUrl(apkUrl)) return false
+            val mParsed = runCatching { URL(manifestUrl.trim()) }.getOrNull() ?: return false
+            val aParsed = runCatching { URL(apkUrl.trim()) }.getOrNull() ?: return false
+            val manifestHost = mParsed.host.lowercase().takeIf { it.isNotBlank() } ?: return false
+            val apkHost = aParsed.host.lowercase().takeIf { it.isNotBlank() } ?: return false
+
+            // 严禁 HTTPS 清单降级到任何 HTTP 下载地址
+            if (mParsed.protocol.equals("https", ignoreCase = true)) {
+                if (!aParsed.protocol.equals("https", ignoreCase = true)) return false
+                return apkHost == manifestHost || apkHost in TRUSTED_OTA_HOSTS
+            }
+            // 私网 HTTP 清单：APK 仅允许同主机同端口 HTTP，或受信任公网 HTTPS
+            return if (aParsed.protocol.equals("http", ignoreCase = true)) {
+                isPrivateLanHost(apkHost) &&
+                    apkHost == manifestHost &&
+                    effectivePort(aParsed) == effectivePort(mParsed)
+            } else {
+                apkHost in TRUSTED_OTA_HOSTS
+            }
         }
 
         fun isDownloadDeadlineExceeded(
@@ -436,6 +538,35 @@ class SilentApkUpdater(private val ctx: Context) {
             return Result.success(resolved)
         }
 
+        fun resolveSafeRedirectUrl(currentUrl: String, locationHeader: String?): Result<String> {
+            if (isValidHttpsUrl(currentUrl)) {
+                return resolveSafeRedirectHttpsUrl(currentUrl, locationHeader)
+            }
+            if (!isPrivateLanHttpUrl(currentUrl)) {
+                return Result.failure(SecurityException("初始请求地址不受信任"))
+            }
+            val cleanLoc = locationHeader?.trim().orEmpty()
+            if (cleanLoc.isEmpty()) {
+                return Result.failure(IOException("重定向响应缺少 Location 地址"))
+            }
+            val curParsed = runCatching { URL(currentUrl.trim()) }.getOrNull()
+                ?: return Result.failure(IOException("当前地址格式非法"))
+            val resolved = runCatching { URL(curParsed, cleanLoc).toString() }
+                .getOrElse { return Result.failure(IOException("重定向目标地址格式非法")) }
+            if (isValidHttpsUrl(resolved)) {
+                return Result.success(resolved)
+            }
+            val nextParsed = runCatching { URL(resolved) }.getOrNull()
+                ?: return Result.failure(IOException("重定向目标地址格式非法"))
+            if (isPrivateLanHttpUrl(resolved) &&
+                nextParsed.host.equals(curParsed.host, ignoreCase = true) &&
+                effectivePort(nextParsed) == effectivePort(curParsed)
+            ) {
+                return Result.success(resolved)
+            }
+            return Result.failure(SecurityException("拒绝局域网重定向至跨主机明文地址：$resolved"))
+        }
+
         fun isValidSha256Hex(raw: String): Boolean = SHA256_HEX_REGEX.matches(raw.trim())
 
         fun isStrictUpgradeCode(remoteCode: Int, localCode: Int): Boolean =
@@ -468,8 +599,8 @@ class SilentApkUpdater(private val ctx: Context) {
             allowSameVersion: Boolean = false
         ): CheckResult {
             val cleanManifestUrl = manifestUrl.trim()
-            if (!isValidHttpsUrl(cleanManifestUrl)) {
-                return CheckResult.Error("更新清单地址必须使用 https:// 安全协议")
+            if (!isValidUpdateUrl(cleanManifestUrl)) {
+                return CheckResult.Error("更新清单地址必须使用 https:// 或私网 IP 局域网镜像 http://")
             }
             val rawBytesLen = rawManifestJson.toByteArray(Charsets.UTF_8).size
             if (rawBytesLen > MAX_MANIFEST_BYTES) {
@@ -493,8 +624,8 @@ class SilentApkUpdater(private val ctx: Context) {
                     ""
                 }
             }
-            if (apkUrl.isBlank() || !isValidHttpsUrl(apkUrl)) {
-                return CheckResult.Error("更新清单缺少合法的 https:// 安装包下载地址")
+            if (apkUrl.isBlank() || !isValidUpdateUrl(apkUrl)) {
+                return CheckResult.Error("更新清单缺少合法的安装包下载地址")
             }
             if (!isTrustedUpdateManifestAndApkOrigin(cleanManifestUrl, apkUrl)) {
                 return CheckResult.Error("安装包下载地址域名与更新清单不同源且不在受信任 OTA 主机列表中")

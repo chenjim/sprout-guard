@@ -559,8 +559,8 @@ class UsageMonitorService : Service() {
     private fun maybeRunBackgroundSilentUpdate(store: PolicyStore, nowEpochSec: Long) {
         if (!store.autoSilentUpdateEnabled) return
         if (!KioskController.isDeviceOwner(this)) return
-        val url = store.updateManifestUrl
-        if (url.isBlank()) return
+        val candidates = store.resolveUpdateManifestCandidates()
+        if (candidates.isEmpty()) return
         if (activeForegroundPkg != packageName) return
         if ((nowEpochSec - store.lastUpdateCheckEpochSec) < UPDATE_CHECK_INTERVAL_SEC) return
         if (!updateCheckInFlight.compareAndSet(false, true)) return
@@ -569,7 +569,7 @@ class UsageMonitorService : Service() {
         Thread {
             try {
                 val updater = SilentApkUpdater(applicationContext)
-                val check = updater.checkUpdate(url)
+                val check = updater.checkUpdateWithFallbacks(candidates)
                 if (check is SilentApkUpdater.CheckResult.HasUpdate) {
                     updater.downloadAndCommitInstall(info = check.info, onStatus = {})
                 }

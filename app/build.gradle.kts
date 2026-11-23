@@ -47,8 +47,15 @@ android {
         applicationId = "com.tjz.padguard"
         minSdk = 28
         targetSdk = 34
-        versionCode = 265
-        versionName = "3.31.3"
+        versionCode = 266
+        versionName = "3.31.4"
+
+        // 可选：通过 CI 环境变量 LAN_UPDATE_MIRROR_BASE 注入默认局域网镜像源（源码不硬编码任何私网 IP）
+        val lanMirrorBases = (System.getenv("LAN_UPDATE_MIRROR_BASE") ?: "")
+            .trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "DEFAULT_LAN_OTA_MIRROR_BASES", "\"$lanMirrorBases\"")
 
         // 目标设备（小米平板 5 / 小米 MIX 2S / 小米平板 7 Pro）均为 64 位 ARM，仅打包 arm64-v8a
         ndk {

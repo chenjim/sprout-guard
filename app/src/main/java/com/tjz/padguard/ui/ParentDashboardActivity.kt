@@ -3205,9 +3205,21 @@ class ParentDashboardActivity : AppCompatActivity() {
         })
 
         root.addView(TextView(ctx).apply {
-            text = "更新清单地址（version.json 公网 URL）："
+            text = "局域网镜像源（可选，逗号或换行分隔，优先内网高速更新，连不上自动回退公网）："
             textSize = 13f
             setPadding(0, 16, 0, 4)
+        })
+        val etLanMirror = EditText(ctx).apply {
+            hint = "留空仅用公网；可填如 http://192.168.x.x"
+            setText(store.lanUpdateMirrorBases)
+            textSize = 13f
+        }
+        root.addView(etLanMirror)
+
+        root.addView(TextView(ctx).apply {
+            text = "公网兜底清单地址（version.json HTTPS URL）："
+            textSize = 13f
+            setPadding(0, 12, 0, 4)
         })
         val etUrl = EditText(ctx).apply {
             hint = PolicyStore.DEFAULT_UPDATE_MANIFEST_URL
@@ -3223,25 +3235,42 @@ class ParentDashboardActivity : AppCompatActivity() {
         }
         root.addView(cbAuto)
 
+        fun validateLanInput(raw: String): Boolean {
+            val tokens = raw.split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }
+            return tokens.all { SilentApkUpdater.isValidUpdateUrl(it) }
+        }
+
         AlertDialog.Builder(ctx)
             .setTitle("应用内静默自动升级")
             .setView(ScrollView(ctx).apply { addView(root) })
             .setPositiveButton("保存并立即检查") { _, _ ->
                 val url = etUrl.text?.toString()?.trim().orEmpty()
-                if (url.isNotEmpty() && !SilentApkUpdater.isValidHttpsUrl(url)) {
-                    Toast.makeText(ctx, "更新清单地址必须以 https:// 开头", Toast.LENGTH_LONG).show()
+                val lanRaw = etLanMirror.text?.toString()?.trim().orEmpty()
+                if (url.isNotEmpty() && !SilentApkUpdater.isValidUpdateUrl(url)) {
+                    Toast.makeText(ctx, "公网清单地址必须以 https:// 开头（或私网 IP http://）", Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
+                if (lanRaw.isNotEmpty() && !validateLanInput(lanRaw)) {
+                    Toast.makeText(ctx, "局域网镜像仅支持私网 IP http:// 或 https:// 地址", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                store.lanUpdateMirrorBases = lanRaw
                 store.updateManifestUrl = url
                 store.autoSilentUpdateEnabled = cbAuto.isChecked
                 runManualUpdateCheck(store.updateManifestUrl)
             }
             .setNeutralButton("仅保存") { _, _ ->
                 val url = etUrl.text?.toString()?.trim().orEmpty()
-                if (url.isNotEmpty() && !SilentApkUpdater.isValidHttpsUrl(url)) {
-                    Toast.makeText(ctx, "更新清单地址必须以 https:// 开头", Toast.LENGTH_LONG).show()
+                val lanRaw = etLanMirror.text?.toString()?.trim().orEmpty()
+                if (url.isNotEmpty() && !SilentApkUpdater.isValidUpdateUrl(url)) {
+                    Toast.makeText(ctx, "公网清单地址必须以 https:// 开头（或私网 IP http://）", Toast.LENGTH_LONG).show()
                     return@setNeutralButton
                 }
+                if (lanRaw.isNotEmpty() && !validateLanInput(lanRaw)) {
+                    Toast.makeText(ctx, "局域网镜像仅支持私网 IP http:// 或 https:// 地址", Toast.LENGTH_LONG).show()
+                    return@setNeutralButton
+                }
+                store.lanUpdateMirrorBases = lanRaw
                 store.updateManifestUrl = url
                 store.autoSilentUpdateEnabled = cbAuto.isChecked
                 Toast.makeText(ctx, "自动更新配置已保存", Toast.LENGTH_SHORT).show()
@@ -3334,7 +3363,18 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         Thread {
             val updater = SilentApkUpdater(applicationContext)
-            when (val res = updater.checkUpdate(manifestUrl, allowSameVersion = allowSameVersion)) {
+            val editionFile = if (manifestUrl.endsWith("version-face.json", ignoreCase = true) ||
+                com.tjz.padguard.BuildConfig.FACE_EDITION_ENABLED
+            ) {
+                "version-face.json"
+            } else {
+                "version.json"
+            }
+            val candidates = store.resolveUpdateManifestCandidates(
+                primaryUrl = manifestUrl,
+                editionManifestFile = editionFile
+            )
+            when (val res = updater.checkUpdateWithFallbacks(candidates, allowSameVersion = allowSameVersion)) {
                 is SilentApkUpdater.CheckResult.UpToDate -> runOnUiThread {
                     if (progressDialog.isShowing) progressDialog.dismiss()
                     Toast.makeText(this, "当前已是最新版本 v${res.currentVersion} (${res.currentCode})", Toast.LENGTH_LONG).show()

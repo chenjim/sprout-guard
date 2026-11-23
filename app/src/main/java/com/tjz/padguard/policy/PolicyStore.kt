@@ -654,10 +654,45 @@ class PolicyStore private constructor(appContext: Context) {
         }
         set(value) = synchronized(lock) {
             val clean = value.trim()
-            if (clean.isEmpty() || clean.startsWith("https://", ignoreCase = true)) {
+            if (clean.isEmpty() || com.tjz.padguard.updater.SilentApkUpdater.isValidUpdateUrl(clean)) {
                 prefs.edit().putString(KEY_UPDATE_MANIFEST_URL, clean).apply()
             }
         }
+
+    /**
+     * 可选局域网镜像基址列表（逗号或换行分隔，如 http://192.168.x.x）；
+     * 默认读取构建时注入的 BuildConfig.DEFAULT_LAN_OTA_MIRROR_BASES（公开源码默认为空）。
+     * 与 updateManifestUrl 一样，导入外部配置备份时自动忽略以防篡改更新源。
+     */
+    var lanUpdateMirrorBases: String
+        get() = synchronized(lock) {
+            if (!prefs.contains(KEY_LAN_UPDATE_MIRROR_BASES)) {
+                com.tjz.padguard.BuildConfig.DEFAULT_LAN_OTA_MIRROR_BASES.trim()
+            } else {
+                prefs.getString(KEY_LAN_UPDATE_MIRROR_BASES, null)?.trim().orEmpty()
+            }
+        }
+        set(value) = synchronized(lock) {
+            prefs.edit().putString(KEY_LAN_UPDATE_MIRROR_BASES, value.trim()).apply()
+        }
+
+    fun resolveUpdateManifestCandidates(
+        primaryUrl: String = updateManifestUrl,
+        editionManifestFile: String = if (com.tjz.padguard.BuildConfig.FACE_EDITION_ENABLED) "version-face.json" else "version.json"
+    ): List<String> {
+        val out = LinkedHashSet<String>()
+        out.addAll(
+            com.tjz.padguard.updater.SilentApkUpdater.expandLanMirrorUrls(
+                rawBases = lanUpdateMirrorBases,
+                manifestFileName = editionManifestFile
+            )
+        )
+        val cleanPrimary = primaryUrl.trim()
+        if (cleanPrimary.isNotEmpty()) {
+            out.add(cleanPrimary)
+        }
+        return out.toList()
+    }
 
     var parentFingerprintEnabled: Boolean
         get() = synchronized(lock) { prefs.getBoolean(KEY_PARENT_FINGERPRINT_ENABLED, true) }
@@ -2191,6 +2226,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_EDGE_GESTURE_LOCKED = "edge_gesture_in_locked_mode"
         private const val KEY_WARNING_LEAD_SEC = "warning_lead_sec"
         private const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
+        private const val KEY_LAN_UPDATE_MIRROR_BASES = "lan_update_mirror_bases"
         private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update_enabled"
         private const val KEY_LAST_UPDATE_CHECK = "last_update_check_epoch_sec"
         private const val KEY_PARENT_FINGERPRINT_ENABLED = "parent_fingerprint_enabled"

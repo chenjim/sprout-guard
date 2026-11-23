@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  仅用于在代码层严格校验通过的 RFC1918/Tailscale 私网 IP 局域网镜像源 HTTP 通讯；
+  所有公网域名与远程通信在 Kotlin 业务层仍 100% 强制 HTTPS（见 SilentApkUpdater）。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

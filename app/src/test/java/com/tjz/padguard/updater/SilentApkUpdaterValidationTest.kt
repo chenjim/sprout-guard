@@ -320,4 +320,73 @@ class SilentApkUpdaterValidationTest {
             ).isFailure
         )
     }
+
+    @Test
+    fun allowsPrivateLanMirrorHttpWhileBlockingPublicHttpAndDowngrades() {
+        val lanManifestJson = """
+            {
+              "versionCode": 266,
+              "versionName": "3.31.4",
+              "apk": "pad-time-guard-v3.31.4-lite.apk",
+              "sha256": "$validSha",
+              "size": 3145728
+            }
+        """.trimIndent()
+
+        // 1. 私网 IP 局域网镜像 + 相对文件名解析 -> 通过，且解析为同源私网地址
+        val lanOk = SilentApkUpdater.validateAndParseManifest(
+            manifestUrl = "http://192.168.1.10/apps/sprout-guard/version.json",
+            rawManifestJson = lanManifestJson,
+            localCode = 265,
+            localName = "3.31.3"
+        )
+        assertTrue(lanOk is CheckResult.HasUpdate)
+        assertEquals(
+            "http://192.168.1.10/apps/sprout-guard/pad-time-guard-v3.31.4-lite.apk",
+            (lanOk as CheckResult.HasUpdate).info.downloadUrl
+        )
+
+        // 2. Tailscale CGNAT 私网 IP (100.64.0.0/10) 同样允许
+        assertTrue(SilentApkUpdater.isPrivateLanHost("100.88.1.2"))
+        assertFalse(SilentApkUpdater.isPrivateLanHost("8.8.8.8"))
+        assertFalse(SilentApkUpdater.isPrivateLanHost("gitlab.com"))
+
+        // 3. 公网 IP 明文 HTTP -> 严格拒绝
+        val publicIpHttp = SilentApkUpdater.validateAndParseManifest(
+            manifestUrl = "http://8.8.8.8/apps/sprout-guard/version.json",
+            rawManifestJson = lanManifestJson,
+            localCode = 265,
+            localName = "3.31.3"
+        )
+        assertTrue(publicIpHttp is CheckResult.Error)
+
+        // 4. 严禁 HTTPS 清单降级到私网 HTTP APK
+        assertFalse(
+            SilentApkUpdater.isTrustedUpdateManifestAndApkOrigin(
+                manifestUrl = "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json",
+                apkUrl = "http://192.168.1.10/apps/sprout-guard/pad-time-guard-v3.31.4-lite.apk"
+            )
+        )
+
+        // 5. 严禁私网 HTTP 清单跨主机指向另一台 HTTP 主机
+        assertFalse(
+            SilentApkUpdater.isTrustedUpdateManifestAndApkOrigin(
+                manifestUrl = "http://192.168.1.10/apps/sprout-guard/version.json",
+                apkUrl = "http://192.168.1.99/apps/sprout-guard/pad-time-guard-v3.31.4-lite.apk"
+            )
+        )
+
+        // 6. expandLanMirrorUrls 正确展开并自动过滤非法公网 HTTP
+        val expanded = SilentApkUpdater.expandLanMirrorUrls(
+            rawBases = "http://192.168.1.10, http://8.8.8.8, http://100.88.1.2:8898",
+            manifestFileName = "version-face.json"
+        )
+        assertEquals(
+            listOf(
+                "http://192.168.1.10/apps/sprout-guard/version-face.json",
+                "http://100.88.1.2:8898/apps/sprout-guard/version-face.json"
+            ),
+            expanded
+        )
+    }
 }
