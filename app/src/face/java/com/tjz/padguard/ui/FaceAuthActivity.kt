@@ -154,7 +154,7 @@ class FaceAuthActivity : AppCompatActivity() {
 
         if (!FaceDescriptorEngine.ensureLoaded(this)) {
             finished.set(true)
-            Toast.makeText(this, "离线卷积人脸模型加载失败，已切换密码验证", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "人脸识别组件加载失败，已切换密码验证", Toast.LENGTH_SHORT).show()
             setResult(if (mode == MODE_VERIFY) RESULT_FALLBACK_PIN else RESULT_CANCELED)
             finish()
             return
@@ -201,8 +201,8 @@ class FaceAuthActivity : AppCompatActivity() {
 
         when (mode) {
             MODE_ENROLL -> {
-                tvFaceTitle.text = "录入「$targetProfileName」卷积人脸"
-                tvFaceSubtitle.text = "MobileFaceNet 192 维离线特征 · 请独自正对前置镜头（自动采集 4 帧）"
+                tvFaceTitle.text = "录入「$targetProfileName」人脸"
+                tvFaceSubtitle.text = "请独自正对前置镜头，系统将自动采集 4 组样本"
                 btnFallbackPin.visibility = View.GONE
                 mainHandler.postDelayed(sessionTimeoutRunnable, ENROLL_SESSION_TIMEOUT_MS)
             }
@@ -431,7 +431,7 @@ class FaceAuthActivity : AppCompatActivity() {
         val count = collectedSamples.size
 
         if (count < REQUIRED_ENROLL_SAMPLES) {
-            updateStatus("已采集 $count/$REQUIRED_ENROLL_SAMPLES 帧卷积特征，请微调角度", R.color.brand_primary)
+            updateStatus("已采集 $count/$REQUIRED_ENROLL_SAMPLES 组样本，请微调角度", R.color.brand_primary)
         } else if (finished.compareAndSet(false, true)) {
             mainHandler.removeCallbacks(sessionTimeoutRunnable)
             val consumed = ParentAuthSessionManager.global.consumeHighRiskAction(
@@ -474,8 +474,8 @@ class FaceAuthActivity : AppCompatActivity() {
                 )
                 runOnUiThread {
                     setRingColor(ContextCompat.getColor(this, R.color.apple_green))
-                    tvFaceStatus.text = "「${saved.name}」卷积人脸录入成功！"
-                    Toast.makeText(this, "「${saved.name}」录入完成，验证时将自动启用随机动作活体", Toast.LENGTH_LONG).show()
+                    tvFaceStatus.text = "「${saved.name}」人脸录入成功！"
+                    Toast.makeText(this, "「${saved.name}」人脸录入完成，验证时需配合转头/眨眼", Toast.LENGTH_LONG).show()
                     setResult(RESULT_OK)
                     finish()
                 }
