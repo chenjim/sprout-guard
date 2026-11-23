@@ -1684,6 +1684,15 @@ class ParentDashboardActivity : AppCompatActivity() {
                         startInternalParentActivity(Intent(this, ScanWebLoginQrActivity::class.java))
                     }
                 }
+            } else {
+                addCardActionRow(
+                    advRemoteBody,
+                    title = "扫电脑二维码登录",
+                    subtitle = "当前轻量版不含相机组件 · 点击应用内下载升级至人脸版后即可扫码",
+                    trailingText = "需人脸版"
+                ) {
+                    showUpgradeToFaceEditionDialog("扫电脑二维码登录")
+                }
             }
             val activeGrants = store.listPairedRemoteGrants()
             addCardActionRow(
@@ -1695,7 +1704,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                     "当前有效 ${activeGrants.size} 台 · 点击可单个踢出或一键清空"
                 },
                 trailingText = "${activeGrants.size} 台",
-                addTopDivider = com.tjz.padguard.BuildConfig.FACE_EDITION_ENABLED
+                addTopDivider = true
             ) {
                 requireHighRiskStepUp(
                     ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
@@ -1926,12 +1935,12 @@ class ParentDashboardActivity : AppCompatActivity() {
         } else {
             addCardActionRow(
                 secCard,
-                title = "当前为普通轻量版（lite）",
-                subtitle = "已彻底剥离相机权限、ML Kit 与卷积人脸模型以节省体积；支持硬件指纹、青芽密码与微信审批（独立 OTA 通道）",
-                trailingText = "轻量版",
+                title = "家长卷积刷脸免密（MobileFaceNet）",
+                subtitle = "当前为轻量版（不含人脸模型与相机组件）· 点击应用内下载升级为人脸版（约 17 MB，无损保留配置与 Device Owner）",
+                trailingText = "需人脸版",
                 addTopDivider = true
             ) {
-                Toast.makeText(this, "如需离线卷积刷脸，可在官网下载「卷积人脸版 (face)」覆盖安装", Toast.LENGTH_LONG).show()
+                showUpgradeToFaceEditionDialog("家长卷积刷脸免密")
             }
         }
         val secQConfigured = store.isSecurityQuestionsConfigured()
@@ -2093,6 +2102,17 @@ class ParentDashboardActivity : AppCompatActivity() {
                         showAddChildFaceDialog()
                     }
                 }
+            }
+        } else {
+            addSectionHeader("多孩子独立计时 · 实验性 Beta")
+            val childCard = createGroupedCard()
+            addCardActionRow(
+                childCard,
+                title = "开启多孩子人脸独立计时",
+                subtitle = "实验性 Beta · 需人脸识别区分不同孩子并独立分账计时，点击应用内下载升级人脸版",
+                trailingText = "需人脸版"
+            ) {
+                showUpgradeToFaceEditionDialog("多孩子人脸独立计时")
             }
         }
 
@@ -3230,19 +3250,53 @@ class ParentDashboardActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun runManualUpdateCheck(manifestUrl: String) {
+    private fun showUpgradeToFaceEditionDialog(featureName: String) {
+        val isDo = KioskController.isDeviceOwner(this)
+        val installHint = if (isDo) {
+            "• 已具备 Device Owner 权限，下载校验后将静默覆盖重装并自动重启"
+        } else {
+            "• 下载校验完成后将弹出系统安装确认页，点安装即可无损覆盖"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("需要升级至「人脸版」")
+            .setMessage(
+                "「$featureName」需要内置 MobileFaceNet 深度学习人脸与相机组件，当前安装的「轻量版 (lite)」不包含该模块。\n\n" +
+                    "点击下方按钮可在应用内直接下载并升级为「人脸版 (face)」（约 17 MB）：\n" +
+                    "• 同包名同签名，100% 保留现有白名单、策略与 Device Owner 权限\n" +
+                    "$installHint\n" +
+                    "• 升级后后续 OTA 更新将自动跟随人脸版通道"
+            )
+            .setPositiveButton("下载并升级人脸版") { _, _ ->
+                if (store.updateManifestUrl == SilentApkUpdater.LITE_EDITION_MANIFEST_URL) {
+                    store.updateManifestUrl = ""
+                }
+                runManualUpdateCheck(
+                    manifestUrl = SilentApkUpdater.FACE_EDITION_MANIFEST_URL,
+                    allowSameVersion = true,
+                    titleOverride = "正在升级至人脸版"
+                )
+            }
+            .setNegativeButton("暂不升级", null)
+            .show()
+    }
+
+    private fun runManualUpdateCheck(
+        manifestUrl: String,
+        allowSameVersion: Boolean = false,
+        titleOverride: String? = null
+    ) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(20), dp(24), dp(18))
         }
         val tvTitle = TextView(this).apply {
-            text = "正在检查更新..."
+            text = titleOverride ?: "正在检查更新..."
             textSize = 16.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_primary))
         }
         val tvDetail = TextView(this).apply {
-            text = "正在连接更新清单服务器"
+            text = if (allowSameVersion) "正在获取人脸版安装包信息..." else "正在连接更新清单服务器"
             textSize = 13f
             setTextColor(ContextCompat.getColor(this@ParentDashboardActivity, R.color.ink_secondary))
             setPadding(0, dp(6), 0, dp(14))
@@ -3280,7 +3334,7 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         Thread {
             val updater = SilentApkUpdater(applicationContext)
-            when (val res = updater.checkUpdate(manifestUrl)) {
+            when (val res = updater.checkUpdate(manifestUrl, allowSameVersion = allowSameVersion)) {
                 is SilentApkUpdater.CheckResult.UpToDate -> runOnUiThread {
                     if (progressDialog.isShowing) progressDialog.dismiss()
                     Toast.makeText(this, "当前已是最新版本 v${res.currentVersion} (${res.currentCode})", Toast.LENGTH_LONG).show()
@@ -3291,11 +3345,16 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
                 is SilentApkUpdater.CheckResult.HasUpdate -> {
                     runOnUiThread {
-                        tvTitle.text = "正在升级至 v${res.info.versionName}"
+                        tvTitle.text = if (titleOverride != null) {
+                            "$titleOverride v${res.info.versionName}"
+                        } else {
+                            "正在升级至 v${res.info.versionName}"
+                        }
                         tvDetail.text = "准备下载安装包..."
                     }
                     val dlRes = updater.downloadAndCommitInstall(
                         info = res.info,
+                        allowSameVersion = allowSameVersion,
                         onStatus = { statusMsg ->
                             runOnUiThread {
                                 tvDetail.text = statusMsg
