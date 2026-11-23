@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -87,6 +88,8 @@ object ApplePinDialog {
         val brandBlue = ContextCompat.getColor(context, R.color.brand_primary)
         val errRed = ContextCompat.getColor(context, R.color.apple_red)
 
+        val surfaceCard = ContextCompat.getColor(context, R.color.bg_card)
+
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -96,7 +99,7 @@ object ApplePinDialog {
                 } else {
                     cornerRadius = dp(24).toFloat()
                 }
-                setColor(Color.WHITE)
+                setColor(surfaceCard)
             }
             setPadding(dp(22), dp(18), dp(22), dp(24))
         }
@@ -297,9 +300,12 @@ object ApplePinDialog {
         val isPhone = OemCompatibility.isPhone(context)
 
         val buffer = StringBuilder()
+        val surfaceCard = ContextCompat.getColor(context, R.color.bg_card)
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            isFocusable = true
+            isFocusableInTouchMode = true
             background = GradientDrawable().apply {
                 if (isPhone) {
                     val r = dp(28).toFloat()
@@ -307,7 +313,7 @@ object ApplePinDialog {
                 } else {
                     cornerRadius = dp(24).toFloat()
                 }
-                setColor(Color.WHITE)
+                setColor(surfaceCard)
             }
             if (isPhone) {
                 setPadding(dp(20), dp(10), dp(20), dp(26))
@@ -467,7 +473,7 @@ object ApplePinDialog {
                     val isCurrent = !errorHighlight && i == len.coerceAtMost(slotCount - 1) && len < maxLength
                     tv.background = GradientDrawable().apply {
                         cornerRadius = dp(12).toFloat()
-                        setColor(if (hasChar) filledBg else Color.WHITE)
+                        setColor(if (hasChar) filledBg else surfaceCard)
                         val strokeColor = when {
                             errorHighlight -> errRed
                             isCurrent -> brandBlue
@@ -490,7 +496,14 @@ object ApplePinDialog {
         }
         renderSlots()
 
+        var autoSubmitRunnable: Runnable? = null
+        fun cancelPendingAutoSubmit() {
+            autoSubmitRunnable?.let { root.removeCallbacks(it) }
+            autoSubmitRunnable = null
+        }
+
         fun triggerSubmit() {
+            cancelPendingAutoSubmit()
             val code = buffer.toString()
             if (code.length < minLength) {
                 tvError.text = "请输入至少 $minLength 位数字"
@@ -506,6 +519,43 @@ object ApplePinDialog {
                     renderSlots(errorHighlight = true)
                 }
             )
+        }
+
+        fun appendDigit(digit: Char) {
+            tvError.text = ""
+            if (buffer.length < maxLength) {
+                buffer.append(digit)
+                renderSlots()
+                if (minLength == maxLength && buffer.length == maxLength) {
+                    cancelPendingAutoSubmit()
+                    val task = Runnable {
+                        autoSubmitRunnable = null
+                        if (dialog.isShowing && buffer.length == maxLength) {
+                            triggerSubmit()
+                        }
+                    }
+                    autoSubmitRunnable = task
+                    root.postDelayed(task, 80L)
+                }
+            }
+        }
+
+        fun backspace() {
+            cancelPendingAutoSubmit()
+            tvError.text = ""
+            if (buffer.isNotEmpty()) {
+                buffer.deleteCharAt(buffer.length - 1)
+                renderSlots()
+            }
+        }
+
+        fun clearAll() {
+            cancelPendingAutoSubmit()
+            tvError.text = ""
+            if (buffer.isNotEmpty()) {
+                buffer.clear()
+                renderSlots()
+            }
         }
 
         // 数字键盘：手机端用 iPhone 圆形按键；平板保持原 3x4 圆角矩形按键
@@ -535,28 +585,11 @@ object ApplePinDialog {
                 val isAction = key == "确认" || key == "清空" || key == "⌫"
                 val keyClick: (View) -> Unit = { v ->
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    tvError.text = ""
                     when (key) {
-                        "⌫" -> {
-                            if (buffer.isNotEmpty()) {
-                                buffer.deleteCharAt(buffer.length - 1)
-                                renderSlots()
-                            }
-                        }
-                        "清空" -> {
-                            buffer.clear()
-                            renderSlots()
-                        }
+                        "⌫" -> backspace()
+                        "清空" -> clearAll()
                         "确认" -> triggerSubmit()
-                        else -> {
-                            if (buffer.length < maxLength) {
-                                buffer.append(key)
-                                renderSlots()
-                                if (minLength == maxLength && buffer.length == maxLength) {
-                                    v.postDelayed({ triggerSubmit() }, 80L)
-                                }
-                            }
-                        }
+                        else -> key.firstOrNull()?.let { appendDigit(it) }
                     }
                 }
 
@@ -655,6 +688,46 @@ object ApplePinDialog {
             })
         }
 
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            when {
+                keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
+                    appendDigit(('0'.code + (keyCode - KeyEvent.KEYCODE_0)).toChar())
+                    true
+                }
+                keyCode in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> {
+                    appendDigit(('0'.code + (keyCode - KeyEvent.KEYCODE_NUMPAD_0)).toChar())
+                    true
+                }
+                keyCode == KeyEvent.KEYCODE_DEL -> {
+                    backspace()
+                    true
+                }
+                keyCode == KeyEvent.KEYCODE_CLEAR -> {
+                    clearAll()
+                    true
+                }
+                keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    triggerSubmit()
+                    true
+                }
+                keyCode == KeyEvent.KEYCODE_ESCAPE -> {
+                    dialog.dismiss()
+                    true
+                }
+                else -> {
+                    val ch = event.unicodeChar.toChar()
+                    if (ch in '0'..'9') {
+                        appendDigit(ch)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        }
+        dialog.setOnDismissListener { cancelPendingAutoSubmit() }
+
         dialog.show()
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -667,5 +740,6 @@ object ApplePinDialog {
                 setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
         }
+        root.requestFocus()
     }
 }

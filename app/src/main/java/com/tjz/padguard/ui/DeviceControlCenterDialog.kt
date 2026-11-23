@@ -70,6 +70,7 @@ object DeviceControlCenterDialog {
         var a2dpProxy: BluetoothA2dp? = null
         var isBtScanning = false
         var isWifiScanning = false
+        var isWifiListExpanded = false
         val discoveredBtDevices = linkedMapOf<String, BluetoothDevice>()
 
         val colorSurfaceCard = ContextCompat.getColor(activity, R.color.bg_card)
@@ -135,7 +136,7 @@ object DeviceControlCenterDialog {
             setTextColor(colorInkPrimary)
         })
         titleCol.addView(TextView(activity).apply {
-            text = "亮度 · 音量 · 外观 · Wi-Fi · 蓝牙"
+            text = "亮度 · 音量 · 外观 · 蓝牙 · Wi-Fi"
             textSize = 12f
             setTextColor(colorInkMuted)
             setPadding(0, dp(1), 0, 0)
@@ -393,93 +394,7 @@ object DeviceControlCenterDialog {
         themeCard.addView(segRow)
         scrollBody.addView(themeCard)
 
-        // ==================== 模块 3：Wi-Fi 网络连接 ====================
-        val wifiCard = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
-                setColor(colorCanvas)
-            }
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-        }
-        val wifiHeader = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val wifiIconBox = FrameLayout(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(10) }
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(ContextCompat.getColor(activity, R.color.apple_green))
-            }
-        }
-        wifiIconBox.addView(ImageView(activity).apply {
-            setImageResource(R.drawable.ic_status_wifi)
-            setColorFilter(Color.WHITE)
-            layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
-        })
-        wifiHeader.addView(wifiIconBox)
-
-        val wifiTitleCol = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        wifiTitleCol.addView(TextView(activity).apply {
-            text = "Wi-Fi 网络"
-            textSize = 14.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(colorInkPrimary)
-        })
-        val tvWifiStatus = TextView(activity).apply {
-            text = "正在读取网络状态..."
-            textSize = 11.5f
-            setTextColor(colorInkSecondary)
-        }
-        wifiTitleCol.addView(tvWifiStatus)
-        wifiHeader.addView(wifiTitleCol)
-
-        val btnWifiToggle = TextView(activity).apply {
-            text = "开启"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(11), dp(5), dp(11), dp(5))
-        }
-        wifiHeader.addView(btnWifiToggle)
-        wifiCard.addView(wifiHeader)
-
-        val llWifiList = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        wifiCard.addView(llWifiList)
-
-        val btnScanWifi = TextView(activity).apply {
-            text = "扫描附近 Wi-Fi"
-            textSize = 12.5f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(colorBrand)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(colorSurfaceCard)
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
-        }
-        wifiCard.addView(btnScanWifi)
-        scrollBody.addView(wifiCard)
-
-        // ==================== 模块 4：蓝牙耳机连接 ====================
+        // ==================== 模块 3：蓝牙耳机连接 ====================
         val btCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -565,6 +480,116 @@ object DeviceControlCenterDialog {
         }
         btCard.addView(btnScanNew)
         scrollBody.addView(btCard)
+
+        // ==================== 模块 4：Wi-Fi 网络连接（置于最底部，平时仅展示已连接） ====================
+        val wifiCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(colorCanvas)
+            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        val wifiHeader = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val wifiIconBox = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(10) }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(ContextCompat.getColor(activity, R.color.apple_green))
+            }
+        }
+        wifiIconBox.addView(ImageView(activity).apply {
+            setImageResource(R.drawable.ic_status_wifi)
+            setColorFilter(Color.WHITE)
+            layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+        })
+        wifiHeader.addView(wifiIconBox)
+
+        val wifiTitleCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        wifiTitleCol.addView(TextView(activity).apply {
+            text = "Wi-Fi 网络"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colorInkPrimary)
+        })
+        val tvWifiStatus = TextView(activity).apply {
+            text = "正在读取网络状态..."
+            textSize = 11.5f
+            setTextColor(colorInkSecondary)
+        }
+        wifiTitleCol.addView(tvWifiStatus)
+        wifiHeader.addView(wifiTitleCol)
+
+        val btnWifiToggle = TextView(activity).apply {
+            text = "开启"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+        }
+        wifiHeader.addView(btnWifiToggle)
+        wifiCard.addView(wifiHeader)
+
+        val llWifiList = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        wifiCard.addView(llWifiList)
+
+        val wifiActionRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        val btnScanWifi = TextView(activity).apply {
+            text = "切换 / 展开附近 Wi-Fi ▾"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(colorBrand)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(colorSurfaceCard)
+            }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnCollapseWifi = TextView(activity).apply {
+            text = "收起 ▴"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(colorInkSecondary)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(colorSurfaceCard)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8) }
+            visibility = View.GONE
+        }
+        wifiActionRow.addView(btnScanWifi)
+        wifiActionRow.addView(btnCollapseWifi)
+        wifiCard.addView(wifiActionRow)
+        scrollBody.addView(wifiCard)
 
         card.addView(ScrollView(activity).apply {
             addView(scrollBody)
@@ -668,7 +693,8 @@ object DeviceControlCenterDialog {
             if (wifiManager == null) {
                 tvWifiStatus.text = "本设备不支持 Wi-Fi"
                 btnWifiToggle.visibility = View.GONE
-                btnScanWifi.visibility = View.GONE
+                llWifiList.visibility = View.GONE
+                wifiActionRow.visibility = View.GONE
             } else {
                 val enabled = wifiManager.isWifiEnabled
                 btnWifiToggle.visibility = View.VISIBLE
@@ -680,11 +706,12 @@ object DeviceControlCenterDialog {
                 }
 
                 if (!enabled) {
+                    isWifiListExpanded = false
                     tvWifiStatus.text = "点击右侧开启 Wi-Fi 连接网络"
-                    btnScanWifi.visibility = View.GONE
+                    llWifiList.visibility = View.GONE
+                    wifiActionRow.visibility = View.GONE
                 } else {
-                    btnScanWifi.visibility = View.VISIBLE
-                    btnScanWifi.text = if (isWifiScanning) "正在扫描附近 Wi-Fi..." else "刷新附近 Wi-Fi"
+                    wifiActionRow.visibility = View.VISIBLE
                     @Suppress("DEPRECATION")
                     val activeSsid = cleanSsid(runCatching { wifiManager.connectionInfo?.ssid }.getOrNull())
                     tvWifiStatus.text = if (activeSsid.isNotBlank()) {
@@ -692,73 +719,95 @@ object DeviceControlCenterDialog {
                     } else if (!hasWifiScanPerm()) {
                         "已开启 · 正在自动补授扫描权限（Device Owner）"
                     } else {
-                        "已开启 · 点击下方热点连接"
+                        "已开启 · 未连接 Wi-Fi"
                     }
-                    if (!hasWifiScanPerm()) {
-                        KioskController.syncEnforcementPolicies(activity)
-                    } else {
-                        val rawResults: List<ScanResult> = runCatching { wifiManager.scanResults.orEmpty() }.getOrDefault(emptyList())
-                        val bestBySsid = linkedMapOf<String, ScanResult>()
-                        for (sr in rawResults) {
-                            @Suppress("DEPRECATION")
-                            val ssid = cleanSsid(sr.SSID)
-                            if (ssid.isBlank()) continue
-                            val prev = bestBySsid[ssid]
-                            if (prev == null || sr.level > prev.level) {
-                                bestBySsid[ssid] = sr
+
+                    fun addWifiRow(ssid: String, isConnected: Boolean, secured: Boolean) {
+                        val row = LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dp(12), dp(9), dp(12), dp(9))
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(12).toFloat()
+                                setColor(if (isConnected) colorBrandSoft else colorSurfaceCard)
+                            }
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply { bottomMargin = dp(6) }
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener {
+                                if (isConnected) {
+                                    Toast.makeText(activity, "当前已连接「$ssid」", Toast.LENGTH_SHORT).show()
+                                } else if (secured) {
+                                    showWifiPasswordDialog(ssid) { refreshWifiUi() }
+                                } else {
+                                    connectToWifi(ssid, null) { refreshWifiUi() }
+                                }
                             }
                         }
-                        val sorted = bestBySsid.entries.sortedWith(
-                            compareByDescending<Map.Entry<String, ScanResult>> { it.key == activeSsid }
-                                .thenByDescending { it.value.level }
-                        ).take(6)
+                        row.addView(TextView(activity).apply {
+                            text = if (secured) "🔒 $ssid" else ssid
+                            textSize = 13.5f
+                            typeface = if (isConnected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                            setTextColor(colorInkPrimary)
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        })
+                        row.addView(TextView(activity).apply {
+                            text = if (isConnected) "已连接 ✓" else "连接"
+                            textSize = 12f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(
+                                ContextCompat.getColor(
+                                    activity,
+                                    if (isConnected) R.color.apple_green else R.color.brand_primary
+                                )
+                            )
+                        })
+                        llWifiList.addView(row)
+                    }
 
-                        sorted.forEach { (ssid, sr) ->
-                            val isConnected = ssid == activeSsid && activeSsid.isNotBlank()
-                            val secured = isSecuredWifi(sr.capabilities)
-                            val row = LinearLayout(activity).apply {
-                                orientation = LinearLayout.HORIZONTAL
-                                gravity = Gravity.CENTER_VERTICAL
-                                setPadding(dp(12), dp(9), dp(12), dp(9))
-                                background = GradientDrawable().apply {
-                                    cornerRadius = dp(12).toFloat()
-                                    setColor(if (isConnected) colorBrandSoft else colorSurfaceCard)
-                                }
-                                layoutParams = LinearLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.WRAP_CONTENT
-                                ).apply { bottomMargin = dp(6) }
-                                isClickable = true
-                                isFocusable = true
-                                setOnClickListener {
-                                    if (isConnected) {
-                                        Toast.makeText(activity, "当前已连接「$ssid」", Toast.LENGTH_SHORT).show()
-                                    } else if (secured) {
-                                        showWifiPasswordDialog(ssid) { refreshWifiUi() }
-                                    } else {
-                                        connectToWifi(ssid, null) { refreshWifiUi() }
-                                    }
+                    if (!isWifiListExpanded) {
+                        btnScanWifi.text = "切换 / 展开附近 Wi-Fi ▾"
+                        btnCollapseWifi.visibility = View.GONE
+                        if (activeSsid.isNotBlank()) {
+                            llWifiList.visibility = View.VISIBLE
+                            addWifiRow(ssid = activeSsid, isConnected = true, secured = false)
+                        } else {
+                            llWifiList.visibility = View.GONE
+                        }
+                    } else {
+                        btnScanWifi.text = if (isWifiScanning) "正在扫描附近 Wi-Fi..." else "刷新附近 Wi-Fi"
+                        btnCollapseWifi.visibility = View.VISIBLE
+                        if (!hasWifiScanPerm()) {
+                            llWifiList.visibility = View.GONE
+                            KioskController.syncEnforcementPolicies(activity)
+                        } else {
+                            val rawResults: List<ScanResult> = runCatching { wifiManager.scanResults.orEmpty() }.getOrDefault(emptyList())
+                            val bestBySsid = linkedMapOf<String, ScanResult>()
+                            for (sr in rawResults) {
+                                @Suppress("DEPRECATION")
+                                val ssid = cleanSsid(sr.SSID)
+                                if (ssid.isBlank()) continue
+                                val prev = bestBySsid[ssid]
+                                if (prev == null || sr.level > prev.level) {
+                                    bestBySsid[ssid] = sr
                                 }
                             }
-                            row.addView(TextView(activity).apply {
-                                text = if (secured) "🔒 $ssid" else ssid
-                                textSize = 13.5f
-                                typeface = if (isConnected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                                setTextColor(colorInkPrimary)
-                                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                            })
-                            row.addView(TextView(activity).apply {
-                                text = if (isConnected) "已连接 ✓" else "连接"
-                                textSize = 12f
-                                typeface = Typeface.DEFAULT_BOLD
-                                setTextColor(
-                                    ContextCompat.getColor(
-                                        activity,
-                                        if (isConnected) R.color.apple_green else R.color.brand_primary
-                                    )
-                                )
-                            })
-                            llWifiList.addView(row)
+                            val sorted = bestBySsid.entries.sortedWith(
+                                compareByDescending<Map.Entry<String, ScanResult>> { it.key == activeSsid }
+                                    .thenByDescending { it.value.level }
+                            ).take(6)
+
+                            llWifiList.visibility = if (sorted.isEmpty() && activeSsid.isBlank()) View.GONE else View.VISIBLE
+                            if (activeSsid.isNotBlank() && sorted.none { it.key == activeSsid }) {
+                                addWifiRow(ssid = activeSsid, isConnected = true, secured = false)
+                            }
+                            sorted.forEach { (ssid, sr) ->
+                                val isConnected = ssid == activeSsid && activeSsid.isNotBlank()
+                                addWifiRow(ssid = ssid, isConnected = isConnected, secured = isSecuredWifi(sr.capabilities))
+                            }
                         }
                     }
                 }
@@ -787,6 +836,7 @@ object DeviceControlCenterDialog {
             if (!hasWifiScanPerm()) {
                 KioskController.syncEnforcementPolicies(activity)
             }
+            isWifiListExpanded = true
             @Suppress("DEPRECATION")
             isWifiScanning = runCatching { wm.startScan() }.getOrDefault(false)
             refreshWifiUi()
@@ -794,6 +844,11 @@ object DeviceControlCenterDialog {
                 isWifiScanning = false
                 refreshWifiUi()
             }, 3500L)
+        }
+
+        btnCollapseWifi.setOnClickListener {
+            isWifiListExpanded = false
+            refreshWifiUi()
         }
 
         // -------------------- 蓝牙逻辑 --------------------
