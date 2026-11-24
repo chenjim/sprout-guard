@@ -30,6 +30,14 @@ import java.security.MessageDigest
  */
 class SilentApkUpdater(private val ctx: Context) {
 
+    data class PatchInfo(
+        val fromVersionCode: Int,
+        val fromSha256: String,
+        val patchUrl: String,
+        val sha256: String,
+        val sizeBytes: Long
+    )
+
     data class UpdateInfo(
         val versionCode: Int,
         val versionName: String,
@@ -37,7 +45,8 @@ class SilentApkUpdater(private val ctx: Context) {
         val sha256: String,
         val sizeBytes: Long,
         val notes: String,
-        val manifestUrl: String = ""
+        val manifestUrl: String = "",
+        val patches: List<PatchInfo> = emptyList()
     )
 
     sealed class CheckResult {
@@ -135,51 +144,67 @@ class SilentApkUpdater(private val ctx: Context) {
 
         val dir = File(ctx.filesDir, "padguard_update").apply { mkdirs() }
         val tmpFile = File(dir, "downloading.apk")
+        val patchTmpFile = File(dir, "downloading.apkpatch")
         val apkFile = File(dir, "update.apk")
 
         return try {
-            onStatus("正在下载新版本 v${info.versionName}...")
-            onProgress(0L, info.sizeBytes, 0)
-            val downloadStartedNs = System.nanoTime()
-            val (ins, _) = openGet(info.downloadUrl, 12_000, 90_000)
-            val expectedTotal = info.sizeBytes
-            ins.use { input ->
-                FileOutputStream(tmpFile).use { fos ->
-                    val buf = ByteArray(1 shl 16)
-                    var read = 0L
-                    var lastEmitMs = 0L
-                    var lastPct = -1
-                    while (true) {
-                        if (isDownloadDeadlineExceeded(downloadStartedNs, System.nanoTime())) {
-                            throw IOException("安装包下载总耗时超过 5 分钟安全上限，已中止")
-                        }
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        if (isDownloadDeadlineExceeded(downloadStartedNs, System.nanoTime())) {
-                            throw IOException("安装包下载总耗时超过 5 分钟安全上限，已中止")
-                        }
-                        read += n
-                        if (read > MAX_APK_BYTES || read > expectedTotal) {
-                            throw IOException("安装包下载字节数超出预期上限 ($read > $expectedTotal)")
-                        }
-                        fos.write(buf, 0, n)
-                        val now = System.currentTimeMillis()
-                        val pct = ((read * 100L) / expectedTotal).toInt().coerceIn(0, 100)
-                        if (now - lastEmitMs >= 120L || pct != lastPct) {
-                            lastEmitMs = now
-                            lastPct = pct
-                            onProgress(read, expectedTotal, pct)
-                        }
+            var preparedByPatch = false
+            val matchingPatch = selectMatchingPatch(info, localCode)
+            if (matchingPatch != null) {
+                preparedByPatch = runCatching {
+                    val baseApk = File(ctx.applicationInfo.sourceDir)
+                    val baseSha = ApkPatcher.sha256Hex(baseApk)
+                    if (!baseSha.equals(matchingPatch.fromSha256, ignoreCase = true)) {
+                        throw SecurityException("本地基准 APK 摘要未命中增量补丁")
                     }
-                    if (read != expectedTotal) {
-                        throw IOException("文件大小不完整 ($read / $expectedTotal)")
+                    if (!isTrustedUpdateManifestAndApkOrigin(effectiveManifestUrl, matchingPatch.patchUrl) ||
+                        !isValidUpdateUrl(matchingPatch.patchUrl)
+                    ) {
+                        throw SecurityException("增量补丁下载地址不受信任")
                     }
-                    onProgress(read, expectedTotal, 100)
+                    val patchMb = String.format("%.2f MB", matchingPatch.sizeBytes / (1024.0 * 1024.0))
+                    onStatus("正在增量下载补丁 v${info.versionName}（$patchMb）...")
+                    downloadFileBounded(
+                        url = matchingPatch.patchUrl,
+                        targetFile = patchTmpFile,
+                        expectedTotal = matchingPatch.sizeBytes,
+                        onProgress = onProgress
+                    )
+                    onStatus("正在校验增量补丁完整性...")
+                    val actualPatchSha = sha256Of(patchTmpFile)
+                    if (!actualPatchSha.equals(matchingPatch.sha256, ignoreCase = true)) {
+                        throw SecurityException("增量补丁 SHA-256 校验未通过")
+                    }
+                    onStatus("正在本地合成新版安装包 v${info.versionName}...")
+                    ApkPatcher.applyPatch(
+                        baseApk = baseApk,
+                        patchFile = patchTmpFile,
+                        outputApk = tmpFile,
+                        expectedNewSha256 = info.sha256,
+                        expectedNewSize = info.sizeBytes
+                    )
+                    true
+                }.getOrElse {
+                    patchTmpFile.delete()
+                    tmpFile.delete()
+                    onStatus("增量补丁未命中或合成失败，自动回退全量下载 v${info.versionName}...")
+                    false
                 }
+                patchTmpFile.delete()
             }
 
-            if (tmpFile.length() != expectedTotal || tmpFile.length() <= MIN_APK_BYTES) {
-                throw IOException("下载的安装包大小校验异常")
+            if (!preparedByPatch) {
+                onStatus("正在下载新版本 v${info.versionName}...")
+                downloadFileBounded(
+                    url = info.downloadUrl,
+                    targetFile = tmpFile,
+                    expectedTotal = info.sizeBytes,
+                    onProgress = onProgress
+                )
+            }
+
+            if (tmpFile.length() != info.sizeBytes || tmpFile.length() <= MIN_APK_BYTES) {
+                throw IOException("安装包大小校验异常")
             }
 
             onStatus("正在校验 SHA-256 完整性...")
@@ -206,8 +231,62 @@ class SilentApkUpdater(private val ctx: Context) {
             commitPackageInstallerSession(apkFile)
             Result.success(Unit)
         } catch (e: Exception) {
+            patchTmpFile.delete()
             tmpFile.delete()
             Result.failure(e)
+        }
+    }
+
+    private fun selectMatchingPatch(info: UpdateInfo, localCode: Int): PatchInfo? {
+        if (info.patches.isEmpty()) return null
+        val srcPath = ctx.applicationInfo?.sourceDir ?: return null
+        val baseApk = File(srcPath)
+        if (!baseApk.isFile || !baseApk.canRead()) return null
+        return info.patches.firstOrNull { it.fromVersionCode == localCode }
+    }
+
+    private fun downloadFileBounded(
+        url: String,
+        targetFile: File,
+        expectedTotal: Long,
+        onProgress: (downloadedBytes: Long, totalBytes: Long, percent: Int) -> Unit
+    ) {
+        onProgress(0L, expectedTotal, 0)
+        val downloadStartedNs = System.nanoTime()
+        val (ins, _) = openGet(url, 12_000, 90_000)
+        ins.use { input ->
+            FileOutputStream(targetFile).use { fos ->
+                val buf = ByteArray(1 shl 16)
+                var read = 0L
+                var lastEmitMs = 0L
+                var lastPct = -1
+                while (true) {
+                    if (isDownloadDeadlineExceeded(downloadStartedNs, System.nanoTime())) {
+                        throw IOException("下载总耗时超过 5 分钟安全上限，已中止")
+                    }
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (isDownloadDeadlineExceeded(downloadStartedNs, System.nanoTime())) {
+                        throw IOException("下载总耗时超过 5 分钟安全上限，已中止")
+                    }
+                    read += n
+                    if (read > MAX_APK_BYTES || read > expectedTotal) {
+                        throw IOException("下载字节数超出预期上限 ($read > $expectedTotal)")
+                    }
+                    fos.write(buf, 0, n)
+                    val now = System.currentTimeMillis()
+                    val pct = ((read * 100L) / expectedTotal).toInt().coerceIn(0, 100)
+                    if (now - lastEmitMs >= 120L || pct != lastPct) {
+                        lastEmitMs = now
+                        lastPct = pct
+                        onProgress(read, expectedTotal, pct)
+                    }
+                }
+                if (read != expectedTotal) {
+                    throw IOException("文件大小不完整 ($read / $expectedTotal)")
+                }
+                onProgress(read, expectedTotal, 100)
+            }
         }
     }
 
@@ -375,6 +454,7 @@ class SilentApkUpdater(private val ctx: Context) {
         const val FACE_EDITION_MANIFEST_URL: String =
             "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version-face.json"
         const val MAX_MANIFEST_BYTES: Int = 64 * 1024
+        const val MIN_PATCH_BYTES: Long = 82L
         const val MIN_APK_BYTES: Long = 64 * 1024L
         const val MAX_APK_BYTES: Long = 150L * 1024L * 1024L
         const val MAX_DOWNLOAD_DURATION_MS: Long = 5 * 60 * 1000L
@@ -642,6 +722,11 @@ class SilentApkUpdater(private val ctx: Context) {
             if (!isAllowedVersionCode(remoteCode, localCode, allowSameVersion)) {
                 return CheckResult.UpToDate(localName, localCode)
             }
+            val parsedPatches = parseValidatedPatches(
+                manifestUrl = cleanManifestUrl,
+                rawPatches = obj["patches"],
+                fullApkSizeBytes = sizeBytes
+            )
             val info = UpdateInfo(
                 versionCode = remoteCode,
                 versionName = remoteName.ifBlank { "code-$remoteCode" },
@@ -649,9 +734,58 @@ class SilentApkUpdater(private val ctx: Context) {
                 sha256 = sha256,
                 sizeBytes = sizeBytes,
                 notes = MiniJson.optString(obj, "notes", ""),
-                manifestUrl = cleanManifestUrl
+                manifestUrl = cleanManifestUrl,
+                patches = parsedPatches
             )
             return CheckResult.HasUpdate(info)
+        }
+
+        private fun parseValidatedPatches(
+            manifestUrl: String,
+            rawPatches: Any?,
+            fullApkSizeBytes: Long
+        ): List<PatchInfo> {
+            val list = rawPatches as? List<*> ?: return emptyList()
+            val out = ArrayList<PatchInfo>()
+            for (item in list) {
+                @Suppress("UNCHECKED_CAST")
+                val map = item as? Map<String, Any?> ?: continue
+                val fromCode = MiniJson.optInt(map, "fromVersionCode", -1)
+                if (fromCode <= 0) continue
+                val fromSha = MiniJson.optString(map, "fromSha256", "").trim().lowercase()
+                if (!isValidSha256Hex(fromSha)) continue
+                val patchSha = MiniJson.optString(map, "sha256", "").trim().lowercase()
+                if (!isValidSha256Hex(patchSha)) continue
+                val patchSize = MiniJson.optLong(map, "size", -1L)
+                if (patchSize < MIN_PATCH_BYTES || patchSize >= fullApkSizeBytes) continue
+                val rawPatchUrl = MiniJson.optString(map, "patch_url", "").trim()
+                val resolvedUrl = if (rawPatchUrl.isNotEmpty()) {
+                    rawPatchUrl
+                } else {
+                    val patchFile = MiniJson.optString(map, "patch", "").trim().trimStart('/')
+                    if (patchFile.isNotEmpty()) {
+                        runCatching { URL(URL(manifestUrl), patchFile).toString() }.getOrDefault("")
+                    } else {
+                        ""
+                    }
+                }
+                if (resolvedUrl.isBlank() ||
+                    !isValidUpdateUrl(resolvedUrl) ||
+                    !isTrustedUpdateManifestAndApkOrigin(manifestUrl, resolvedUrl)
+                ) {
+                    continue
+                }
+                out.add(
+                    PatchInfo(
+                        fromVersionCode = fromCode,
+                        fromSha256 = fromSha,
+                        patchUrl = resolvedUrl,
+                        sha256 = patchSha,
+                        sizeBytes = patchSize
+                    )
+                )
+            }
+            return out
         }
     }
 }
