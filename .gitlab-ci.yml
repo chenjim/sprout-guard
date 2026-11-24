@@ -187,13 +187,17 @@ test-build-publish:
         -o /dev/null -w "⏱️ face APK 上传: http=%{http_code} time=%{time_total}s\n" \
         -H "PRIVATE-TOKEN: $APKDIST_TOKEN" --upload-file "$FACE_APK_NAME" "$FACE_APK_URL"
 
-      export VER_NAME VER_CODE LITE_APK_NAME LITE_APK_URL FACE_APK_NAME FACE_APK_URL
+      export VER_NAME VER_CODE LITE_APK_NAME LITE_APK_URL FACE_APK_NAME FACE_APK_URL PKG_VER
       python3 - <<'PYEOF'
-      import base64, datetime, hashlib, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+      import base64, datetime, hashlib, json, os, pathlib, re, shutil, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+
+      sys.path.insert(0, os.path.abspath("scripts"))
+      import apk_diff
 
       token = os.environ["APKDIST_TOKEN"].strip()
       ver_name = os.environ["VER_NAME"].strip()
       ver_code = int(os.environ["VER_CODE"])
+      pkg_ver = os.environ["PKG_VER"].strip()
       lite_file = os.environ["LITE_APK_NAME"].strip()
       lite_url = os.environ["LITE_APK_URL"].strip()
       face_file = os.environ["FACE_APK_NAME"].strip()
@@ -205,6 +209,8 @@ test-build-publish:
       MANIFEST_LITE_PATH = "pad-time-guard/version.json"
       MANIFEST_FACE_PATH = "pad-time-guard/version-face.json"
       HISTORY_PATH = "pad-time-guard/history.json"
+      HISTORY_CACHE_ROOT = pathlib.Path.home() / ".cache" / "sprout-guard" / "apk-history"
+      MAX_CACHED_BASES = 3
 
       def file_meta(path):
           data = open(path, "rb").read()
@@ -257,13 +263,135 @@ test-build-publish:
                   time.sleep(3)
           return 0, {"err": last_err}
 
+      def upload_generic_file(local_path, remote_url):
+          r = subprocess.run([
+              "curl", "-fsS", "-H", "Expect:",
+              "--connect-timeout", "20", "--speed-limit", "4096", "--speed-time", "45",
+              "--max-time", "300", "--retry", "3", "--retry-delay", "5", "--retry-all-errors",
+              "-o", "/dev/null",
+              "-H", f"PRIVATE-TOKEN: {token}",
+              "--upload-file", str(local_path), remote_url,
+          ])
+          return r.returncode == 0
+
+      def build_patches_for_edition(edition, new_apk_path, new_code, new_sha, new_size, prev_manifest_obj):
+          cache_dir = HISTORY_CACHE_ROOT / edition
+          cache_dir.mkdir(parents=True, exist_ok=True)
+          # Bootstrap cache from currently published manifest if not yet cached
+          if isinstance(prev_manifest_obj, dict):
+              prev_code = int(prev_manifest_obj.get("versionCode") or 0)
+              prev_sha = str(prev_manifest_obj.get("sha256") or "").strip().lower()
+              prev_url = str(prev_manifest_obj.get("apk_url") or "").strip()
+              if 0 < prev_code < new_code and len(prev_sha) == 64 and prev_url.startswith("https://"):
+                  cached_apk = cache_dir / f"{prev_code}.apk"
+                  cached_meta = cache_dir / f"{prev_code}.json"
+                  if not cached_apk.is_file():
+                      try:
+                          tmp_dl = cache_dir / f".dl-{prev_code}.apk"
+                          req = urllib.request.Request(prev_url, headers={"User-Agent": "SproutGuard-CI-Diff"})
+                          with urllib.request.urlopen(req, timeout=120) as r:
+                              data = r.read()
+                          if hashlib.sha256(data).hexdigest().lower() == prev_sha:
+                              tmp_dl.write_bytes(data)
+                              tmp_dl.replace(cached_apk)
+                              cached_meta.write_text(json.dumps({
+                                  "versionCode": prev_code,
+                                  "sha256": prev_sha,
+                                  "size": len(data),
+                              }), encoding="utf-8")
+                              print(f"📥 已拉取 {edition} 历史基准包 code={prev_code} ({len(data)/(1024*1024):.2f} MB)")
+                      except Exception as ex:
+                          print(f"⚠️ 拉取 {edition} 历史基准包失败（不影响全量发布）: {ex}")
+
+          # Collect cached bases with versionCode < new_code, newest first
+          bases = []
+          for meta_p in cache_dir.glob("*.json"):
+              try:
+                  m = json.loads(meta_p.read_text(encoding="utf-8"))
+                  c = int(m.get("versionCode") or 0)
+                  apk_p = cache_dir / f"{c}.apk"
+                  if 0 < c < new_code and apk_p.is_file():
+                      bases.append((c, apk_p, str(m.get("sha256") or "").lower()))
+              except Exception:
+                  pass
+          bases.sort(key=lambda x: x[0], reverse=True)
+
+          new_bytes = pathlib.Path(new_apk_path).read_bytes()
+          patches = []
+          for old_code, old_apk_p, _ in bases[:MAX_CACHED_BASES]:
+              try:
+                  old_bytes = old_apk_p.read_bytes()
+                  old_sha = hashlib.sha256(old_bytes).hexdigest()
+                  t0 = time.time()
+                  patch_bytes = apk_diff.generate_patch_bytes(old_bytes, new_bytes)
+                  rebuilt = apk_diff.apply_patch_bytes(old_bytes, patch_bytes)
+                  if rebuilt != new_bytes:
+                      print(f"⚠️ {edition} 补丁自检不一致 ({old_code}->{new_code})，已跳过")
+                      continue
+                  if len(patch_bytes) >= int(new_size * 0.75):
+                      print(f"ℹ️ {edition} 补丁体积占比过高 ({len(patch_bytes)}/{new_size})，跳过增量")
+                      continue
+                  patch_name = f"pad-time-guard-v{ver_name}-{edition}-from-{old_code}.apkpatch"
+                  patch_local = pathlib.Path(patch_name)
+                  patch_local.write_bytes(patch_bytes)
+                  patch_url = f"https://gitlab.com/api/v4/projects/{PROJ}/packages/generic/pad-time-guard/{pkg_ver}/{patch_name}"
+                  if upload_generic_file(patch_local, patch_url):
+                      patch_sha = hashlib.sha256(patch_bytes).hexdigest()
+                      patches.append({
+                          "fromVersionCode": old_code,
+                          "fromSha256": old_sha,
+                          "patch": patch_name,
+                          "patch_url": patch_url,
+                          "sha256": patch_sha,
+                          "size": len(patch_bytes),
+                      })
+                      pct = len(patch_bytes) / new_size * 100.0
+                      print(f"🧩 {edition} 增量补丁已发布: {old_code}->{new_code} = {len(patch_bytes)/1024:.1f} KB ({pct:.1f}%, {time.time()-t0:.2f}s)")
+              except Exception as ex:
+                  print(f"⚠️ 生成 {edition} 增量补丁失败 ({old_code}->{new_code}): {ex}")
+
+          # Save current APK into local history cache and prune older entries
+          try:
+              cur_apk = cache_dir / f"{new_code}.apk"
+              cur_meta = cache_dir / f"{new_code}.json"
+              shutil.copy2(new_apk_path, cur_apk)
+              cur_meta.write_text(json.dumps({
+                  "versionCode": new_code,
+                  "sha256": new_sha,
+                  "size": new_size,
+              }), encoding="utf-8")
+              all_codes = sorted(
+                  [int(p.stem) for p in cache_dir.glob("*.json") if p.stem.isdigit()],
+                  reverse=True,
+              )
+              for stale in all_codes[MAX_CACHED_BASES:]:
+                  (cache_dir / f"{stale}.apk").unlink(missing_ok=True)
+                  (cache_dir / f"{stale}.json").unlink(missing_ok=True)
+          except Exception as ex:
+              print(f"⚠️ 更新本地 APK 历史缓存失败: {ex}")
+          return patches
+
       BRANCH = "ota"
       enc_lite = urllib.parse.quote(MANIFEST_LITE_PATH, safe="")
       enc_face = urllib.parse.quote(MANIFEST_FACE_PATH, safe="")
       enc_hist = urllib.parse.quote(HISTORY_PATH, safe="")
-      chk_lite, _ = api(f"/projects/{PROJ}/repository/files/{enc_lite}?ref={BRANCH}", method="GET")
-      chk_face, _ = api(f"/projects/{PROJ}/repository/files/{enc_face}?ref={BRANCH}", method="GET")
+      chk_lite, lite_prev_resp = api(f"/projects/{PROJ}/repository/files/{enc_lite}?ref={BRANCH}", method="GET")
+      chk_face, face_prev_resp = api(f"/projects/{PROJ}/repository/files/{enc_face}?ref={BRANCH}", method="GET")
       chk_hist, hist_resp = api(f"/projects/{PROJ}/repository/files/{enc_hist}?ref={BRANCH}", method="GET")
+
+      def decode_repo_json(status_code, resp_obj):
+          if status_code == 200 and isinstance(resp_obj, dict) and resp_obj.get("content"):
+              try:
+                  return json.loads(base64.b64decode(resp_obj["content"]).decode("utf-8"))
+              except Exception:
+                  return None
+          return None
+
+      prev_lite_manifest = decode_repo_json(chk_lite, lite_prev_resp)
+      prev_face_manifest = decode_repo_json(chk_face, face_prev_resp)
+
+      lite_patches = build_patches_for_edition("lite", lite_file, ver_code, lite_sha, lite_size, prev_lite_manifest)
+      face_patches = build_patches_for_edition("face", face_file, ver_code, face_sha, face_size, prev_face_manifest)
 
       existing_versions = []
       if chk_hist == 200 and isinstance(hist_resp, dict) and hist_resp.get("content"):
@@ -287,6 +415,7 @@ test-build-publish:
           "sha256": lite_sha,
           "size": lite_size,
           "notes": notes,
+          "patches": lite_patches,
       }
       face_manifest = {
           "versionCode": ver_code,
@@ -297,6 +426,7 @@ test-build-publish:
           "sha256": face_sha,
           "size": face_size,
           "notes": notes,
+          "patches": face_patches,
       }
       lite_content = json.dumps(lite_manifest, ensure_ascii=False, indent=2) + "\n"
       face_content = json.dumps(face_manifest, ensure_ascii=False, indent=2) + "\n"
