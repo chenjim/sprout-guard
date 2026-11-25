@@ -2,6 +2,13 @@
 
 本文件由 CI 在发版时自动解析并同步到下载门户的 `history.json` 与 `version.json`。新增版本时按 `## [x.y.z] - YYYY-MM-DD` 格式追加在顶部即可；若未手动编写，CI 将自动提取非 Merge 提交标题作为更新摘要。
 
+## [3.32.0] - 2026-11-25
+- **重构「微信消息通知」为 Apple 风格双通道独立标签页（默认推荐「微信测试号」，次级独立「iLink 机器人」）**：
+  - 彻底拆分「微信测试号」与「iLink 机器人」两套配置、绑定与专属测试按钮：在测试号页点测试只校验并测试测试号，不再误报要求绑定 iLink；若旧版已绑家长但缺少自有 AppID/AppSecret，会直接给出醒目引导
+  - 优化测试号凭据配置引导，移除易踩坑的“微信内扫码打开电脑登录页”弹窗，改为一键复制网址（电脑/另一台设备打开）与模板正文
+- **修复小米安全键盘（`com.miui.securityinputmethod`）在受控模式下弹不出来的问题**：将经系统签名校验的 `com.miui.securityinputmethod` 加入 LockTask 核心系统白名单
+- **恢复受控模式下的系统截屏能力**：将经系统签名校验的 `com.miui.screenshot` 加入核心系统白名单，在 `KioskController` 中显式放行 `setScreenCaptureDisabled(false)` 并补充 `LOCK_TASK_FEATURE_GLOBAL_ACTIONS`
+
 ## [3.31.5] - 2026-11-24
 - 新增 **APK 二进制增量更新（`APKPATCH1` 差分补丁）**：CI 自动基于历史版本生成 `lite` / `face` 双风味增量补丁并写入 `version.json` / `version-face.json` 的 `patches` 字段，`face` 版日常迭代更新流量可从 ~17 MB 降至不足 1 MB
 - 客户端内置零依赖纯 Kotlin 流式合成器（`ApkPatcher`），合成前后强制校验基准包与目标包 SHA-256 及原始签名一致性；跨版本未命中或任何校验异常均自动无感回退全量下载

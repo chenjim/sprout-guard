@@ -619,6 +619,57 @@ object WeChatOfficialPushClient {
         }
     }
 
+    fun sendOfficialTestMessageAsync(
+        context: Context,
+        cfg: WeChatPushConfig,
+        onResult: (Result<String>) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val consoleUrl = PolicyStore.get(appCtx).getMqttRemoteConfig().effectiveConsoleBaseUrl()
+        ioExecutor.execute {
+            val res = when {
+                !cfg.hasOfficialCredentials() ->
+                    Result.failure(IllegalStateException("请先填入您自己的测试号 AppID 和 AppSecret"))
+                cfg.parents.isEmpty() ->
+                    Result.failure(IllegalStateException("请先扫码绑定至少一位家长微信"))
+                else -> sendOfficialTemplateSync(
+                    cfg = cfg,
+                    title = "微信测试号推送测试成功",
+                    detail = "点击本消息卡片可直接打开青芽在线远程控制台，一键加时或锁屏。",
+                    consoleBaseUrl = consoleUrl
+                ).map { count -> "已送达微信测试号（${count} 位家长）" }
+            }
+            mainHandler.post { onResult(res) }
+        }
+    }
+
+    fun sendIlinkTestMessageAsync(
+        context: Context,
+        cfg: WeChatPushConfig,
+        onResult: (Result<String>) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val consoleUrl = sanitizeConsoleUrl(PolicyStore.get(appCtx).getMqttRemoteConfig().effectiveConsoleBaseUrl())
+        ioExecutor.execute {
+            val res = if (!cfg.ilinkBot.isBound()) {
+                Result.failure(IllegalStateException("尚未绑定 iLink 机器人，请先扫码绑定"))
+            } else {
+                val device = deviceModelLabel()
+                val textMsg = buildString {
+                    append("【青芽守护】iLink 机器人测试成功\n")
+                    append("设备：").append(device).append("\n")
+                    append("可直接回复「状态 / 锁屏 / 写作业」遥控设备。")
+                    if (consoleUrl.isNotBlank()) {
+                        append("\n在线控制台：").append(consoleUrl)
+                    }
+                }
+                WeChatIlinkBotClient.sendTextToBoundParentSync(appCtx, cfg.ilinkBot, textMsg)
+                    .map { "已送达 iLink 机器人" }
+            }
+            mainHandler.post { onResult(res) }
+        }
+    }
+
     fun sendTestMessageAsync(
         context: Context,
         cfg: WeChatPushConfig,

@@ -13,6 +13,8 @@ object EssentialPackagePolicy {
         "com.android.systemui",
         "miui.systemui.plugin",
         "com.miui.misound",
+        "com.miui.securityinputmethod",
+        "com.miui.screenshot",
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller",
         "com.android.documentsui",
