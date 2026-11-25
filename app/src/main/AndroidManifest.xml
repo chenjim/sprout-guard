@@ -123,6 +123,13 @@
             android:launchMode="singleTop"
             android:lockTaskMode="if_whitelisted" />
 
+        <activity
+            android:name=".ui.WeChatSandboxAutoSetupActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:lockTaskMode="if_whitelisted" />
+
         <service
             android:name=".service.UsageMonitorService"
             android:directBootAware="true"

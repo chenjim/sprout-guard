@@ -308,7 +308,12 @@ object WeChatPushUiHelper {
         }
         credCard.addView(tvCredDesc)
 
-        val btnConfigSandbox = makeSecondaryBtn("填写 / 修改测试号凭据").apply {
+        val btnAutoSetupSandbox = makePrimaryBtn("平板打开测试号（微信扫平板自动配置）").apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(8)
+        }
+        credCard.addView(btnAutoSetupSandbox)
+
+        val btnConfigSandbox = makeSecondaryBtn("手动填写 / 修改测试号凭据", colorInkPrimary).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -625,6 +630,13 @@ object WeChatPushUiHelper {
         tabIlink.setOnClickListener {
             activeTab = 1
             refreshView()
+        }
+
+        btnAutoSetupSandbox.setOnClickListener {
+            cfg = collectCurrentConfig()
+            saveWeChatConfig(cfg)
+            dialog.dismiss()
+            activity.startActivity(android.content.Intent(activity, WeChatSandboxAutoSetupActivity::class.java))
         }
 
         btnConfigSandbox.setOnClickListener {

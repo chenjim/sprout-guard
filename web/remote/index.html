@@ -1342,10 +1342,90 @@ if(typeof document!=='undefined'){
       }
     }catch(_){}
 
+function detectClientDeviceLabel(){
+  try{
+    const ua=navigator.userAgent||'';
+    if(/iPhone/i.test(ua))return '家长 iPhone';
+    if(/iPad/i.test(ua))return '家长 iPad';
+    if(/Xiaomi|Redmi|MI /i.test(ua))return '家长小米手机';
+    if(/HUAWEI|HarmonyOS/i.test(ua))return '家长华为手机';
+    if(/Android/i.test(ua))return '家长安卓手机';
+    if(/Mac OS/i.test(ua))return '家长 Mac 浏览器';
+    if(/Windows/i.test(ua))return '家长 Windows 浏览器';
+  }catch(_){}
+  return '家长浏览器';
+}
+
+function parseOneTimePairFromHash(hashStr){
+  const m=String(hashStr||'').match(/[#&]pair=([A-Za-z0-9_-]+)/);
+  if(!m)return null;
+  try{
+    const obj=JSON.parse(b64uToUtf8(m[1]));
+    if(!obj||typeof obj.pid!=='string'||typeof obj.pk!=='string'||obj.pk.length!==64||typeof obj.wss!=='string'){
+      return null;
+    }
+    return obj;
+  }catch(_){return null}
+}
+
+function startOneTimePairClaimFlow(pairObj){
+  showToast('正在与「'+(pairObj.dev||'设备')+'」加密握手配对...');
+  const pkBytes=fromHex(pairObj.pk);
+  if(!pkBytes){openPairBox();return}
+  const claimTopic='st/pair/q1/'+pairObj.pid+'/claim';
+  const grantTopic='st/pair/q1/'+pairObj.pid+'/grant';
+  const s=new WebSocket(pairObj.wss,'mqtt');
+  s.binaryType='arraybuffer';
+  let done=false;
+  const finish=(ok)=>{if(done)return;done=true;clearTimeout(to);try{s.close()}catch(_){};if(!ok){showToast('一次性配对码已过期或已使用，请在平板重新点「扫码绑定手机」');if(DEVICES.length){applyConfig(DEVICES[ACTIVE_IDX],false)}else{openPairBox()}}};
+  const to=setTimeout(()=>finish(false),15000);
+  s.onopen=()=>{s.send(mqttConnectPkt('st_claim_'+randHex(4),pairObj.user||'',pairObj.pass||''))};
+  s.onmessage=ev=>{
+    const buf=new Uint8Array(ev.data);let pos=0;
+    while(pos<buf.length){
+      const hdr=buf[pos++];const type=hdr>>4;
+      let mul=1,rl=0;while(pos<buf.length){const d=buf[pos++];rl+=(d&127)*mul;mul*=128;if((d&128)===0)break}
+      const body=buf.slice(pos,pos+rl);pos+=rl;
+      if(type===2&&body[1]===0){
+        s.send(mqttSubPkt(3,grantTopic));
+      }else if(type===9){
+        const env=encryptV2(pkBytes,'c2s',claimTopic,pairObj.pid,Date.now(),{action:'claim_pair',label:detectClientDeviceLabel()});
+        s.send(mqttPubPkt(claimTopic,JSON.stringify(env)));
+      }else if(type===3){
+        const tlen=(body[0]<<8)|body[1];let p=2+tlen;
+        if(((hdr>>1)&3)>0)p+=2;
+        try{
+          const env=JSON.parse(dec.decode(body.slice(p)));
+          const plain=decryptV2Text(pkBytes,'s2c',grantTopic,env,pairObj.pid,null);
+          if(!plain)return;
+          const rawCfg=JSON.parse(plain);
+          if(rawCfg&&rawCfg.wss&&rawCfg.cmdTopic&&rawCfg.channelKey){
+            finish(true);
+            if(typeof rawCfg.grantId==='string'&&typeof rawCfg.grantKey==='string'&&rawCfg.grantKey.length===64){
+              setEphemeralAuth(rawCfg.cmdTopic,rawCfg.grantKey,rawCfg.grantId,rawCfg.grantExp||0);
+            }
+            const cleanCfg=upsertDevice(rawCfg);
+            applyConfig(cleanCfg,false);
+            showToast('绑定成功！已免密连接「'+(cleanCfg.device||'青芽设备')+'」');
+          }
+        }catch(_){}
+      }
+    }
+  };
+  s.onerror=()=>finish(false);
+}
+
     const wxTicket=parseWxQuickTicket(location.search||location.hash);
     if(wxTicket){
       try{history.replaceState(null,'',location.pathname)}catch(_){}
       startWxQuickApprovalFlow(wxTicket);
+      return;
+    }
+
+    const oneTimePair=parseOneTimePairFromHash(location.hash);
+    if(oneTimePair){
+      try{history.replaceState(null,'',location.pathname+location.search)}catch(_){}
+      startOneTimePairClaimFlow(oneTimePair);
       return;
     }
 
