@@ -173,6 +173,7 @@ object KioskController {
             }
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_ADJUST_VOLUME)
             runCatching { dpm.setMasterVolumeMuted(admin, false) }
+            runCatching { dpm.setScreenCaptureDisabled(admin, false) }
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
@@ -271,7 +272,8 @@ object KioskController {
                 admin,
                 DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO or
                     DevicePolicyManager.LOCK_TASK_FEATURE_HOME or
-                    DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD
+                    DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD or
+                    DevicePolicyManager.LOCK_TASK_FEATURE_GLOBAL_ACTIONS
             )
             if (toSuspend.isNotEmpty()) {
                 dpm.setPackagesSuspended(admin, toSuspend.toTypedArray(), true)
