@@ -28,7 +28,7 @@ data class PairedRemoteGrant(
     }
 
     companion object {
-        const val DEFAULT_TTL_SEC = 7 * 24 * 3600L
+        const val DEFAULT_TTL_SEC = 30 * 24 * 3600L
         const val MAX_ACTIVE_GRANTS = 5
 
         fun fromJson(obj: JSONObject): PairedRemoteGrant? {

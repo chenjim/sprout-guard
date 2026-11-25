@@ -1628,15 +1628,34 @@ class ParentDashboardActivity : AppCompatActivity() {
         addCardActionRow(
             remoteCard,
             title = "扫码绑定手机",
-            subtitle = "展示配对二维码与 12 位专属口令（配对链接不含长期密钥，安全分离）",
+            subtitle = "生成一次性配对二维码，手机扫一扫直接控制（免输 12 位码，5 分钟有效）",
             trailingText = "展示二维码",
             addTopDivider = true
         ) {
             requireHighRiskStepUp(
                 ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
-                "展示手机远程控制配对码与口令"
+                "生成手机远程一次性配对码"
             ) {
                 showUnifiedRemoteQrFlow()
+            }
+        }
+        val topActiveGrants = store.listPairedRemoteGrants()
+        addCardActionRow(
+            remoteCard,
+            title = "已授权遥控设备",
+            subtitle = if (topActiveGrants.isEmpty()) {
+                "当前无已授权的扫码设备（最多 5 台，随时可单点吊销）"
+            } else {
+                "当前已授权 ${topActiveGrants.size} 台设备 · 点击查看列表或单独吊销"
+            },
+            trailingText = "${topActiveGrants.size} 台",
+            addTopDivider = true
+        ) {
+            requireHighRiskStepUp(
+                ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                "查看或吊销已授权遥控设备"
+            ) {
+                showManagePairedRemoteGrantsDialog()
             }
         }
         val wxCfg = store.getWeChatPushConfig()
@@ -2275,31 +2294,31 @@ class ParentDashboardActivity : AppCompatActivity() {
         val lanUrl = if (primaryIp != null) "http://$primaryIp:$port/#k=$secret" else ""
 
         val (verCode, verName) = SilentApkUpdater(this).localVersionInfo()
-        val onlineUrl = MqttRemoteWebExporter.buildOnlineConsoleUrl(
+        val pairingHost = com.tjz.padguard.remote.OneTimeQrPairingHost(
+            appContext = applicationContext,
             cfg = mqttCfg,
             pinSalt = saltAndHash.first,
             pinMode = store.getPinInputMode().name,
             appVersion = "v$verName",
             versionCode = verCode,
-            lanUrl = lanUrl
+            lanUrl = lanUrl,
+            onStatus = { msg -> QrCodeDialog.activeOneTimePairStatusUpdater?.invoke(msg) },
+            onPaired = { grant -> QrCodeDialog.activeOneTimePairSuccessHandler?.invoke(grant) }
         )
-
-        QrCodeDialog.showDualModeQr(
-            context = this,
-            title = "扫码绑定家长手机",
-            primaryTabLabel = "通用码（家里/出门）",
-            primaryUrl = onlineUrl,
-            primaryHint = "手机相机扫一扫打开在线控制台，输入下方 12 位专属远程口令即可连接（配对链接绝不含长期根密钥，口令可由手机系统密码管理器安全记住）",
-            secondaryTabLabel = "纯局域网直连",
-            secondaryUrl = lanUrl.ifBlank { null },
-            secondaryHint = if (primaryIp != null) {
-                "同 Wi-Fi / Tailscale 下毫秒级直连，不走公网；网页顶部也可一键切「公网版」"
-            } else {
-                "局域网远程未开启或暂未检测到局域网 IP"
-            },
-            generatedPassphrase = displayPassphrase,
-            extraInfo = "Split-Secret 安全隔离：#cfg 仅含公开通道元数据，长期口令与密钥绝不写入浏览器 localStorage；随时可在高级远程设置轮换口令作废旧授权。"
-        )
+        val boundNow = store.listPairedRemoteGrants().size
+        QrCodeDialog.showOneTimePairQr(
+            activity = this,
+            pairingHost = pairingHost,
+            boundCountNow = boundNow
+        ) { grant ->
+            val totalNow = store.listPairedRemoteGrants().size
+            Toast.makeText(
+                this,
+                "「${grant.deviceLabel}」已绑定成功！当前共授权 $totalNow 台设备",
+                Toast.LENGTH_LONG
+            ).show()
+            renderCurrentSection()
+        }
     }
 
     // ==================== 5. 通用与维护面板（手势 / 时钟 / 权限 / 备份 / 升级 / 诊断） ====================

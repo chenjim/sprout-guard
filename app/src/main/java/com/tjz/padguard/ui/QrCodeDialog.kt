@@ -1,13 +1,16 @@
 package com.tjz.padguard.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -17,6 +20,9 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import com.tjz.padguard.R
+import com.tjz.padguard.kiosk.OemCompatibility
+import com.tjz.padguard.remote.OneTimeQrPairingHost
+import com.tjz.padguard.remote.PairedRemoteGrant
 import com.tjz.padguard.util.QrCodeBitmapGenerator
 
 /**
@@ -257,4 +263,217 @@ object QrCodeDialog {
             .setNegativeButton("关闭", null)
             .show()
     }
+
+    /**
+     * 一次性免口令扫码绑定弹窗：
+     * - 展示 5 分钟有效的单次加密配对二维码（扫一次即作废）；
+     * - 手机扫码自动领取独立可撤销授权（PairedRemoteGrant），完成后自动关闭弹窗。
+     */
+    fun showOneTimePairQr(
+        activity: Activity,
+        pairingHost: OneTimeQrPairingHost,
+        boundCountNow: Int,
+        onPairedOnUi: (PairedRemoteGrant) -> Unit
+    ) {
+        val density = activity.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+        val isPhone = OemCompatibility.isPhone(activity)
+
+        val colorCard = ContextCompat.getColor(activity, R.color.bg_card)
+        val colorCanvas = ContextCompat.getColor(activity, R.color.bg_canvas)
+        val colorInkPrimary = ContextCompat.getColor(activity, R.color.ink_primary)
+        val colorInkSecondary = ContextCompat.getColor(activity, R.color.ink_secondary)
+        val colorInkMuted = ContextCompat.getColor(activity, R.color.ink_muted)
+        val colorBrand = ContextCompat.getColor(activity, R.color.brand_primary)
+        val colorTrack = ContextCompat.getColor(activity, R.color.bg_segment_track)
+        val colorDivider = ContextCompat.getColor(activity, R.color.divider_line)
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                if (isPhone) {
+                    val r = dp(26).toFloat()
+                    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                } else {
+                    cornerRadius = dp(22).toFloat()
+                }
+                setColor(colorCard)
+            }
+            if (isPhone) {
+                setPadding(0, dp(10), 0, dp(22))
+            } else {
+                setPadding(0, dp(16), 0, dp(18))
+            }
+        }
+
+        if (isPhone) {
+            root.addView(View(activity).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f
+                    setColor(colorTrack)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(10)
+                }
+            })
+        }
+
+        val dialog = AlertDialog.Builder(activity).setView(root).create()
+
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(2), dp(16), dp(12))
+        }
+        val titleCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(activity).apply {
+            text = "扫码绑定家长手机"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colorInkPrimary)
+        })
+        titleCol.addView(TextView(activity).apply {
+            text = "一扫即控，无需输入口令 · 当前已授权 $boundCountNow 台"
+            textSize = 12f
+            setTextColor(colorInkMuted)
+            setPadding(0, dp(2), 0, 0)
+        })
+        header.addView(titleCol)
+        header.addView(TextView(activity).apply {
+            text = "✕"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(colorInkSecondary)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(colorTrack)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+            setOnClickListener { dialog.dismiss() }
+        })
+        root.addView(header)
+
+        root.addView(View(activity).apply {
+            setBackgroundColor(colorDivider)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        })
+
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(16), dp(20), dp(6))
+        }
+
+        val pairUrl = pairingHost.buildPairQrUrl()
+        val qrBmp = QrCodeBitmapGenerator.generate(pairUrl, sizePx = dp(240).coerceAtLeast(480))
+        if (qrBmp != null) {
+            body.addView(ImageView(activity).apply {
+                setImageBitmap(qrBmp)
+                setBackgroundColor(Color.WHITE)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                layoutParams = LinearLayout.LayoutParams(dp(240), dp(240)).apply {
+                    bottomMargin = dp(12)
+                }
+            })
+        }
+
+        val tvStatus = TextView(activity).apply {
+            text = "正在准备一次性加密配对通道..."
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(colorBrand)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(colorCanvas)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        body.addView(tvStatus)
+
+        body.addView(TextView(activity).apply {
+            text = "安全提示：此二维码仅 5 分钟内单次有效，手机扫完即刻作废；之后随时可在「已授权遥控设备」中查看台数并单独吊销任意设备。"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setTextColor(colorInkMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        })
+
+        body.addView(TextView(activity).apply {
+            text = "复制一次性配对链接"
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(colorBrand)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(11).toFloat()
+                setColor(colorCanvas)
+                setStroke(dp(1), colorDivider)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                val cm = activity.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("SproutOneTimePairUrl", pairUrl))
+                Toast.makeText(activity, "已复制一次性配对链接（5 分钟内单次有效）", Toast.LENGTH_SHORT).show()
+            }
+        })
+
+        root.addView(ScrollView(activity).apply {
+            addView(body)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        })
+
+        dialog.setOnDismissListener { pairingHost.stop() }
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.35f)
+            if (isPhone) {
+                setGravity(Gravity.BOTTOM)
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            } else {
+                val widthPx = minOf(dp(400), (activity.resources.displayMetrics.widthPixels * 0.92f).toInt())
+                setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        }
+
+        // 由外部调用方在 onStatus / onPaired 回调中更新状态与关闭弹窗
+        activeOneTimePairStatusUpdater = { msg ->
+            activity.runOnUiThread {
+                if (dialog.isShowing) tvStatus.text = msg
+            }
+        }
+        activeOneTimePairSuccessHandler = { grant ->
+            activity.runOnUiThread {
+                if (dialog.isShowing) dialog.dismiss()
+                onPairedOnUi(grant)
+            }
+        }
+        pairingHost.start()
+    }
+
+    @Volatile
+    internal var activeOneTimePairStatusUpdater: ((String) -> Unit)? = null
+    @Volatile
+    internal var activeOneTimePairSuccessHandler: ((PairedRemoteGrant) -> Unit)? = null
 }
