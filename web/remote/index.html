@@ -95,6 +95,11 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
     </div>
   </div>
 
+  <div id="oneTimePairBox" class="card hide">
+    <div style="font-size:16px;font-weight:700;margin-bottom:6px">🔗 正在免密连接孩子设备...</div>
+    <div class="sub" id="oneTimePairStatus">正在通过一次性加密通道向平板领取独立授权，请稍候 1～2 秒...</div>
+  </div>
+
   <div id="pairBox" class="card hide">
     <div style="font-size:16px;font-weight:700;margin-bottom:4px">绑定孩子设备（Split-Secret 零长期密钥落盘）</div>
     <div class="sub" style="margin-bottom:12px">手机端请直接用系统相机扫平板「远程控制 → 扫码绑定手机」二维码后输入 12 位专属口令；电脑端可用下方反向扫码获取 7 天可单点撤销的短期授权。</div>
@@ -187,10 +192,11 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
 <div class="toast" id="toast"></div>
 
 <script>
-const CONSOLE_VERSION = '3.30.2';
-const CONSOLE_VER_CODE = 258;
+const CONSOLE_VERSION = '3.32.3';
+const CONSOLE_VER_CODE = 271;
 const STORAGE_KEY_V2 = 'sprout_remote_devices_v2';
 const SESSION_AUTH_KEY = 'sprout_remote_ephemeral_v2';
+const GRANT_AUTH_KEY = 'sprout_remote_grants_v2';
 const DEFAULT_PAIR_HOST = 'broker.emqx.io';
 const DEFAULT_PAIR_WSS = 'wss://broker.emqx.io:8084/mqtt';
 
@@ -424,11 +430,24 @@ function parseWxQuickTicket(raw){
   }catch(_){return null}
 }
 
+function parseOneTimePairFromHash(hashStr){
+  const m=String(hashStr||'').match(/[#&]pair=([A-Za-z0-9_-]+)/);
+  if(!m)return null;
+  try{
+    const obj=JSON.parse(b64UrlDecodeUtf8(m[1]));
+    if(!obj||typeof obj.pid!=='string'||typeof obj.pk!=='string'||!/^[0-9a-fA-F]{64}$/.test(obj.pk)||typeof obj.wss!=='string'||!/^wss?:\/\//i.test(obj.wss)){
+      return null;
+    }
+    return obj;
+  }catch(_){return null}
+}
+
 if(typeof globalThis!=='undefined'){
   globalThis.__SPROUT_REMOTE_CORE__={
     SHA256,toHex,fromHex,hmac,pbkdf2Sha256,deriveDeviceE2eeKey,
     deriveDirEncKey,deriveDirMacKey,encryptV2,decryptV2,decryptV2Text,
-    isSafeHttpLanUrl,sanitizeCfgForPersistentStorage,makeQrSvg,parseWxQuickTicket
+    isSafeHttpLanUrl,sanitizeCfgForPersistentStorage,makeQrSvg,parseWxQuickTicket,
+    parseOneTimePairFromHash
   };
 }
 
@@ -474,28 +493,38 @@ let wxQuickWs=null,wxQuickPending=new Map();
 const ephemeralAuthMap=new Map();
 
 function loadSessionAuthMap(){
-  try{
-    const raw=sessionStorage.getItem(SESSION_AUTH_KEY);
-    if(!raw)return;
-    const obj=JSON.parse(raw);
-    if(!obj||typeof obj!=='object')return;
-    const nowSec=Math.floor(Date.now()/1000);
-    Object.keys(obj).forEach(k=>{
-      const it=obj[k];
-      if(it&&typeof it.keyHex==='string'&&it.keyHex.length===64){
-        if(!it.grantExp||Number(it.grantExp)>nowSec){
-          ephemeralAuthMap.set(k,{keyHex:it.keyHex,grantId:String(it.grantId||''),grantExp:Number(it.grantExp)||0});
+  const nowSec=Math.floor(Date.now()/1000);
+  const loadFrom=(storage,requireGrantId)=>{
+    try{
+      const raw=storage.getItem(requireGrantId?GRANT_AUTH_KEY:SESSION_AUTH_KEY);
+      if(!raw)return;
+      const obj=JSON.parse(raw);
+      if(!obj||typeof obj!=='object')return;
+      Object.keys(obj).forEach(k=>{
+        const it=obj[k];
+        if(it&&typeof it.keyHex==='string'&&it.keyHex.length===64){
+          const gid=String(it.grantId||'');
+          if(requireGrantId&&!gid)return;
+          if(!it.grantExp||Number(it.grantExp)>nowSec){
+            ephemeralAuthMap.set(k,{keyHex:it.keyHex,grantId:gid,grantExp:Number(it.grantExp)||0});
+          }
         }
-      }
-    });
-  }catch(_){}
+      });
+    }catch(_){}
+  };
+  loadFrom(localStorage,true);
+  loadFrom(sessionStorage,false);
 }
 
 function persistSessionAuthMap(){
   try{
-    const out={};
-    ephemeralAuthMap.forEach((v,k)=>{out[k]=v});
-    sessionStorage.setItem(SESSION_AUTH_KEY,JSON.stringify(out));
+    const sessionOut={},grantOut={};
+    ephemeralAuthMap.forEach((v,k)=>{
+      sessionOut[k]=v;
+      if(v&&v.grantId){grantOut[k]=v}
+    });
+    sessionStorage.setItem(SESSION_AUTH_KEY,JSON.stringify(sessionOut));
+    localStorage.setItem(GRANT_AUTH_KEY,JSON.stringify(grantOut));
   }catch(_){}
 }
 
@@ -676,7 +705,7 @@ function logoutDevice(){
   document.getElementById('btnRefresh').classList.add('hide');
   document.getElementById('btnLogout').classList.add('hide');
   document.getElementById('loginBox').classList.remove('hide');
-  showToast('已清除当前标签页会话密钥并退出');
+  showToast('已退出并清除本设备授权凭证');
 }
 
 function openPairBox(){
@@ -1356,28 +1385,19 @@ function detectClientDeviceLabel(){
   return '家长浏览器';
 }
 
-function parseOneTimePairFromHash(hashStr){
-  const m=String(hashStr||'').match(/[#&]pair=([A-Za-z0-9_-]+)/);
-  if(!m)return null;
-  try{
-    const obj=JSON.parse(b64uToUtf8(m[1]));
-    if(!obj||typeof obj.pid!=='string'||typeof obj.pk!=='string'||obj.pk.length!==64||typeof obj.wss!=='string'){
-      return null;
-    }
-    return obj;
-  }catch(_){return null}
-}
-
 function startOneTimePairClaimFlow(pairObj){
-  showToast('正在与「'+(pairObj.dev||'设备')+'」加密握手配对...');
+  const box=document.getElementById('oneTimePairBox');
+  const st=document.getElementById('oneTimePairStatus');
+  if(box)box.classList.remove('hide');
+  if(st)st.textContent='正在与「'+(pairObj.dev||'孩子设备')+'」建立一次性加密握手，请稍候...';
   const pkBytes=fromHex(pairObj.pk);
-  if(!pkBytes){openPairBox();return}
+  if(!pkBytes){if(box)box.classList.add('hide');openPairBox();return}
   const claimTopic='st/pair/q1/'+pairObj.pid+'/claim';
   const grantTopic='st/pair/q1/'+pairObj.pid+'/grant';
   const s=new WebSocket(pairObj.wss,'mqtt');
   s.binaryType='arraybuffer';
   let done=false;
-  const finish=(ok)=>{if(done)return;done=true;clearTimeout(to);try{s.close()}catch(_){};if(!ok){showToast('一次性配对码已过期或已使用，请在平板重新点「扫码绑定手机」');if(DEVICES.length){applyConfig(DEVICES[ACTIVE_IDX],false)}else{openPairBox()}}};
+  const finish=(ok)=>{if(done)return;done=true;clearTimeout(to);try{s.close()}catch(_){};if(box)box.classList.add('hide');if(!ok){showToast('一次性配对码已过期或已使用，请在平板重新点「扫码绑定手机」');if(DEVICES.length){applyConfig(DEVICES[ACTIVE_IDX],false)}else{openPairBox()}}};
   const to=setTimeout(()=>finish(false),15000);
   s.onopen=()=>{s.send(mqttConnectPkt('st_claim_'+randHex(4),pairObj.user||'',pairObj.pass||''))};
   s.onmessage=ev=>{
