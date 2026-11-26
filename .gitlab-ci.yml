@@ -39,11 +39,12 @@ branch-verify:
     - export ANDROID_HOME=/srv/sites/android-toolchain/sdk
     - export GRADLE_USER_HOME="$HOME/.gradle"
     - export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
-    - export GRADLE=/srv/sites/android-toolchain/gradle/bin/gradle
+    - export GRADLE=./gradlew
   script:
     - |
       set -euo pipefail
       T_START=$(date +%s)
+      $GRADLE --version
       $GRADLE --no-daemon --build-cache compileLiteDebugKotlin compileFaceDebugKotlin testLiteDebugUnitTest testFaceDebugUnitTest --rerun
       python3 scripts/build_pages.py --out /tmp/sprout-pages-verify --no-fetch
       python3 scripts/verify_security_gates.py /tmp/sprout-pages-verify --require-node
@@ -73,7 +74,7 @@ test-build-publish:
     - export ANDROID_HOME=/srv/sites/android-toolchain/sdk
     - export GRADLE_USER_HOME="$HOME/.gradle"
     - export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
-    - export GRADLE=/srv/sites/android-toolchain/gradle/bin/gradle
+    - export GRADLE=./gradlew
   script:
     - |
       set -euo pipefail
