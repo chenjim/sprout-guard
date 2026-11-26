@@ -679,7 +679,7 @@ object WeChatPushUiHelper {
                 return@setOnClickListener
             }
             btnSyncFollowers.isEnabled = false
-            btnSyncFollowers.text = "拉取中..."
+            btnSyncFollowers.text = "同步中..."
             Thread {
                 val res = WeChatOfficialPushClient.listFollowerOpenIdsSync(
                     cfg.effectiveAppId(),
@@ -692,61 +692,40 @@ object WeChatPushUiHelper {
                         Toast.makeText(activity, "同步失败：${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
                         return@runOnUiThread
                     }
-                    val openIds = res.getOrDefault(emptyList())
+                    val openIds = res.getOrDefault(emptyList()).distinct()
                     if (openIds.isEmpty()) {
                         Toast.makeText(activity, "测试号暂无关注者，请点「微信扫码绑定家长」扫码关注", Toast.LENGTH_LONG).show()
                         return@runOnUiThread
                     }
                     val currentCfg = store.getWeChatPushConfig()
-                    val boundIds = currentCfg.parents.map { it.openId }.toSet()
-                    val unboundIds = openIds.distinct().filter { it !in boundIds }
-                    if (unboundIds.isEmpty()) {
-                        Toast.makeText(activity, "全部 ${openIds.size} 位关注者均已在列表中", Toast.LENGTH_SHORT).show()
-                        return@runOnUiThread
+                    val nowSec = System.currentTimeMillis() / 1000L
+                    var updated = currentCfg
+                    var added = 0
+                    for (oid in openIds) {
+                        if (updated.parents.none { it.openId == oid }) {
+                            val label = when (updated.parents.size) {
+                                0 -> "爸爸"
+                                1 -> "妈妈"
+                                else -> "家长${updated.parents.size + 1}"
+                            }
+                            updated = updated.upsertParent(oid, label, nowSec)
+                            added += 1
+                        }
                     }
-                    val displayItems = unboundIds.map { oid ->
-                        "微信用户（${WeChatPushConfig.maskSecret(oid)}）"
-                    }.toTypedArray()
-                    val checked = BooleanArray(unboundIds.size) { false }
-                    AlertDialog.Builder(activity)
-                        .setTitle("勾选要添加的已关注家长")
-                        .setMultiChoiceItems(displayItems, checked) { _, which, isChecked ->
-                            checked[which] = isChecked
+                    updated = updated.copy(enabled = true)
+                    saveWeChatConfig(updated)
+                    cfg = updated
+                    swOfficialEnabled.isChecked = true
+                    onConfigChanged()
+                    refreshView()
+                    WeChatOfficialPushClient.sendOfficialTestMessageAsync(activity, updated) { pushRes ->
+                        val msg = if (pushRes.isSuccess) {
+                            if (added > 0) "已自动绑定 $added 位家长并发送测试卡片，请看手机微信" else "已向全部已绑定家长发送测试卡片，请看手机微信"
+                        } else {
+                            if (added > 0) "已绑定 $added 位家长（发测试卡片失败：${pushRes.exceptionOrNull()?.message}）" else "发送失败：${pushRes.exceptionOrNull()?.message}"
                         }
-                        .setPositiveButton("确认添加") { _, _ ->
-                            val selectedIds = unboundIds.indices.filter { checked[it] }.map { unboundIds[it] }
-                            if (selectedIds.isEmpty()) return@setPositiveButton
-                            val nowSec = System.currentTimeMillis() / 1000L
-                            var updated = store.getWeChatPushConfig()
-                            var added = 0
-                            for (oid in selectedIds) {
-                                if (updated.parents.none { it.openId == oid }) {
-                                    val label = when (updated.parents.size) {
-                                        0 -> "爸爸"
-                                        1 -> "妈妈"
-                                        else -> "家长${updated.parents.size + 1}"
-                                    }
-                                    updated = updated.upsertParent(oid, label, nowSec)
-                                    added += 1
-                                }
-                            }
-                            if (added > 0) {
-                                updated = updated.copy(enabled = true)
-                                saveWeChatConfig(updated)
-                                cfg = updated
-                                swOfficialEnabled.isChecked = true
-                                AuditLogStore.get(activity).logEvent(
-                                    AuditEventType.POLICY_CHANGE,
-                                    "同步已关注微信家长 $added 位",
-                                    selectedIds.joinToString(",") { WeChatPushConfig.maskSecret(it) }
-                                )
-                                onConfigChanged()
-                                refreshView()
-                                Toast.makeText(activity, "已添加 $added 位家长", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        .setNegativeButton("取消", null)
-                        .show()
+                        Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                    }
                 }
             }.start()
         }
@@ -1003,15 +982,33 @@ object WeChatPushUiHelper {
             layoutParams = LinearLayout.LayoutParams(dp(236), dp(236)).apply { bottomMargin = dp(12) }
         }
         val tvPoll = TextView(activity).apply {
-            text = "若此前已关注该测试号，关闭后点「同步已关注」即可直接导入"
+            text = "扫码关注后将立刻发送一条带 4 位验证码的微信卡片用于确认"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(ContextCompat.getColor(activity, R.color.ink_muted))
+        }
+        val btnSendVerifyToExisting = TextView(activity).apply {
+            text = "已关注过测试号？发验证卡片确认绑定"
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(11).toFloat()
+                setColor(ContextCompat.getColor(activity, R.color.apple_green))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+            visibility = View.GONE
         }
         root.addView(tvGuide)
         root.addView(progress)
         root.addView(ivQr)
         root.addView(tvPoll)
+        root.addView(btnSendVerifyToExisting)
 
         val active = AtomicBoolean(true)
         val dialog = AlertDialog.Builder(activity)
@@ -1035,6 +1032,9 @@ object WeChatPushUiHelper {
                 return@Thread
             }
             val session = sessionRes.getOrThrow()
+            val alreadyBoundIds = store.getWeChatPushConfig().parents.map { it.openId }.toSet()
+            val unboundExisting = session.baselineOpenIds.filter { it !in alreadyBoundIds }
+
             val bmp = QrCodeBitmapGenerator.generate(session.qrContentUrl, sizePx = dp(236).coerceAtLeast(480))
             if (!active.get() || activity.isFinishing) return@Thread
             activity.runOnUiThread {
@@ -1044,7 +1044,42 @@ object WeChatPushUiHelper {
                     ivQr.setImageBitmap(bmp)
                     ivQr.visibility = View.VISIBLE
                 }
-                tvGuide.text = "请用「$parentName」的微信扫一扫下方二维码并点关注，3~10 秒自动绑定完成"
+                tvGuide.text = "请用「$parentName」的微信扫一扫下方二维码并点关注，关注后将自动绑定并立刻发测试卡片"
+
+                if (unboundExisting.isNotEmpty()) {
+                    btnSendVerifyToExisting.visibility = View.VISIBLE
+                    btnSendVerifyToExisting.text = "已关注过？直接绑定并发测试卡片（${unboundExisting.size} 人）"
+                    btnSendVerifyToExisting.setOnClickListener {
+                        active.set(false)
+                        runCatching { dialog.dismiss() }
+                        val nowSec = System.currentTimeMillis() / 1000L
+                        var updated = store.getWeChatPushConfig()
+                        unboundExisting.forEachIndexed { idx, oid ->
+                            val label = if (idx == 0) parentName else when (updated.parents.size) {
+                                0 -> "爸爸"
+                                1 -> "妈妈"
+                                else -> "家长${updated.parents.size + 1}"
+                            }
+                            updated = updated.upsertParent(oid, label, nowSec)
+                        }
+                        updated = updated.copy(enabled = true)
+                        store.saveWeChatPushConfig(updated)
+                        AuditLogStore.get(activity).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "一键绑定已关注家长（${unboundExisting.size} 位）",
+                            unboundExisting.joinToString(",") { WeChatPushConfig.maskSecret(it) }
+                        )
+                        onBound(updated)
+                        WeChatOfficialPushClient.sendOfficialTestMessageAsync(activity, updated) { pushRes ->
+                            val msg = if (pushRes.isSuccess) {
+                                "绑定成功！测试卡片已发到微信，请注意查收"
+                            } else {
+                                "已绑定（测试推送失败：${pushRes.exceptionOrNull()?.message}）"
+                            }
+                            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
             }
 
             val maxAttempts = 60
@@ -1060,60 +1095,230 @@ object WeChatPushUiHelper {
                 val listRes = WeChatOfficialPushClient.listFollowerOpenIdsSync(appId, appSecret)
                 if (listRes.isSuccess) {
                     val followers = listRes.getOrDefault(emptyList())
+                    val currentBound = store.getWeChatPushConfig().parents.map { it.openId }.toSet()
                     val newlyAdded = followers.firstOrNull { candidate ->
-                        candidate !in session.baselineOpenIds &&
-                            WeChatOfficialPushClient.verifyCandidateFollowerSceneSync(
-                                appId = appId,
-                                appSecret = appSecret,
-                                openId = candidate,
-                                expectedScene = session.scene
-                            )
+                        candidate !in session.baselineOpenIds && candidate !in currentBound
                     }
                     if (newlyAdded != null) {
                         active.set(false)
-                        val maskedId = WeChatPushConfig.maskSecret(newlyAdded)
+                        val nowSec = System.currentTimeMillis() / 1000L
+                        val updated = store.getWeChatPushConfig()
+                            .upsertParent(newlyAdded, parentName, nowSec)
+                            .copy(enabled = true)
+                        store.saveWeChatPushConfig(updated)
+                        AuditLogStore.get(activity).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "微信扫码自动绑定「$parentName」",
+                            "OpenID=${WeChatPushConfig.maskSecret(newlyAdded)}"
+                        )
+                        WeChatOfficialPushClient.sendBindWelcomeAsync(activity, updated, parentName)
                         activity.runOnUiThread {
                             runCatching { dialog.dismiss() }
                             if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                            AlertDialog.Builder(activity)
-                                .setTitle("确认绑定微信家长")
-                                .setMessage("检测到新关注微信用户（$maskedId），确认将其绑定为「$parentName」接收通知吗？")
-                                .setCancelable(false)
-                                .setPositiveButton("确认绑定") { _, _ ->
-                                    val nowSec = System.currentTimeMillis() / 1000L
-                                    val updated = store.getWeChatPushConfig()
-                                        .upsertParent(newlyAdded, parentName, nowSec)
-                                        .copy(enabled = true)
-                                    store.saveWeChatPushConfig(updated)
-                                    AuditLogStore.get(activity).logEvent(
-                                        AuditEventType.POLICY_CHANGE,
-                                        "微信测试号扫码绑定「$parentName」",
-                                        "OpenID=$maskedId"
-                                    )
-                                    WeChatOfficialPushClient.sendBindWelcomeAsync(activity, updated, parentName)
-                                    Toast.makeText(activity, "绑定成功！「$parentName」马上会收到微信卡片提醒", Toast.LENGTH_LONG).show()
-                                    onBound(updated)
-                                }
-                                .setNegativeButton("取消", null)
-                                .show()
+                            Toast.makeText(activity, "绑定成功！「$parentName」马上会收到微信卡片提醒", Toast.LENGTH_LONG).show()
+                            onBound(updated)
                         }
                         return@Thread
                     }
                     val remainSec = (maxAttempts - attempt) * 3
                     activity.runOnUiThread {
                         if (active.get()) {
-                            tvPoll.text = "等待微信扫码关注中...（剩余 ${remainSec} 秒，已关注可直接点「同步已关注」）"
+                            tvPoll.text = "等待微信扫码关注中...（剩余 ${remainSec} 秒）"
                         }
                     }
                 }
             }
             if (active.compareAndSet(true, false) && !activity.isFinishing) {
                 activity.runOnUiThread {
-                    tvPoll.text = "二维码已超时，请关闭后重试或点「同步已关注」"
+                    tvPoll.text = "二维码已超时，请关闭后重试或点上方按钮发验证卡片"
                 }
             }
         }.apply {
             name = "SproutGuard-WxOfficialQrPoll"
+            isDaemon = true
+            start()
+        }
+    }
+
+    /**
+     * 方案 2 核心流程：向候选微信号逐一发送带 4 位随机验证码的微信模板消息卡片，
+     * 家长看自己手机微信收到哪个验证码，在平板点对应按钮即可精准绑定并同步验证推送已通。
+     */
+    private fun startVerifyCardBindingFlow(
+        activity: Activity,
+        store: PolicyStore,
+        cfg: WeChatPushConfig,
+        parentName: String,
+        candidateOpenIds: List<String>,
+        onBound: (WeChatPushConfig) -> Unit
+    ) {
+        if (candidateOpenIds.isEmpty()) return
+        val density = activity.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+        val colorCard = ContextCompat.getColor(activity, R.color.bg_card)
+        val colorCanvas = ContextCompat.getColor(activity, R.color.bg_canvas)
+        val colorInkPrimary = ContextCompat.getColor(activity, R.color.ink_primary)
+        val colorInkSecondary = ContextCompat.getColor(activity, R.color.ink_secondary)
+        val colorBrand = ContextCompat.getColor(activity, R.color.brand_primary)
+        val colorDivider = ContextCompat.getColor(activity, R.color.divider_line)
+        val colorRed = ContextCompat.getColor(activity, R.color.apple_red)
+
+        val progressBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(22), dp(24), dp(20))
+        }
+        progressBox.addView(ProgressBar(activity))
+        progressBox.addView(TextView(activity).apply {
+            text = "正在向 ${candidateOpenIds.size} 位已关注微信发送验证卡片..."
+            textSize = 13.5f
+            setTextColor(colorInkSecondary)
+            setPadding(0, dp(12), 0, 0)
+        })
+        val loadingDlg = AlertDialog.Builder(activity)
+            .setView(progressBox)
+            .setCancelable(false)
+            .create()
+        loadingDlg.show()
+
+        val rng = java.security.SecureRandom()
+        val usedCodes = hashSetOf<String>()
+        val targets = candidateOpenIds.take(8).map { oid ->
+            var code: String
+            do {
+                code = String.format("%04d", 1000 + rng.nextInt(9000))
+            } while (!usedCodes.add(code))
+            oid to code
+        }
+        val consoleUrl = store.getMqttRemoteConfig().effectiveConsoleBaseUrl()
+
+        Thread {
+            val sentItems = mutableListOf<Pair<String, String>>()
+            val failures = mutableListOf<String>()
+            for ((oid, code) in targets) {
+                val res = WeChatOfficialPushClient.sendVerificationCardToOpenIdSync(
+                    cfg = cfg,
+                    openId = oid,
+                    parentName = parentName,
+                    verifyCode = code,
+                    consoleBaseUrl = consoleUrl
+                )
+                if (res.isSuccess) {
+                    sentItems.add(oid to code)
+                } else {
+                    failures.add(res.exceptionOrNull()?.message ?: "发送失败")
+                }
+            }
+            activity.runOnUiThread {
+                runCatching { loadingDlg.dismiss() }
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                if (sentItems.isEmpty()) {
+                    AlertDialog.Builder(activity)
+                        .setTitle("发送验证卡片失败")
+                        .setMessage("未能成功发送验证卡片：${failures.firstOrNull() ?: "未知错误"}\n\n请检查测试号是否已创建消息模板，以及网络是否正常。")
+                        .setPositiveButton("知道了", null)
+                        .show()
+                    return@runOnUiThread
+                }
+
+                val body = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(14), dp(20), dp(10))
+                }
+                body.addView(TextView(activity).apply {
+                    text = if (sentItems.size == 1) {
+                        "已向微信发送验证卡片！请查看「$parentName」的微信，确认收到下方验证码后点击确认绑定："
+                    } else {
+                        "已向测试号内的 ${sentItems.size} 个微信号分别发送了不同验证码的卡片！请看「$parentName」的微信收到了哪一个，点击对应卡片即可精准绑定："
+                    }
+                    textSize = 13f
+                    setLineSpacing(dp(3).toFloat(), 1f)
+                    setTextColor(colorInkSecondary)
+                    setPadding(0, 0, 0, dp(12))
+                })
+
+                var confirmDlg: AlertDialog? = null
+                for ((oid, code) in sentItems) {
+                    val card = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(14), dp(12), dp(14), dp(12))
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(12).toFloat()
+                            setColor(colorCanvas)
+                            setStroke(dp(1), colorDivider)
+                        }
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(8) }
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            runCatching { confirmDlg?.dismiss() }
+                            val nowSec = System.currentTimeMillis() / 1000L
+                            val updated = store.getWeChatPushConfig()
+                                .upsertParent(oid, parentName, nowSec)
+                                .copy(enabled = true)
+                            store.saveWeChatPushConfig(updated)
+                            AuditLogStore.get(activity).logEvent(
+                                AuditEventType.POLICY_CHANGE,
+                                "微信验证卡片确认绑定「$parentName」",
+                                "OpenID=${WeChatPushConfig.maskSecret(oid)} · code=$code"
+                            )
+                            Toast.makeText(activity, "已绑定「$parentName」且微信推送已连通！", Toast.LENGTH_LONG).show()
+                            onBound(updated)
+                        }
+                    }
+                    val leftCol = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    leftCol.addView(TextView(activity).apply {
+                        text = "验证码 $code"
+                        textSize = 17f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(colorInkPrimary)
+                    })
+                    leftCol.addView(TextView(activity).apply {
+                        text = "账号 ${WeChatPushConfig.maskSecret(oid)}"
+                        textSize = 12f
+                        setTextColor(colorInkSecondary)
+                        setPadding(0, dp(2), 0, 0)
+                    })
+                    card.addView(leftCol)
+                    card.addView(TextView(activity).apply {
+                        text = "收到此码 · 绑定"
+                        textSize = 12.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.WHITE)
+                        setPadding(dp(12), dp(7), dp(12), dp(7))
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(9).toFloat()
+                            setColor(colorBrand)
+                        }
+                    })
+                    body.addView(card)
+                }
+
+                if (failures.isNotEmpty()) {
+                    body.addView(TextView(activity).apply {
+                        text = "注：另有 ${failures.size} 个账号发送失败（${failures.first()}）"
+                        textSize = 11.5f
+                        setTextColor(colorRed)
+                        setPadding(0, dp(4), 0, 0)
+                    })
+                }
+
+                confirmDlg = AlertDialog.Builder(activity)
+                    .setTitle("确认微信验证卡片")
+                    .setView(ScrollView(activity).apply { addView(body) })
+                    .setNegativeButton("取消", null)
+                    .create()
+                confirmDlg?.show()
+            }
+        }.apply {
+            name = "SproutGuard-WxVerifyCard"
             isDaemon = true
             start()
         }

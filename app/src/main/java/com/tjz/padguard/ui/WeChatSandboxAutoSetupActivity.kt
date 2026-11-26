@@ -366,9 +366,42 @@ class WeChatSandboxAutoSetupActivity : AppCompatActivity() {
             "平板内嵌网页自动配置微信测试号",
             "AppID=${WeChatPushConfig.maskSecret(detectedAppId)}"
         )
+
+        // 方案 1：私有测试号内已有已关注的家人微信时，直接全部自动绑定并立刻发送测试卡片
+        val appCtx = applicationContext
+        val savedAppId = detectedAppId
+        val savedSecret = detectedAppSecret
+        Thread {
+            val res = WeChatOfficialPushClient.listFollowerOpenIdsSync(savedAppId, savedSecret)
+            val followers = res.getOrDefault(emptyList()).distinct()
+            if (followers.isNotEmpty()) {
+                var latest = PolicyStore.get(appCtx).getWeChatPushConfig()
+                if (latest.appId == savedAppId) {
+                    val nowSec = System.currentTimeMillis() / 1000L
+                    var added = 0
+                    for (oid in followers) {
+                        if (latest.parents.none { it.openId == oid }) {
+                            val label = when (latest.parents.size) {
+                                0 -> "爸爸"
+                                1 -> "妈妈"
+                                else -> "家长${latest.parents.size + 1}"
+                            }
+                            latest = latest.upsertParent(oid, label, nowSec)
+                            added += 1
+                        }
+                    }
+                    if (added > 0) {
+                        latest = latest.copy(enabled = true)
+                        PolicyStore.get(appCtx).saveWeChatPushConfig(latest)
+                        WeChatOfficialPushClient.sendOfficialTestMessageAsync(appCtx, latest) {}
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
         Toast.makeText(
             this,
-            if (autoTriggered) "测试号凭据与消息模板已自动配置完成！" else "微信测试号凭据已保存！",
+            if (autoTriggered) "测试号已自动配置完成！已关注微信将自动绑定并收到测试卡片" else "微信测试号凭据已保存",
             Toast.LENGTH_LONG
         ).show()
         setResult(RESULT_OK, Intent().putExtra(EXTRA_SAVED, true))
