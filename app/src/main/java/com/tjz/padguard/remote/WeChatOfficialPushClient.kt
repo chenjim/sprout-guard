@@ -508,6 +508,43 @@ object WeChatOfficialPushClient {
         chosen
     }
 
+    fun sendVerificationCardToOpenIdSync(
+        cfg: WeChatPushConfig,
+        openId: String,
+        parentName: String,
+        verifyCode: String,
+        consoleBaseUrl: String
+    ): Result<Unit> = runCatching {
+        val appId = cfg.effectiveAppId()
+        val appSecret = cfg.effectiveAppSecret()
+        if (appId.isBlank() || appSecret.isBlank()) {
+            throw IllegalStateException("未配置微信测试号 AppID / AppSecret")
+        }
+        val token = fetchStableAccessToken(appId, appSecret).getOrThrow()
+        val template = resolveTemplateSync(appId, token, cfg.templateId).getOrThrow()
+        val device = deviceModelLabel()
+        val timeText = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
+        val fields = mapFieldsToTemplateData(
+            template.placeholderKeys,
+            title = "绑定验证「$parentName」· 验证码 $verifyCode",
+            device = device,
+            detail = "若这是您的微信，请在平板上点击验证码「$verifyCode」完成绑定（收到本卡片即代表微信推送已连通）。",
+            timeText = timeText
+        )
+        val encoded = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
+        val payload = buildTemplateSendPayloadJson(
+            toUserOpenId = openId.trim(),
+            templateId = template.templateId,
+            consoleUrl = consoleBaseUrl,
+            fields = fields
+        )
+        val resp = httpPostJson("$API_TEMPLATE_SEND?access_token=$encoded", payload)
+        val errCode = extractJsonInt(resp, "errcode") ?: 0
+        if (errCode != 0) {
+            throw IllegalStateException("微信错误($errCode)：${extractJsonString(resp, "errmsg").orEmpty()}")
+        }
+    }
+
     fun sendOfficialTemplateSync(
         cfg: WeChatPushConfig,
         title: String,
