@@ -68,8 +68,7 @@ object WeChatPushUiHelper {
 
         var cfg = store.getWeChatPushConfig()
         var lastSavedIlink = cfg.ilinkBot
-        // 默认优先展示「微信测试号」（0 = 微信测试号，1 = iLink 机器人）
-        var activeTab = 0
+        var ilinkExpanded = false
 
         fun saveWeChatConfig(nextCfg: WeChatPushConfig, forceNotifyIlink: Boolean = false) {
             store.saveWeChatPushConfig(nextCfg)
@@ -179,7 +178,7 @@ object WeChatPushUiHelper {
             setTextColor(colorInkPrimary)
         })
         titleCol.addView(TextView(activity).apply {
-            text = "两套独立方案，优先推荐使用「微信测试号」"
+            text = "孩子申请加时、安全告警与晚间日报自动推送到家长微信"
             textSize = 12f
             setTextColor(colorInkMuted)
             setPadding(0, dp(2), 0, 0)
@@ -210,38 +209,7 @@ object WeChatPushUiHelper {
             setPadding(dp(16), dp(12), dp(16), dp(6))
         }
 
-        // 顶部双方案分段切换器
-        val segRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(colorTrack)
-            }
-            setPadding(dp(3), dp(3), dp(3), dp(3))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-        }
-        val tabOfficial = TextView(activity).apply {
-            text = "微信测试号（推荐）"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val tabIlink = TextView(activity).apply {
-            text = "iLink 机器人（进阶）"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        segRow.addView(tabOfficial)
-        segRow.addView(tabIlink)
-        body.addView(segRow)
-
-        // ==================== Tab 1：微信测试号面板 ====================
+        // ==================== 主渠道：微信测试号面板 ====================
         val officialPane = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
         val officialToggleCard = makeGroupCard()
@@ -365,8 +333,11 @@ object WeChatPushUiHelper {
 
         body.addView(officialPane)
 
-        // ==================== Tab 2：iLink 机器人面板 ====================
-        val ilinkPane = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        // ==================== 底部折叠进阶渠道：iLink 机器人面板 ====================
+        val ilinkPane = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
 
         val ilinkCard = makeGroupCard()
         val swIlinkEnabled = Switch(activity).apply {
@@ -426,8 +397,6 @@ object WeChatPushUiHelper {
         ilinkActionRow.addView(btnIlinkUnbind)
         ilinkCard.addView(ilinkActionRow)
         ilinkPane.addView(ilinkCard)
-
-        body.addView(ilinkPane)
 
         // ==================== 底部共用卡片：推送内容与日报 ====================
         val sharedCard = makeGroupCard()
@@ -498,6 +467,20 @@ object WeChatPushUiHelper {
         }
         body.addView(btnSaveAll)
 
+        // 底部折叠「更多通知渠道」（默认收起，已用测试号时不打扰家长）
+        val tvMoreIlinkToggle = TextView(activity).apply {
+            text = "▸ 更多通知渠道（进阶：iLink 机器人）"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(colorInkMuted)
+            setPadding(dp(8), dp(14), dp(8), dp(8))
+            isClickable = true
+            isFocusable = true
+        }
+        body.addView(tvMoreIlinkToggle)
+        body.addView(ilinkPane)
+
         root.addView(ScrollView(activity).apply {
             addView(body)
             layoutParams = LinearLayout.LayoutParams(
@@ -516,20 +499,11 @@ object WeChatPushUiHelper {
             ilinkBot = cfg.ilinkBot.copy(enabled = swIlinkEnabled.isChecked)
         )
 
-        fun styleTab(tv: TextView, selected: Boolean) {
-            tv.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            tv.setTextColor(if (selected) Color.WHITE else colorInkSecondary)
-            tv.background = GradientDrawable().apply {
-                cornerRadius = dp(9).toFloat()
-                setColor(if (selected) colorBrand else Color.TRANSPARENT)
-            }
-        }
-
         fun refreshView() {
-            styleTab(tabOfficial, activeTab == 0)
-            styleTab(tabIlink, activeTab == 1)
-            officialPane.visibility = if (activeTab == 0) View.VISIBLE else View.GONE
-            ilinkPane.visibility = if (activeTab == 1) View.VISIBLE else View.GONE
+            val botActiveBadge = if (cfg.ilinkBot.enabled && cfg.ilinkBot.isBound()) " · 已启用" else ""
+            tvMoreIlinkToggle.text = (if (ilinkExpanded) "▾ " else "▸ ") +
+                "更多通知渠道（进阶：iLink 机器人$botActiveBadge）"
+            ilinkPane.visibility = if (ilinkExpanded) View.VISIBLE else View.GONE
 
             val hasCreds = cfg.hasOfficialCredentials()
             if (hasCreds) {
@@ -623,12 +597,8 @@ object WeChatPushUiHelper {
             btnIlinkUnbind.visibility = if (bot.isBound()) View.VISIBLE else View.GONE
         }
 
-        tabOfficial.setOnClickListener {
-            activeTab = 0
-            refreshView()
-        }
-        tabIlink.setOnClickListener {
-            activeTab = 1
+        tvMoreIlinkToggle.setOnClickListener {
+            ilinkExpanded = !ilinkExpanded
             refreshView()
         }
 
@@ -803,12 +773,12 @@ object WeChatPushUiHelper {
             saveWeChatConfig(current)
             cfg = current
             if (!current.isAnyPushChannelActive()) {
-                val hint = if (activeTab == 0) {
-                    if (!current.hasOfficialCredentials()) "请先填写微信测试号凭据"
-                    else if (current.parents.isEmpty()) "请先扫码绑定至少一位家长"
-                    else "请先打开上方「启用微信测试号推送」开关"
+                val hint = if (!current.hasOfficialCredentials()) {
+                    "请先完成第 1 步：配置微信测试号凭据"
+                } else if (current.parents.isEmpty()) {
+                    "请先扫码绑定至少一位家长微信"
                 } else {
-                    "请先绑定并启用 iLink 机器人"
+                    "请先打开上方「启用微信测试号推送」开关"
                 }
                 Toast.makeText(activity, hint, Toast.LENGTH_LONG).show()
                 return@setOnClickListener
@@ -982,13 +952,13 @@ object WeChatPushUiHelper {
             layoutParams = LinearLayout.LayoutParams(dp(236), dp(236)).apply { bottomMargin = dp(12) }
         }
         val tvPoll = TextView(activity).apply {
-            text = "扫码关注后将立刻发送一条带 4 位验证码的微信卡片用于确认"
+            text = "等待手机微信扫码关注，关注后将自动绑定并发送测试卡片"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(ContextCompat.getColor(activity, R.color.ink_muted))
         }
         val btnSendVerifyToExisting = TextView(activity).apply {
-            text = "已关注过测试号？发验证卡片确认绑定"
+            text = "已关注过？直接绑定并发测试卡片"
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -1004,11 +974,82 @@ object WeChatPushUiHelper {
             ).apply { topMargin = dp(12) }
             visibility = View.GONE
         }
+
+        // 绑定成功状态卡（在原弹窗原地展示，不自动闪关，等待家长确认收到微信卡片后手动点完成）
+        val successBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(6), dp(10), dp(6), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            visibility = View.GONE
+        }
+        successBox.addView(TextView(activity).apply {
+            text = "✅"
+            textSize = 38f
+            gravity = Gravity.CENTER
+        })
+        val tvSuccessTitle = TextView(activity).apply {
+            text = "绑定成功"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(ContextCompat.getColor(activity, R.color.ink_primary))
+            setPadding(0, dp(8), 0, dp(6))
+        }
+        val tvSuccessMsg = TextView(activity).apply {
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setTextColor(ContextCompat.getColor(activity, R.color.ink_secondary))
+            setPadding(0, 0, 0, dp(16))
+        }
+        val btnResendSuccessTest = TextView(activity).apply {
+            text = "没收到？重发测试卡片"
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(ContextCompat.getColor(activity, R.color.brand_primary))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(ContextCompat.getColor(activity, R.color.bg_canvas))
+                setStroke(dp(1), ContextCompat.getColor(activity, R.color.divider_line))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        val btnCloseSuccess = TextView(activity).apply {
+            text = "完成了，关闭"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(11).toFloat()
+                setColor(ContextCompat.getColor(activity, R.color.apple_green))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        successBox.addView(tvSuccessTitle)
+        successBox.addView(tvSuccessMsg)
+        successBox.addView(btnResendSuccessTest)
+        successBox.addView(btnCloseSuccess)
+
         root.addView(tvGuide)
         root.addView(progress)
         root.addView(ivQr)
         root.addView(tvPoll)
         root.addView(btnSendVerifyToExisting)
+        root.addView(successBox)
 
         val active = AtomicBoolean(true)
         val dialog = AlertDialog.Builder(activity)
@@ -1017,7 +1058,41 @@ object WeChatPushUiHelper {
             .setNegativeButton("取消") { _, _ -> active.set(false) }
             .create()
         dialog.setOnDismissListener { active.set(false) }
+        btnCloseSuccess.setOnClickListener { runCatching { dialog.dismiss() } }
         dialog.show()
+
+        fun showBoundSuccessState(updatedCfg: WeChatPushConfig, boundSummary: String) {
+            tvGuide.visibility = View.GONE
+            progress.visibility = View.GONE
+            ivQr.visibility = View.GONE
+            tvPoll.visibility = View.GONE
+            btnSendVerifyToExisting.visibility = View.GONE
+            successBox.visibility = View.VISIBLE
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.visibility = View.GONE
+            tvSuccessTitle.text = "绑定成功（$boundSummary）"
+            tvSuccessMsg.text = "正在向手机微信发送测试卡片，请稍候..."
+            btnResendSuccessTest.setOnClickListener {
+                btnResendSuccessTest.isEnabled = false
+                btnResendSuccessTest.text = "正在重新发送..."
+                WeChatOfficialPushClient.sendOfficialTestMessageAsync(activity, updatedCfg) { pushRes ->
+                    btnResendSuccessTest.isEnabled = true
+                    btnResendSuccessTest.text = "没收到？重发测试卡片"
+                    tvSuccessMsg.text = if (pushRes.isSuccess) {
+                        "已重新发送微信测试卡片！请查看手机微信，确认收到后点下方「完成了，关闭」。"
+                    } else {
+                        "重发失败：${pushRes.exceptionOrNull()?.message}"
+                    }
+                }
+            }
+            WeChatOfficialPushClient.sendOfficialTestMessageAsync(activity, updatedCfg) { pushRes ->
+                if (activity.isFinishing || activity.isDestroyed) return@sendOfficialTestMessageAsync
+                tvSuccessMsg.text = if (pushRes.isSuccess) {
+                    "已向手机微信发送测试卡片！请查看手机确认收到，再点击下方「完成了，关闭」。"
+                } else {
+                    "账号已绑定成功，但测试卡片发送失败（${pushRes.exceptionOrNull()?.message}），可点下方重试。"
+                }
+            }
+        }
 
         Thread {
             val sessionRes = WeChatOfficialPushClient.createBindQrSessionSync(appId, appSecret, parentName)
@@ -1051,9 +1126,9 @@ object WeChatPushUiHelper {
                     btnSendVerifyToExisting.text = "已关注过？直接绑定并发测试卡片（${unboundExisting.size} 人）"
                     btnSendVerifyToExisting.setOnClickListener {
                         active.set(false)
-                        runCatching { dialog.dismiss() }
                         val nowSec = System.currentTimeMillis() / 1000L
                         var updated = store.getWeChatPushConfig()
+                        val boundNames = mutableListOf<String>()
                         unboundExisting.forEachIndexed { idx, oid ->
                             val label = if (idx == 0) parentName else when (updated.parents.size) {
                                 0 -> "爸爸"
@@ -1061,6 +1136,7 @@ object WeChatPushUiHelper {
                                 else -> "家长${updated.parents.size + 1}"
                             }
                             updated = updated.upsertParent(oid, label, nowSec)
+                            boundNames.add(label)
                         }
                         updated = updated.copy(enabled = true)
                         store.saveWeChatPushConfig(updated)
@@ -1070,14 +1146,7 @@ object WeChatPushUiHelper {
                             unboundExisting.joinToString(",") { WeChatPushConfig.maskSecret(it) }
                         )
                         onBound(updated)
-                        WeChatOfficialPushClient.sendOfficialTestMessageAsync(activity, updated) { pushRes ->
-                            val msg = if (pushRes.isSuccess) {
-                                "绑定成功！测试卡片已发到微信，请注意查收"
-                            } else {
-                                "已绑定（测试推送失败：${pushRes.exceptionOrNull()?.message}）"
-                            }
-                            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
-                        }
+                        showBoundSuccessState(updated, boundNames.joinToString("、"))
                     }
                 }
             }
@@ -1111,12 +1180,10 @@ object WeChatPushUiHelper {
                             "微信扫码自动绑定「$parentName」",
                             "OpenID=${WeChatPushConfig.maskSecret(newlyAdded)}"
                         )
-                        WeChatOfficialPushClient.sendBindWelcomeAsync(activity, updated, parentName)
                         activity.runOnUiThread {
-                            runCatching { dialog.dismiss() }
                             if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                            Toast.makeText(activity, "绑定成功！「$parentName」马上会收到微信卡片提醒", Toast.LENGTH_LONG).show()
                             onBound(updated)
+                            showBoundSuccessState(updated, parentName)
                         }
                         return@Thread
                     }

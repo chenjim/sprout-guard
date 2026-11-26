@@ -49,6 +49,9 @@ class WeChatSandboxAutoSetupActivity : AppCompatActivity() {
     private lateinit var bottomBar: LinearLayout
     private lateinit var tvDetectedInfo: TextView
     private lateinit var btnSaveNow: TextView
+    private lateinit var successPanel: LinearLayout
+    private lateinit var tvSuccessDetail: TextView
+    private lateinit var btnResendTest: TextView
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val finishedSaved = AtomicBoolean(false)
@@ -126,7 +129,12 @@ class WeChatSandboxAutoSetupActivity : AppCompatActivity() {
                 cornerRadius = 999f
                 setColor(colorTrack)
             }
-            setOnClickListener { finish() }
+            setOnClickListener {
+                if (finishedSaved.get()) {
+                    setResult(RESULT_OK, Intent().putExtra(EXTRA_SAVED, true))
+                }
+                finish()
+            }
         })
         root.addView(topBar)
 
@@ -209,6 +217,125 @@ class WeChatSandboxAutoSetupActivity : AppCompatActivity() {
         bottomBar.addView(tvDetectedInfo)
         bottomBar.addView(btnSaveNow)
         root.addView(bottomBar)
+
+        // 配置完成结果卡片（不自动闪关，让家长明确看到绑定结果与微信测试推送状态）
+        successPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(28), dp(24), dp(28))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            visibility = View.GONE
+        }
+        val resultCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(colorCard)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(colorCard)
+            }
+            setPadding(dp(24), dp(26), dp(24), dp(24))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                val maxW = dp(460)
+                if (resources.displayMetrics.widthPixels > maxW + dp(48)) {
+                    width = maxW
+                }
+            }
+        }
+        resultCard.addView(TextView(this).apply {
+            text = "✅"
+            textSize = 42f
+            gravity = Gravity.CENTER
+        })
+        resultCard.addView(TextView(this).apply {
+            text = "微信测试号已配置完成"
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(colorInkPrimary)
+            setPadding(0, dp(10), 0, dp(8))
+        })
+        tvSuccessDetail = TextView(this).apply {
+            text = "正在自动绑定已关注家长并发送微信测试卡片..."
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setTextColor(colorInkSecondary)
+            setPadding(0, 0, 0, dp(20))
+        }
+        resultCard.addView(tvSuccessDetail)
+
+        btnResendTest = TextView(this).apply {
+            text = "没收到？重发测试卡片"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(colorBrand)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(colorCanvas)
+                setStroke(dp(1), colorDivider)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+            visibility = View.GONE
+            setOnClickListener {
+                val latest = PolicyStore.get(this@WeChatSandboxAutoSetupActivity).getWeChatPushConfig()
+                if (latest.parents.isEmpty()) {
+                    Toast.makeText(this@WeChatSandboxAutoSetupActivity, "暂未绑定家长账号", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                isEnabled = false
+                text = "正在重新发送..."
+                WeChatOfficialPushClient.sendOfficialTestMessageAsync(
+                    this@WeChatSandboxAutoSetupActivity,
+                    latest
+                ) { pushRes ->
+                    isEnabled = true
+                    text = "没收到？重发测试卡片"
+                    if (pushRes.isSuccess) {
+                        tvSuccessDetail.text = "已向 ${latest.parents.joinToString("、") { it.name }} 重新发送测试卡片！\n请查看手机微信，确认收到后点下方按钮返回。"
+                    } else {
+                        tvSuccessDetail.text = "重发失败：${pushRes.exceptionOrNull()?.message}\n请检查手机网络或返回后手动测试。"
+                    }
+                }
+            }
+        }
+        resultCard.addView(btnResendTest)
+
+        val btnDoneReturn = TextView(this).apply {
+            text = "完成了，返回"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(colorGreen)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                setResult(RESULT_OK, Intent().putExtra(EXTRA_SAVED, true))
+                finish()
+            }
+        }
+        resultCard.addView(btnDoneReturn)
+        successPanel.addView(resultCard)
+        root.addView(successPanel)
 
         setContentView(root)
         OemCompatibility.applyPageWindowPolicy(this, root, applyBottomInset = true)
@@ -367,6 +494,18 @@ class WeChatSandboxAutoSetupActivity : AppCompatActivity() {
             "AppID=${WeChatPushConfig.maskSecret(detectedAppId)}"
         )
 
+        // 切换到清晰的成功提示界面，不再自动闪关
+        tvStepHint.text = "配置已完成，请确认手机微信收到测试提醒后点击返回"
+        webView.visibility = View.GONE
+        bottomBar.visibility = View.GONE
+        progressBar.visibility = View.GONE
+        successPanel.visibility = View.VISIBLE
+        tvSuccessDetail.text = if (autoTriggered) {
+            "已自动读取测试号凭据与消息模板！\n正在同步已关注家长并发送测试卡片..."
+        } else {
+            "测试号凭据已保存！\n正在同步已关注家长并发送测试卡片..."
+        }
+
         // 方案 1：私有测试号内已有已关注的家人微信时，直接全部自动绑定并立刻发送测试卡片
         val appCtx = applicationContext
         val savedAppId = detectedAppId
@@ -374,38 +513,48 @@ class WeChatSandboxAutoSetupActivity : AppCompatActivity() {
         Thread {
             val res = WeChatOfficialPushClient.listFollowerOpenIdsSync(savedAppId, savedSecret)
             val followers = res.getOrDefault(emptyList()).distinct()
-            if (followers.isNotEmpty()) {
-                var latest = PolicyStore.get(appCtx).getWeChatPushConfig()
-                if (latest.appId == savedAppId) {
-                    val nowSec = System.currentTimeMillis() / 1000L
-                    var added = 0
-                    for (oid in followers) {
-                        if (latest.parents.none { it.openId == oid }) {
-                            val label = when (latest.parents.size) {
-                                0 -> "爸爸"
-                                1 -> "妈妈"
-                                else -> "家长${latest.parents.size + 1}"
-                            }
-                            latest = latest.upsertParent(oid, label, nowSec)
-                            added += 1
+            var latest = PolicyStore.get(appCtx).getWeChatPushConfig()
+            var added = 0
+            if (followers.isNotEmpty() && latest.appId == savedAppId) {
+                val nowSec = System.currentTimeMillis() / 1000L
+                for (oid in followers) {
+                    if (latest.parents.none { it.openId == oid }) {
+                        val label = when (latest.parents.size) {
+                            0 -> "爸爸"
+                            1 -> "妈妈"
+                            else -> "家长${latest.parents.size + 1}"
+                        }
+                        latest = latest.upsertParent(oid, label, nowSec)
+                        added += 1
+                    }
+                }
+                if (added > 0 || latest.parents.isNotEmpty()) {
+                    latest = latest.copy(enabled = true)
+                    PolicyStore.get(appCtx).saveWeChatPushConfig(latest)
+                }
+            }
+            val finalCfg = latest
+            if (finalCfg.parents.isNotEmpty()) {
+                val names = finalCfg.parents.joinToString("、") { it.name }
+                WeChatOfficialPushClient.sendOfficialTestMessageAsync(appCtx, finalCfg) { pushRes ->
+                    uiHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        btnResendTest.visibility = View.VISIBLE
+                        tvSuccessDetail.text = if (pushRes.isSuccess) {
+                            "已自动绑定家长：$names\n已向手机微信发送一条测试卡片，请确认收到后点击下方「完成了，返回」。"
+                        } else {
+                            "已自动绑定家长：$names\n测试卡片发送失败（${pushRes.exceptionOrNull()?.message}），可点下方重试。"
                         }
                     }
-                    if (added > 0) {
-                        latest = latest.copy(enabled = true)
-                        PolicyStore.get(appCtx).saveWeChatPushConfig(latest)
-                        WeChatOfficialPushClient.sendOfficialTestMessageAsync(appCtx, latest) {}
-                    }
+                }
+            } else {
+                uiHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    btnResendTest.visibility = View.GONE
+                    tvSuccessDetail.text = "测试号凭据与模板已保存！\n当前暂未检测到已关注家长，请点下方返回后点击「微信扫码绑定家长」完成关注。"
                 }
             }
         }.apply { isDaemon = true; start() }
-
-        Toast.makeText(
-            this,
-            if (autoTriggered) "测试号已自动配置完成！已关注微信将自动绑定并收到测试卡片" else "微信测试号凭据已保存",
-            Toast.LENGTH_LONG
-        ).show()
-        setResult(RESULT_OK, Intent().putExtra(EXTRA_SAVED, true))
-        finish()
     }
 
     override fun onDestroy() {

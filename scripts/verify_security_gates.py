@@ -264,6 +264,22 @@ function assert(cond, msg) {
   const insecureWxB64 = Buffer.from(JSON.stringify(Object.assign({}, validWxObj, { w: 'ws://evil.example.com:8083/mqtt' })), 'utf8').toString('base64url');
   assert(core.parseWxQuickTicket('?wxreq=' + insecureWxB64) === null, 'Insecure ws:// broker in wxreq must be rejected');
 
+  // 10. 验证一次性扫码免口令配对链接 (#pair=) 解析（回归防止 b64uToUtf8 笔误）
+  assert(typeof core.parseOneTimePairFromHash === 'function', 'parseOneTimePairFromHash not exported on __SPROUT_REMOTE_CORE__');
+  const pairPayload = {
+    pid: '0123456789abcdef',
+    pk: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    wss: 'wss://broker.emqx.io:8084/mqtt',
+    user: '',
+    pass: '',
+    dev: 'Xiaomi Pad'
+  };
+  const pairB64 = Buffer.from(JSON.stringify(pairPayload), 'utf8').toString('base64url');
+  const parsedPair = core.parseOneTimePairFromHash('#pair=' + pairB64);
+  assert(parsedPair && parsedPair.pid === pairPayload.pid && parsedPair.pk === pairPayload.pk, 'parseOneTimePairFromHash valid decode failed');
+  const badPairB64 = Buffer.from(JSON.stringify(Object.assign({}, pairPayload, { pk: 'short' })), 'utf8').toString('base64url');
+  assert(core.parseOneTimePairFromHash('#pair=' + badPairB64) === null, 'parseOneTimePairFromHash must reject short pk');
+
   console.log('✅ [Gate 2/2] Kotlin ↔ Node.js Protocol v2 双向加密向量、防重放/防反射与 URL 沙箱校验全部通过');
 })().catch(err => {
   console.error(err);
