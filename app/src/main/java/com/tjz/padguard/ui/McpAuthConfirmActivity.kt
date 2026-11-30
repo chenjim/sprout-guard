@@ -76,7 +76,7 @@ class McpAuthConfirmActivity : AppCompatActivity() {
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
     private fun buildUi() {
-        val bgPage = ContextCompat.getColor(this, R.color.bg_page)
+        val bgPage = ContextCompat.getColor(this, R.color.bg_canvas)
         val bgCard = ContextCompat.getColor(this, R.color.bg_card)
         val inkPrimary = ContextCompat.getColor(this, R.color.ink_primary)
         val inkMuted = ContextCompat.getColor(this, R.color.ink_muted)
@@ -270,7 +270,7 @@ class McpAuthConfirmActivity : AppCompatActivity() {
         ttlRow.removeAllViews()
         val options = listOf(15 to "15 分钟", 30 to "30 分钟（推荐）", 60 to "60 分钟")
         val brandBlue = ContextCompat.getColor(this, R.color.brand_primary)
-        val bgPage = ContextCompat.getColor(this, R.color.bg_page)
+        val bgPage = ContextCompat.getColor(this, R.color.bg_canvas)
         val inkPrimary = ContextCompat.getColor(this, R.color.ink_primary)
 
         for ((idx, pair) in options.withIndex()) {

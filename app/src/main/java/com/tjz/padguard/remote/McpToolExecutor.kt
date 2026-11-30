@@ -433,7 +433,7 @@ object McpToolExecutor {
             val label = runCatching { ri.loadLabel(pm)?.toString().orEmpty() }.getOrDefault("").ifBlank { pkg }
             val suggestedCat = runCatching {
                 val ai = pm.getApplicationInfo(pkg, 0)
-                SmartAppClassifier.suggestCategoryId(pkg, label, ai)
+                SmartAppClassifier.classifyAppInfo(ai, label) ?: CategoryConfig.ID_TOOLS
             }.getOrDefault(CategoryConfig.ID_TOOLS)
             installedByPkg[pkg] = label to suggestedCat
         }
