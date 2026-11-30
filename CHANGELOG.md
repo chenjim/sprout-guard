@@ -2,6 +2,13 @@
 
 本文件由 CI 在发版时自动解析并同步到下载门户的 `history.json` 与 `version.json`。新增版本时按 `## [x.y.z] - YYYY-MM-DD` 格式追加在顶部即可；若未手动编写，CI 将自动提取非 Merge 提交标题作为更新摘要。
 
+## [3.33.0] - 2026-12-01
+- **新增「AI 助手全托管配置（本机 ADB Loopback MCP + REST API）」**：
+  - 内置零依赖回环服务 `McpLocalServer`（仅绑定 `127.0.0.1:18765`，局域网/公网不可见），同时支持标准 Streamable HTTP MCP（`POST /mcp`，含内置 `resources` 家长手册/配方库与 `prompts` 斜杠向导）以及免改 `mcp.json` 的 Skill/Prompt 直连（`POST /api/authorize` + `/api/tool`）
+  - 新增 `McpAuthConfirmActivity` 强授权页：支持 `adb shell am start` 唤起或家长设置手动进入，强制经过家长 PIN/硬件指纹验证后才签发一次性 6 位配对码（5 次输错自动熔断、15/30/60 分钟到期自动停服、随时一键吊销）
+  - 覆盖 17 项全量设置与即时控时工具（已装应用扫描与智能分类、批量白名单、单应用覆盖、分类四维规则、睡眠时段、跨分类共享总池、特殊情景、多孩子配额、亲情号、单应用专注、写作业模式、临时加时、整机停用锁与 `rollback_last_config` 一键配置快照回滚），硬编码封堵永久解控、改密码、清人脸与解 Device Owner 等高危操作
+  - 同步更新官网「AI 助手全托管配置」文档页、一键复制 `agent-ai-config-prompt.md` 与 `tools/workbuddy-sproutguard-skill/SKILL.md`
+
 ## [3.32.3] - 2026-11-26
 - **修复一次性扫码免密遥控（`#pair=`）未触发自动握手的 Bug + 30 天可吊销授权持久化**：
   - 修复在线控制台 `parseOneTimePairFromHash` 中误写 `b64uToUtf8`（应为 `b64UrlDecodeUtf8`）导致扫码掉回老配对页的问题，并在安全门禁中补充 `#pair=` 自动化回归校验
