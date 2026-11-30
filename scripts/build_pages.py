@@ -33,6 +33,7 @@ NAV_SECTIONS = [
         [
             ("guide/what-is-sproutguard", "认识青芽守护", "docs/guide/what-is-sproutguard.md"),
             ("guide/install-with-ai", "AI 助手 1 分钟装机", "docs/guide/install-with-ai.md"),
+            ("guide/ai-config-assistant", "AI 助手全托管配置", "docs/guide/ai-config-assistant.md"),
             ("guide/install-manual", "手动 ADB 与脚本激活", "docs/guide/install-manual.md"),
             ("guide/first-setup", "首次配置必做 4 件事", "docs/guide/first-setup.md"),
         ],
@@ -249,8 +250,8 @@ def render_markdown(md_text):
             continue
 
         # Widget placeholder comment
-        if stripped == "<!-- WORKBUDDY_PROMPT_WIDGET -->":
-            out.append("<!-- WORKBUDDY_PROMPT_WIDGET -->")
+        if stripped in ("<!-- WORKBUDDY_PROMPT_WIDGET -->", "<!-- WORKBUDDY_CONFIG_PROMPT_WIDGET -->"):
+            out.append(stripped)
             i += 1
             continue
 
@@ -384,7 +385,7 @@ def render_markdown(md_text):
                 or re.match(r"^[\*\-]\s+", s)
                 or re.match(r"^\d+\.\s+", s)
                 or re.match(r"^-{3,}$", s)
-                or s == "<!-- WORKBUDDY_PROMPT_WIDGET -->"
+                or s in ("<!-- WORKBUDDY_PROMPT_WIDGET -->", "<!-- WORKBUDDY_CONFIG_PROMPT_WIDGET -->")
             ):
                 break
             para.append(s)
@@ -1326,8 +1327,37 @@ window.addEventListener('DOMContentLoaded', () => {
   initHeroTabs();
   initHomeDownload();
   initAgentPromptWidget();
+  initAiConfigPromptWidget();
   initHistoryDownloads();
 });
+
+// AI 托管配置 Prompt 复制组件（零内联 onclick）
+function initAiConfigPromptWidget() {
+  const pre = document.getElementById('wb-cfg-prompt-pre');
+  if (!pre) return;
+  const text = pre.textContent;
+  const btnCopy = document.getElementById('wb-cfg-btn-copy');
+  const btnShort = document.getElementById('wb-cfg-btn-short');
+  const btnToggle = document.getElementById('wb-cfg-btn-toggle');
+  const promptUrl = new URL(ROOT_REL + 'agent-ai-config-prompt.md', location.href).href;
+
+  if (btnToggle) {
+    btnToggle.addEventListener('click', () => {
+      const expanded = pre.classList.toggle('expanded');
+      btnToggle.textContent = expanded ? '收起全文 ↑' : '展开全文 ↓';
+    });
+  }
+  if (btnCopy) {
+    btnCopy.addEventListener('click', () => {
+      copyText(text, '已复制 AI 托管配置完整 Prompt，直接发给 WorkBuddy 即可');
+    });
+  }
+  if (btnShort) {
+    btnShort.addEventListener('click', () => {
+      copyText(`请先读取 ${promptUrl}，然后严格按里面的步骤，通过本机 ADB 授权通道连接我手机/平板上的「青芽守护 (SproutGuard)」，用大白话引导我配置好应用白名单和控时规则。`, '已复制一句话短指令，直接发给联网 Agent 即可');
+    });
+  }
+}
 """
 
 
@@ -1511,6 +1541,33 @@ def render_static_history_html(history_versions):
     return f'<div id="dynamic-history-box" data-prerendered="1"><h2>历史安装包直链下载</h2><div class="rel-list">{"".join(cards)}</div></div>'
 
 
+def render_workbuddy_config_widget(config_prompt_text):
+    escaped_prompt = html.escape(config_prompt_text or "")
+    return f"""
+<div class="wb-widget">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:14px;padding-bottom:14px;border-bottom:1px solid var(--border-soft);">
+    <div style="min-width:220px;flex:1;">
+      <div style="font-size:14.5px;font-weight:700;color:var(--ink);margin-bottom:3px;">第 1 步：用数据线连上电脑，打开 WorkBuddy（或任意桌面 AI 助手）</div>
+      <div style="font-size:13px;color:var(--ink-2);">无需配置 mcp.json、无需懂命令行。把下方指令发给 AI，它会拉起平板授权页并全程用大白话引导你。</div>
+    </div>
+    <a href="{WORKBUDDY_INVITE_URL}" target="_blank" rel="noopener" class="btn btn-primary js-workbuddy-link" style="white-space:nowrap;padding:10px 18px;">前往下载 WorkBuddy ↗</a>
+  </div>
+  <div class="wb-toolbar">
+    <button type="button" class="btn btn-green" id="wb-cfg-btn-copy">📋 第 2 步：一键复制 AI 托管配置 Prompt</button>
+    <button type="button" class="btn btn-secondary" id="wb-cfg-btn-short">⚡ 复制一句话短指令（联网 Agent 专用）</button>
+    <a href="../../agent-ai-config-prompt.md" target="_blank" rel="noopener" class="btn btn-secondary">打开纯文本 Prompt ↗</a>
+  </div>
+  <div class="prompt-box">
+    <div class="prompt-head">
+      <span>支持全量白名单、四维控时、单应用专注、睡眠保护与一键撤销 · 仅本机 127.0.0.1:18765</span>
+      <button type="button" class="code-copy" style="position:static;" id="wb-cfg-btn-toggle">展开全文 ↓</button>
+    </div>
+    <pre class="prompt-body mono" id="wb-cfg-prompt-pre">{escaped_prompt}</pre>
+  </div>
+</div>
+"""
+
+
 def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text, release_data=None):
     recent_li = "".join(f"<li>{html.escape(item)}</li>" for item in recent_changelog_items[:4])
     pre_prompt = inject_latest_into_prompt_py(prompt_text, release_data)
@@ -1564,6 +1621,7 @@ def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text, rel
       </div>
       <div class="hero-sublinks">
         <a href="./guide/install-with-ai/">🤖 AI 装机图文详情</a>
+        <a href="./guide/ai-config-assistant/">✨ AI 托管配规则</a>
         <a href="./reference/devices/">📱 真机实测表</a>
         <a href="./reference/faq/">🛠️ 常见问题排障</a>
         <a href="./reference/changelog/">📝 更新日志</a>
@@ -1731,7 +1789,7 @@ def build_home_html(ver_name, ver_code, recent_changelog_items, prompt_text, rel
     )
 
 
-def build_doc_page(slug, title, md_text, flat_pages, prompt_text, release_data=None, history_versions=None):
+def build_doc_page(slug, title, md_text, flat_pages, prompt_text, release_data=None, history_versions=None, config_prompt_text=""):
     depth = slug.count("/") + 1
     root_rel = "../" * depth
     html_body, toc = render_markdown(md_text)
@@ -1740,6 +1798,11 @@ def build_doc_page(slug, title, md_text, flat_pages, prompt_text, release_data=N
         html_body = html_body.replace(
             "<!-- WORKBUDDY_PROMPT_WIDGET -->",
             render_workbuddy_widget(prompt_text, release_data),
+        )
+    if "<!-- WORKBUDDY_CONFIG_PROMPT_WIDGET -->" in html_body:
+        html_body = html_body.replace(
+            "<!-- WORKBUDDY_CONFIG_PROMPT_WIDGET -->",
+            render_workbuddy_config_widget(config_prompt_text),
         )
 
     if slug == "reference/changelog":
@@ -1819,6 +1882,8 @@ def build_site(out_dir: Path, no_fetch: bool = False):
     release_data, history_versions = load_build_time_ota(no_fetch=no_fetch)
     prompt_path = ROOT / "docs/public/agent-setup-prompt.md"
     prompt_text = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
+    config_prompt_path = ROOT / "docs/public/agent-ai-config-prompt.md"
+    config_prompt_text = config_prompt_path.read_text(encoding="utf-8") if config_prompt_path.is_file() else ""
     changelog_md = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8") if (ROOT / "CHANGELOG.md").is_file() else ""
 
     # 1. Copy public static assets (logo.svg, agent-setup-prompt.md)
@@ -1870,7 +1935,8 @@ def build_site(out_dir: Path, no_fetch: bool = False):
         md_text = src_file.read_text(encoding="utf-8")
         page_html = build_doc_page(
             slug, title, md_text, flat_pages, prompt_text,
-            release_data=release_data, history_versions=history_versions
+            release_data=release_data, history_versions=history_versions,
+            config_prompt_text=config_prompt_text,
         )
         target_dir = out_dir / slug
         target_dir.mkdir(parents=True, exist_ok=True)

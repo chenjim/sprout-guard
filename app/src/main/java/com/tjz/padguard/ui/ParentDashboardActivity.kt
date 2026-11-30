@@ -1675,6 +1675,20 @@ class ParentDashboardActivity : AppCompatActivity() {
                 renderCurrentSection()
             }
         }
+        val mcpActive = com.tjz.padguard.remote.McpSessionManager.global.isActive()
+        addCardActionRow(
+            remoteCard,
+            title = "AI 助手托管配置 (ADB / MCP)",
+            subtitle = if (mcpActive) {
+                "本地 127.0.0.1:18765 授权生效中 · 点击查看配对码或一键吊销"
+            } else {
+                "用 WorkBuddy / Claude 等 AI 一句话帮您配完规则与白名单"
+            },
+            trailingText = if (mcpActive) "已授权" else "去开启",
+            addTopDivider = true
+        ) {
+            startActivity(Intent(this, McpAuthConfirmActivity::class.java))
+        }
         addCollapsibleDrawer(
             parentCard = remoteCard,
             title = "高级远程设置",

@@ -130,6 +130,14 @@
             android:launchMode="singleTop"
             android:lockTaskMode="if_whitelisted" />
 
+        <activity
+            android:name=".ui.McpAuthConfirmActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:lockTaskMode="if_whitelisted" />
+
         <service
             android:name=".service.UsageMonitorService"
             android:directBootAware="true"
