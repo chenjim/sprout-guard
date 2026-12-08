@@ -164,32 +164,40 @@ object TempUnlockChoiceDialog {
             else -> "验证家长密码"
         }
 
-        val tiles = listOf(
-            UnlockTile(
-                id = "WECHAT",
-                icon = "💬",
-                iconBgHex = "#E8F8ED",
-                title = "微信申请",
-                subtitle = "家长点同意",
-                active = true
-            ),
-            UnlockTile(
-                id = "PARENT",
-                icon = parentTileIcon,
-                iconBgHex = "#E8F2FF",
-                title = parentTileTitle,
-                subtitle = parentTileSub,
-                active = false
-            ),
-            UnlockTile(
-                id = "TOTP",
-                icon = "🔢",
-                iconBgHex = "#FFF4E5",
-                title = "离线口令",
-                subtitle = "6 位临时码",
-                active = false
+        val tiles = buildList {
+            add(
+                UnlockTile(
+                    id = "WECHAT",
+                    icon = "💬",
+                    iconBgHex = "#E8F8ED",
+                    title = "微信申请",
+                    subtitle = "家长点同意",
+                    active = true
+                )
             )
-        )
+            add(
+                UnlockTile(
+                    id = "PARENT",
+                    icon = parentTileIcon,
+                    iconBgHex = "#E8F2FF",
+                    title = parentTileTitle,
+                    subtitle = parentTileSub,
+                    active = false
+                )
+            )
+            if (store.offlineTotpEnabled) {
+                add(
+                    UnlockTile(
+                        id = "TOTP",
+                        icon = "🔢",
+                        iconBgHex = "#FFF4E5",
+                        title = "离线口令",
+                        subtitle = "6 位临时码",
+                        active = false
+                    )
+                )
+            }
+        }
 
         val tileRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL

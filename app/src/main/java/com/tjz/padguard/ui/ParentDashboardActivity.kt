@@ -2159,31 +2159,53 @@ class ParentDashboardActivity : AppCompatActivity() {
                 renderCurrentSection()
             }
         ) { advSecBody ->
-            addCardActionRow(
+            addCardSwitchRow(
                 advSecBody,
-                title = "离线动态口令",
-                subtitle = "无网时用 6 位动态码临时放行或调整限额",
+                title = "启用离线口令",
+                subtitle = "默认关闭；开启后，申请临时解锁时才会显示「离线口令」入口",
+                checked = store.offlineTotpEnabled,
                 addTopDivider = false
-            ) {
-                requireHighRiskStepUp(
-                    ParentAuthSessionManager.HighRiskAction.MANAGE_TOTP_SECRET,
-                    "查看或重置离线口令密钥"
-                ) {
-                    showTotpSecretDialog()
-                }
+            ) { checked ->
+                store.offlineTotpEnabled = checked
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    if (checked) "开启离线动态口令" else "关闭离线动态口令",
+                    if (checked) "申请临时解锁弹窗将显示 6 位离线口令入口" else "已隐藏离线口令入口并停用 6 位离线口令校验"
+                )
+                Toast.makeText(
+                    this,
+                    if (checked) "已开启离线动态口令，可在下方查看密钥或导出网页" else "已关闭离线动态口令，申请解锁时不再显示",
+                    Toast.LENGTH_SHORT
+                ).show()
+                renderCurrentSection()
             }
-            addCardActionRow(
-                advSecBody,
-                title = "离线口令工具",
-                subtitle = "导出单页网页到家长手机，断网也能生成动态码",
-                trailingText = "导出",
-                addTopDivider = true
-            ) {
-                requireHighRiskStepUp(
-                    ParentAuthSessionManager.HighRiskAction.MANAGE_TOTP_SECRET,
-                    "导出离线口令生成器网页"
+            if (store.offlineTotpEnabled) {
+                addCardActionRow(
+                    advSecBody,
+                    title = "离线口令密钥",
+                    subtitle = "无网时用 6 位动态码临时放行或调整限额",
+                    addTopDivider = true
                 ) {
-                    startExportTotpWebPageFlow()
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_TOTP_SECRET,
+                        "查看或重置离线口令密钥"
+                    ) {
+                        showTotpSecretDialog()
+                    }
+                }
+                addCardActionRow(
+                    advSecBody,
+                    title = "离线口令工具",
+                    subtitle = "导出单页网页到家长手机，断网也能生成动态码",
+                    trailingText = "导出",
+                    addTopDivider = true
+                ) {
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_TOTP_SECRET,
+                        "导出离线口令生成器网页"
+                    ) {
+                        startExportTotpWebPageFlow()
+                    }
                 }
             }
             addCardSwitchRow(
