@@ -360,7 +360,11 @@ class KidsLauncherActivity : AppCompatActivity() {
             val targetLabel = targetRule?.appLabel?.ifBlank { activeMaskFallbackLabel }
                 ?: activeMaskFallbackLabel.ifBlank { "当前应用" }
             if (targetPkg.isNullOrBlank()) {
-                showTotpUnlockDialog(targetRule)
+                if (store.offlineTotpEnabled) {
+                    showTotpUnlockDialog(targetRule)
+                } else {
+                    hideBlockMask()
+                }
                 return@setOnClickListener
             }
             TempUnlockChoiceDialog.show(

@@ -478,6 +478,9 @@ class PolicyStore private constructor(appContext: Context) {
 
     /** 统一校验 6 位离线指令口令（按时间步精确清理过期项 + 有效窗令牌绝不误淘汰 + 连错 5 次锁定 60 秒） */
     fun verifyAndConsumeTotpAction(inputCode: String, nowEpochSec: Long): TotpVerifyOutcome = synchronized(lock) {
+        if (!prefs.getBoolean(KEY_OFFLINE_TOTP_ENABLED, false)) {
+            return TotpVerifyOutcome.Invalid
+        }
         val lockoutUntil = prefs.getLong(KEY_TOTP_LOCKOUT_UNTIL, 0L)
         if (lockoutUntil > nowEpochSec) {
             return TotpVerifyOutcome.LockedOut((lockoutUntil - nowEpochSec).toInt())

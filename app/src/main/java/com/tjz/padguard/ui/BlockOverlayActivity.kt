@@ -249,7 +249,11 @@ class BlockOverlayActivity : AppCompatActivity() {
 
     private fun openUnifiedTempUnlockChoice() {
         if (targetPkg.isBlank()) {
-            promptTotpBonusDialog()
+            if (PolicyStore.get(this).offlineTotpEnabled) {
+                promptTotpBonusDialog()
+            } else {
+                navigateBackToKidsLauncher()
+            }
             return
         }
         TempUnlockChoiceDialog.show(
