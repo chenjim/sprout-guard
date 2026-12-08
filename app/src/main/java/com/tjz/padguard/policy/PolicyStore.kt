@@ -1221,6 +1221,7 @@ class PolicyStore private constructor(appContext: Context) {
             put("clockAppEnabled", clockAppEnabled)
             put("clockAppPackageName", clockAppPackageName)
             put("strictAntiBypassEnabled", strictAntiBypassEnabled)
+            put("offlineTotpEnabled", offlineTotpEnabled)
             put("multiChildRenewalMinutes", multiChildRenewalMinutes)
             val childOvMap = getAllChildPolicyOverrides()
             if (childOvMap.isNotEmpty()) {
