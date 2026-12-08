@@ -1373,6 +1373,9 @@ class PolicyStore private constructor(appContext: Context) {
             if (root.has("strictAntiBypassEnabled")) {
                 strictAntiBypassEnabled = root.optBoolean("strictAntiBypassEnabled", false)
             }
+            if (root.has("offlineTotpEnabled")) {
+                offlineTotpEnabled = root.optBoolean("offlineTotpEnabled", false)
+            }
             if (root.has("multiChildRenewalMinutes")) {
                 multiChildRenewalMinutes = root.optInt(
                     "multiChildRenewalMinutes",
