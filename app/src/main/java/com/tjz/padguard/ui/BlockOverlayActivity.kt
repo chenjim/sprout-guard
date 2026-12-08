@@ -249,7 +249,11 @@ class BlockOverlayActivity : AppCompatActivity() {
 
     private fun openUnifiedTempUnlockChoice() {
         if (targetPkg.isBlank()) {
-            promptTotpBonusDialog()
+            if (PolicyStore.get(this).offlineTotpEnabled) {
+                promptTotpBonusDialog()
+            } else {
+                navigateBackToKidsLauncher()
+            }
             return
         }
         TempUnlockChoiceDialog.show(
@@ -400,6 +404,10 @@ class BlockOverlayActivity : AppCompatActivity() {
 
     private fun promptTotpBonusDialog() {
         val store = PolicyStore.get(this)
+        if (!store.offlineTotpEnabled) {
+            Toast.makeText(this, "离线口令未开启，可在家长设置「高级安全与急救」中开启", Toast.LENGTH_SHORT).show()
+            return
+        }
         ApplePinDialog.show(
             context = this,
             title = "「$targetLabel」离线口令",
