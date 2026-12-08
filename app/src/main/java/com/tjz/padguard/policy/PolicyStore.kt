@@ -2230,6 +2230,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val MAX_PIN_ATTEMPTS = 5
         private const val PIN_LOCKOUT_SECONDS = 60L
         private const val KEY_QUOTA_POOLS_JSON = "quota_pools_json"
+        private const val KEY_OFFLINE_TOTP_ENABLED = "offline_totp_enabled"
         private const val KEY_TOTP_SECRET = "totp_secret"
         private const val KEY_CONSUMED_TOTP = "consumed_totp_tokens"
         private const val KEY_CONSUMED_TOTP_V2_JSON = "consumed_totp_tokens_v2_json"
