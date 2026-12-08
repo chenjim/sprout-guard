@@ -1100,6 +1100,13 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putBoolean(KEY_STRICT_ANTI_BYPASS, value).apply()
         }
 
+    /** 是否启用离线 6 位 TOTP 动态口令（高级选项，默认关闭；关闭后申请临时解锁不显示离线口令入口，且拒绝校验离线口令） */
+    var offlineTotpEnabled: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_OFFLINE_TOTP_ENABLED, false) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putBoolean(KEY_OFFLINE_TOTP_ENABLED, value).apply()
+        }
+
     /** 首页点击时钟区域是否联动打开时钟 App（默认开启，并自动纳入白名单） */
     var clockAppEnabled: Boolean
         get() = synchronized(lock) { prefs.getBoolean(KEY_CLOCK_APP_ENABLED, true) }

@@ -1805,6 +1805,10 @@ class KidsLauncherActivity : AppCompatActivity() {
     }
 
     private fun showTotpUnlockDialog(targetRule: AppRule?) {
+        if (!store.offlineTotpEnabled) {
+            Toast.makeText(this, "离线口令未开启，可在家长设置「高级安全与急救」中开启", Toast.LENGTH_SHORT).show()
+            return
+        }
         val title = if (targetRule != null) "「${targetRule.appLabel}」输入口令" else "输入 6 位口令"
         val subtitle = "支持 +10/15/20/30 分放行、跳过睡眠或切换情景"
 
