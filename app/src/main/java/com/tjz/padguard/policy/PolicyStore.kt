@@ -478,6 +478,9 @@ class PolicyStore private constructor(appContext: Context) {
 
     /** 统一校验 6 位离线指令口令（按时间步精确清理过期项 + 有效窗令牌绝不误淘汰 + 连错 5 次锁定 60 秒） */
     fun verifyAndConsumeTotpAction(inputCode: String, nowEpochSec: Long): TotpVerifyOutcome = synchronized(lock) {
+        if (!prefs.getBoolean(KEY_OFFLINE_TOTP_ENABLED, false)) {
+            return TotpVerifyOutcome.Invalid
+        }
         val lockoutUntil = prefs.getLong(KEY_TOTP_LOCKOUT_UNTIL, 0L)
         if (lockoutUntil > nowEpochSec) {
             return TotpVerifyOutcome.LockedOut((lockoutUntil - nowEpochSec).toInt())
@@ -1097,6 +1100,13 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putBoolean(KEY_STRICT_ANTI_BYPASS, value).apply()
         }
 
+    /** 是否启用离线 6 位 TOTP 动态口令（高级选项，默认关闭；关闭后申请临时解锁不显示离线口令入口，且拒绝校验离线口令） */
+    var offlineTotpEnabled: Boolean
+        get() = synchronized(lock) { prefs.getBoolean(KEY_OFFLINE_TOTP_ENABLED, false) }
+        set(value) = synchronized(lock) {
+            prefs.edit().putBoolean(KEY_OFFLINE_TOTP_ENABLED, value).apply()
+        }
+
     /** 首页点击时钟区域是否联动打开时钟 App（默认开启，并自动纳入白名单） */
     var clockAppEnabled: Boolean
         get() = synchronized(lock) { prefs.getBoolean(KEY_CLOCK_APP_ENABLED, true) }
@@ -1211,6 +1221,7 @@ class PolicyStore private constructor(appContext: Context) {
             put("clockAppEnabled", clockAppEnabled)
             put("clockAppPackageName", clockAppPackageName)
             put("strictAntiBypassEnabled", strictAntiBypassEnabled)
+            put("offlineTotpEnabled", offlineTotpEnabled)
             put("multiChildRenewalMinutes", multiChildRenewalMinutes)
             val childOvMap = getAllChildPolicyOverrides()
             if (childOvMap.isNotEmpty()) {
@@ -1361,6 +1372,9 @@ class PolicyStore private constructor(appContext: Context) {
             }
             if (root.has("strictAntiBypassEnabled")) {
                 strictAntiBypassEnabled = root.optBoolean("strictAntiBypassEnabled", false)
+            }
+            if (root.has("offlineTotpEnabled")) {
+                offlineTotpEnabled = root.optBoolean("offlineTotpEnabled", false)
             }
             if (root.has("multiChildRenewalMinutes")) {
                 multiChildRenewalMinutes = root.optInt(
@@ -2216,6 +2230,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val MAX_PIN_ATTEMPTS = 5
         private const val PIN_LOCKOUT_SECONDS = 60L
         private const val KEY_QUOTA_POOLS_JSON = "quota_pools_json"
+        private const val KEY_OFFLINE_TOTP_ENABLED = "offline_totp_enabled"
         private const val KEY_TOTP_SECRET = "totp_secret"
         private const val KEY_CONSUMED_TOTP = "consumed_totp_tokens"
         private const val KEY_CONSUMED_TOTP_V2_JSON = "consumed_totp_tokens_v2_json"
