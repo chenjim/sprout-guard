@@ -33,8 +33,8 @@ branch-verify:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != "main"'
     - when: never
   before_script:
-    - export JAVA_HOME="${JAVA_HOME:-/srv/sites/android-toolchain/jdk17}"
-    - export ANDROID_HOME="${ANDROID_HOME:-/srv/sites/android-toolchain/sdk}"
+    - export JAVA_HOME="${CI_JAVA_HOME:-${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}}"
+    - export ANDROID_HOME="${CI_ANDROID_HOME:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
     - export GRADLE_USER_HOME="$HOME/.gradle"
     - export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
     - export GRADLE=./gradlew
@@ -68,8 +68,8 @@ test-build-publish:
     - if: '$CI_PIPELINE_SOURCE == "api"'
     - when: never
   before_script:
-    - export JAVA_HOME="${JAVA_HOME:-/srv/sites/android-toolchain/jdk17}"
-    - export ANDROID_HOME="${ANDROID_HOME:-/srv/sites/android-toolchain/sdk}"
+    - export JAVA_HOME="${CI_JAVA_HOME:-${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}}"
+    - export ANDROID_HOME="${CI_ANDROID_HOME:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
     - export GRADLE_USER_HOME="$HOME/.gradle"
     - export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
     - export GRADLE=./gradlew
@@ -351,9 +351,9 @@ test-build-publish:
       print(f"✅ 双版本自托管清单已生成: v{ver_name} (code={ver_code})")
       PYEOF
 
-      if [ -f /srv/sites/apk-latest/publish-latest.py ]; then
+      if [ -n "${LAN_PUBLISH_SCRIPT:-}" ] && [ -f "$LAN_PUBLISH_SCRIPT" ]; then
         LITE_NOTES="$(python3 -c 'import json; print(json.load(open("version.json", encoding="utf-8")).get("notes", ""))')"
-        python3 /srv/sites/apk-latest/publish-latest.py \
+        python3 "$LAN_PUBLISH_SCRIPT" \
           --app sprout-guard \
           --name "青芽守护" \
           --subtitle "SproutGuard · 手机 & 平板专注成长桌面" \

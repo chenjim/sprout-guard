@@ -187,6 +187,7 @@ class MqttRemoteClient(private val appContext: Context) {
             null
         }
 
+        var matchedGrant: PairedRemoteGrant? = null
         val rootKey: ByteArray = if (rid.isNotEmpty()) {
             val matchedReq = pendingWxReq ?: run {
                 maybeEmitAnomalyAlert(nowMs)
@@ -202,6 +203,7 @@ class MqttRemoteClient(private val appContext: Context) {
                     maybeEmitAnomalyAlert(nowMs)
                     return
                 }
+                matchedGrant = grant
                 LanRemoteCrypto.hexToBytes(grant.grantKeyHex) ?: return
             } else {
                 if (!latestCfg.hasHardenedPassphrase()) return
@@ -240,6 +242,16 @@ class MqttRemoteClient(private val appContext: Context) {
             } else {
                 parsedCmd.put("requestId", pendingWxReq.requestId)
                 RemoteRpcEngine.execute(appContext, parsedCmd.toString())
+            }
+        } else if (matchedGrant != null && matchedGrant.allowedActions.isNotEmpty()) {
+            val rpcAction = runCatching { JSONObject(plaintext).optString("action", "").trim() }.getOrDefault("")
+            if (rpcAction.isEmpty() || !matchedGrant.isActionAllowed(rpcAction)) {
+                JSONObject().apply {
+                    put("ok", false)
+                    put("error", "该授权无权执行操作($rpcAction)，已拒绝")
+                }.toString()
+            } else {
+                RemoteRpcEngine.execute(appContext, plaintext)
             }
         } else {
             RemoteRpcEngine.execute(appContext, plaintext)

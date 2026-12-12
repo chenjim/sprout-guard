@@ -18,7 +18,7 @@
 
 ## 2. 本地与 CI 构建及强制验证门禁
 - **本地与 Runner 工具链**：JDK 17 + Android SDK (API 34) + Gradle 8.7+ + Python 3 + Node.js（用于跨语言加密互通校验）。
-- **GitLab CI Runner**：项目级自托管 Runner `home-runner-sprout-time`（tag: `home`），只读工具链位于 `/srv/sites/android-toolchain/{jdk17,sdk,gradle}`。
+- **GitLab CI Runner**：项目级自托管 Runner（tag: `home`），工具链路径由 Runner 环境变量提供（`JAVA_HOME`、`ANDROID_HOME`）。
   - **非 `main` 分支 / MR 流水线（`branch-verify`）**：跑 `--rerun` 单元测试 + Kotlin 编译 + 文档站构建 + `verify_security_gates.py --require-node`。所有代码变更必须先走特性分支通过 `branch-verify`，再合并入 `main`。
   - **`main` / Tag 流水线（`test-build-publish` + `pages`）**：单 Job 完成单测 + 安全门禁 + R8 Release 签名打包 + 证书指纹强校验 + 自动发布 OTA，切勿拆分或破坏。
 - **提交前必跑命令**：

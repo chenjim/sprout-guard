@@ -690,6 +690,8 @@ class PolicyStore private constructor(appContext: Context) {
                 saved.isEmpty() -> DEFAULT_UPDATE_MANIFEST_URL
                 saved == OFFICIAL_LITE_MANIFEST_URL || saved == OFFICIAL_FACE_MANIFEST_URL ->
                     DEFAULT_UPDATE_MANIFEST_URL
+                saved.contains("altjz/apk-dist", ignoreCase = true) ->
+                    DEFAULT_UPDATE_MANIFEST_URL
                 else -> saved
             }
         }
