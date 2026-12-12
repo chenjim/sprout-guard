@@ -203,8 +203,8 @@ function assert(cond, msg) {
   assert(jsC2s.mac === vectors.c2sEnvelope.mac, 'JS -> Kotlin c2s MAC mismatch');
 
   // 6. 验证 isSafeHttpLanUrl 拦截恶意协议与公网地址，仅放行合法私网/Tailscale/.local
-  assert(core.isSafeHttpLanUrl('http://192.168.100.141:8765/#k=ABC') === true, 'Valid 192.168 LAN URL rejected');
-  assert(core.isSafeHttpLanUrl('http://100.87.32.3:8765/#k=ABC') === true, 'Valid Tailscale URL rejected');
+  assert(core.isSafeHttpLanUrl('http://192.168.1.20:8765/#k=ABC') === true, 'Valid 192.168 LAN URL rejected');
+  assert(core.isSafeHttpLanUrl('http://100.64.0.10:8765/#k=ABC') === true, 'Valid Tailscale URL rejected');
   assert(core.isSafeHttpLanUrl('http://sprout-pad.local:8765') === true, 'Valid .local URL rejected');
   assert(core.isSafeHttpLanUrl('javascript:alert(document.domain)') === false, 'javascript: URL must be blocked');
   assert(core.isSafeHttpLanUrl('data:text/html,<script>alert(1)</script>') === false, 'data: URL must be blocked');

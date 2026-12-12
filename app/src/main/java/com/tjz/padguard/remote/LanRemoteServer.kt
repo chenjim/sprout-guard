@@ -45,11 +45,16 @@ class LanRemoteServer(private val appContext: Context) {
     private val stateLock = Any()
     private val challenges = LinkedHashMap<String, ChallengeEntry>()
     private val sessions = LinkedHashMap<String, SessionEntry>()
+    private val grantReplayWindows = LinkedHashMap<String, LanRemoteCrypto.MqttReplayWindow>()
+
+    @Volatile
+    private var serverStartMs: Long = System.currentTimeMillis()
 
     fun isRunning(): Boolean = running.get()
 
     fun start(port: Int) {
         if (!running.compareAndSet(false, true)) return
+        serverStartMs = System.currentTimeMillis()
         activeInstance = this
         val threadSeq = AtomicInteger(1)
         val factory = ThreadFactory { r ->
@@ -101,6 +106,7 @@ class LanRemoteServer(private val appContext: Context) {
         synchronized(stateLock) {
             challenges.clear()
             sessions.clear()
+            grantReplayWindows.clear()
         }
     }
 
@@ -148,8 +154,14 @@ class LanRemoteServer(private val appContext: Context) {
                     Triple("200 OK", "application/json; charset=utf-8", handleLogin(bodyStr))
                 }
                 method == "POST" && path == "/api/rpc" -> {
+                    val gid = headers["x-grant-id"].orEmpty().trim().lowercase()
                     val sid = headers["x-session-id"].orEmpty().trim()
-                    Triple("200 OK", "application/json; charset=utf-8", handleRpc(sid, bodyStr))
+                    val rpcResp = if (gid.isNotEmpty()) {
+                        handleGrantRpc(gid, bodyStr)
+                    } else {
+                        handleRpc(sid, bodyStr)
+                    }
+                    Triple("200 OK", "application/json; charset=utf-8", rpcResp)
                 }
                 else -> Triple("404 Not Found", "text/plain; charset=utf-8", "Not Found")
             }
@@ -281,6 +293,71 @@ class LanRemoteServer(private val appContext: Context) {
         return JSONObject().apply {
             put("ok", true)
             put("sessionId", sessionId)
+        }.toString()
+    }
+
+    /**
+     * 免 PIN 可撤销授权（PairedRemoteGrant）局域网 E2EE Protocol v2 RPC 通道：
+     * - 通过 X-Grant-Id 查找有效授权（支持平板单点随时吊销）；
+     * - 强制上下文绑定 contextId = "lan-grant:$grantId" + 120s 滑动防重放窗口；
+     * - 无需在外部网关保存家长 6 位 PIN。
+     */
+    private fun handleGrantRpc(grantId: String, body: String): String {
+        if (grantId.isEmpty() || grantId.length > 32 || grantId.contains('|')) {
+            return """{"ok":false,"error":"无效授权标识"}"""
+        }
+        val store = PolicyStore.get(appContext)
+        val grant = store.findValidPairedRemoteGrant(grantId)
+            ?: return """{"ok":false,"error":"授权已过期或已吊销，请重新配对"}"""
+        val rootKey = LanRemoteCrypto.hexToBytes(grant.grantKeyHex)
+            ?: return """{"ok":false,"error":"授权密钥异常"}"""
+
+        val reqObj = runCatching { JSONObject(body) }.getOrNull()
+            ?: return """{"ok":false,"error":"加密请求格式错误"}"""
+        val env = LanRemoteCrypto.EnvelopeV2.fromJson(reqObj)
+            ?: return """{"ok":false,"error":"加密协议版本不兼容或字段非法"}"""
+
+        val nowMs = System.currentTimeMillis()
+        // Cross-restart replay floor: reject envelopes timestamped before current server start
+        if (env.seq < serverStartMs) {
+            return """{"ok":false,"error":"请求已过期（服务已重启），请重新发起"}"""
+        }
+        val replayWin = synchronized(stateLock) {
+            grantReplayWindows.getOrPut(grantId) { LanRemoteCrypto.MqttReplayWindow() }
+        }
+        if (!replayWin.canAccept(env.reqId, env.seq, nowMs)) {
+            return """{"ok":false,"error":"检测到重放或超时请求，已拒绝"}"""
+        }
+
+        val ctxId = "lan-grant:$grantId"
+        val plaintext = LanRemoteCrypto.decryptV2(
+            rootKey = rootKey,
+            expectedDirection = LanRemoteCrypto.DIR_C2S,
+            expectedContextId = ctxId,
+            envelope = env
+        ) ?: return """{"ok":false,"error":"密文校验失败，已拒绝"}"""
+
+        val rpcAction = runCatching { JSONObject(plaintext).optString("action", "").trim() }.getOrDefault("")
+        if (rpcAction.isEmpty() || !grant.isActionAllowed(rpcAction)) {
+            return """{"ok":false,"error":"该授权无权执行操作($rpcAction)，已拒绝"}"""
+        }
+
+        if (!replayWin.checkAndRecord(env.reqId, env.seq, nowMs)) {
+            return """{"ok":false,"error":"检测到并发重放请求，已拒绝"}"""
+        }
+
+        val resultJson = RemoteRpcEngine.execute(appContext, plaintext)
+        val respEnv = LanRemoteCrypto.encryptV2(
+            rootKey = rootKey,
+            direction = LanRemoteCrypto.DIR_S2C,
+            contextId = ctxId,
+            reqId = env.reqId,
+            seq = env.seq,
+            plaintextUtf8 = resultJson
+        )
+        return JSONObject().apply {
+            put("ok", true)
+            put("envelope", respEnv.toJson())
         }.toString()
     }
 

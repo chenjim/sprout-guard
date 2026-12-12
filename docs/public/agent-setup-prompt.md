@@ -4,8 +4,7 @@
 - 官网与文档中心：https://altjz.gitlab.io/sprout-guard/
 - 开源仓库：https://gitlab.com/altjz/sprout-guard
 - 最新版 OTA 清单（JSON，含实时 apk_url 与 sha256）：
-  - 直连地址：https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json
-  - API 镜像：https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fversion.json/raw?ref=ota
+  - 官方清单地址：https://altjz.gitlab.io/sprout-guard/ota/version.json
 - 应用包名：`com.tjz.padguard`
 - Device Owner 接收器：`com.tjz.padguard/.admin.GuardDeviceAdminReceiver`
 - 最低系统要求：Android 9.0+（API 28+，arm64-v8a）
@@ -57,7 +56,7 @@
 
 ### 第 4 步：自动获取最新版 APK、校验 SHA-256 并安装
 1. 优先检查我是否已提供本地 `.apk` 路径；若没有，请自动拉取官方最新版：
-   - 请求 `https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json`（备用 API 镜像 `https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fversion.json/raw?ref=ota`），解析 `versionName`、`apk_url` 与 `sha256`；
+   - 请求 `https://altjz.gitlab.io/sprout-guard/ota/version.json`，解析 `versionName`、`apk_url` 与 `sha256`；
    - 下载 APK 到临时目录（macOS/Linux 用 `curl -fL`，Windows PowerShell 用 `Invoke-WebRequest`）；
    - 计算本地文件 SHA-256（macOS 用 `shasum -a 256`，Linux 用 `sha256sum`，Windows 用 `Get-FileHash -Algorithm SHA256`）并与清单中的 `sha256` 比对一致。
 2. 执行 `<ADB> install -r <APK路径>` 安装到设备，并告知我安装成功的版本号。

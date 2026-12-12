@@ -154,7 +154,9 @@ class PolicyStore private constructor(appContext: Context) {
             .putLong(KEY_PIN_LOCKOUT_UNTIL, 0L)
             .putInt(KEY_LAN_LOGIN_FAIL_COUNT, 0)
             .putLong(KEY_LAN_LOGIN_LOCKOUT_UNTIL, 0L)
+            .remove(KEY_PAIRED_REMOTE_GRANTS_JSON)
             .apply()
+        clearHookLinkPairedGrantIdLocked()
         bumpCredentialEpochLocked()
     }
 
@@ -293,7 +295,11 @@ class PolicyStore private constructor(appContext: Context) {
 
     fun regenerateLanRemoteSecret(): String = synchronized(lock) {
         val fresh = TotpExtensionVerifier.generateRandomSecret(16)
-        prefs.edit().putString(KEY_LAN_REMOTE_SECRET, fresh).apply()
+        prefs.edit()
+            .putString(KEY_LAN_REMOTE_SECRET, fresh)
+            .remove(KEY_PAIRED_REMOTE_GRANTS_JSON)
+            .apply()
+        clearHookLinkPairedGrantIdLocked()
         bumpCredentialEpochLocked()
         fresh
     }
@@ -332,7 +338,8 @@ class PolicyStore private constructor(appContext: Context) {
     fun issuePairedRemoteGrant(
         deviceLabel: String = "电脑网页端",
         nowEpochSec: Long = System.currentTimeMillis() / 1000L,
-        ttlSec: Long = PairedRemoteGrant.DEFAULT_TTL_SEC
+        ttlSec: Long = PairedRemoteGrant.DEFAULT_TTL_SEC,
+        allowedActions: Set<String> = emptySet()
     ): PairedRemoteGrant = synchronized(lock) {
         val existing = listPairedRemoteGrants(nowEpochSec).toMutableList()
         val grant = PairedRemoteGrant(
@@ -340,12 +347,32 @@ class PolicyStore private constructor(appContext: Context) {
             grantKeyHex = LanRemoteCrypto.randomHex(32),
             deviceLabel = deviceLabel.trim().ifBlank { "电脑网页端" }.take(32),
             createdAtEpochSec = nowEpochSec,
-            expiresAtEpochSec = nowEpochSec + ttlSec.coerceIn(60L, PairedRemoteGrant.DEFAULT_TTL_SEC)
+            expiresAtEpochSec = nowEpochSec + ttlSec.coerceIn(60L, PairedRemoteGrant.DEFAULT_TTL_SEC),
+            allowedActions = allowedActions
         )
         existing.add(0, grant)
         val trimmed = existing.take(PairedRemoteGrant.MAX_ACTIVE_GRANTS)
         persistPairedRemoteGrantsLocked(trimmed)
         grant
+    }
+
+    fun getOrCreateHookLinkDeviceId(): String = synchronized(lock) {
+        val existing = prefs.getString(KEY_HOOKLINK_DEVICE_ID, null)?.trim().orEmpty()
+        if (existing.length >= 16) return existing
+        val fresh = "pad_" + LanRemoteCrypto.randomHex(16)
+        prefs.edit().putString(KEY_HOOKLINK_DEVICE_ID, fresh).apply()
+        fresh
+    }
+
+    private fun clearHookLinkPairedGrantIdLocked() {
+        val raw = prefs.getString(KEY_HOOKLINK_CONFIG_JSON, null) ?: return
+        runCatching {
+            val obj = JSONObject(raw)
+            if (obj.optString("pairedGrantId", "").isNotBlank()) {
+                obj.put("pairedGrantId", "")
+                prefs.edit().putString(KEY_HOOKLINK_CONFIG_JSON, obj.toString()).apply()
+            }
+        }
     }
 
     fun revokePairedRemoteGrant(
@@ -429,6 +456,17 @@ class PolicyStore private constructor(appContext: Context) {
 
     fun saveWeChatPushConfig(config: WeChatPushConfig) = synchronized(lock) {
         prefs.edit().putString(KEY_WECHAT_PUSH_CONFIG_JSON, config.toJson().toString()).apply()
+    }
+
+    fun getHookLinkConfig(): com.tjz.padguard.remote.HookLinkConfig = synchronized(lock) {
+        val raw = prefs.getString(KEY_HOOKLINK_CONFIG_JSON, null)
+        if (raw.isNullOrBlank()) return com.tjz.padguard.remote.HookLinkConfig()
+        runCatching { com.tjz.padguard.remote.HookLinkConfig.fromJson(JSONObject(raw)) }
+            .getOrElse { com.tjz.padguard.remote.HookLinkConfig() }
+    }
+
+    fun saveHookLinkConfig(config: com.tjz.padguard.remote.HookLinkConfig) = synchronized(lock) {
+        prefs.edit().putString(KEY_HOOKLINK_CONFIG_JSON, config.toJson().toString()).apply()
     }
 
     /** 安全加固版家长密码校验：连续输错 5 次锁定 60 秒，防止暴力穷举 */
@@ -2247,9 +2285,9 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_PARENT_FINGERPRINT_ENABLED = "parent_fingerprint_enabled"
         private const val KEY_THEME_MODE = "app_theme_mode"
         const val OFFICIAL_LITE_MANIFEST_URL =
-            "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json"
+            "https://altjz.gitlab.io/sprout-guard/ota/version.json"
         const val OFFICIAL_FACE_MANIFEST_URL =
-            "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version-face.json"
+            "https://altjz.gitlab.io/sprout-guard/ota/version-face.json"
         val DEFAULT_UPDATE_MANIFEST_URL: String
             get() = com.tjz.padguard.BuildConfig.DEFAULT_OTA_MANIFEST_URL
         private const val KEY_ACTIVE_SCENARIO = "active_scenario_id"
@@ -2285,6 +2323,8 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_MQTT_REPLAY_WINDOW_JSON = "mqtt_replay_window_v2_json"
         private const val KEY_MQTT_REMOTE_JSON = "mqtt_remote_config_json"
         private const val KEY_WECHAT_PUSH_CONFIG_JSON = "wechat_official_push_config_json"
+        private const val KEY_HOOKLINK_CONFIG_JSON = "hooklink_gateway_config_json"
+        private const val KEY_HOOKLINK_DEVICE_ID = "hooklink_device_id_v1"
         private const val KEY_PENDING_BONUS_REQUESTS_JSON = "pending_bonus_requests_v1_json"
         private const val KEY_MAX_OBSERVED_WALL_MS = "max_observed_wall_ms"
         const val DEFAULT_LAN_REMOTE_PORT = 8765

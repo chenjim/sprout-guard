@@ -8,6 +8,7 @@ import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.util.MiniJson
+import org.json.JSONObject
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -766,8 +767,11 @@ object WeChatOfficialPushClient {
             }
         }
         val cfg = store.getWeChatPushConfig()
-        if (!cfg.isAnyPushChannelActive() || !cfg.notifyBonusRequest) {
-            mainHandler.post { onResult(Result.failure(IllegalStateException("家长尚未开启微信申请通知，可在「家长设置 → 安全与家长」扫码绑定"))) }
+        val hookCfg = store.getHookLinkConfig()
+        val wechatActive = cfg.isAnyPushChannelActive() && cfg.notifyBonusRequest
+        val hookActive = hookCfg.isActive() && hookCfg.notifyBonusRequest
+        if (!wechatActive && !hookActive) {
+            mainHandler.post { onResult(Result.failure(IllegalStateException("家长尚未开启远程申请通知，可在「家长设置 → 微信与网关通知」配对绑定"))) }
             return
         }
         val remainMs = bonusRequestThrottle.tryAcquire("bonus:${verifiedRule.packageName}")
@@ -794,25 +798,64 @@ object WeChatOfficialPushClient {
         val consoleUrl = sanitizeConsoleUrl(mqttCfg.effectiveConsoleBaseUrl())
         val wxTicket = WxQuickApprovalTicket.encodeToken(mqttCfg, pendingReq)
         ioExecutor.execute {
-            val res = dispatchNotificationSync(
-                context = appCtx,
-                cfg = cfg,
-                title = "${displayChildPrefix}申请临时解锁「$verifiedLabel」",
-                detail = "今日已用 ${pendingReq.todayUsedMinutes} 分钟 · 点本卡片即可选择放行时长并一键同意（15 分钟有效；iLink 也可回复「同意 15」或「拒绝」）。",
-                consoleBaseUrl = consoleUrl,
-                wxQuickTicket = wxTicket
-            )
+            val title = "${displayChildPrefix}申请临时解锁「$verifiedLabel」"
+            val detail = "今日已用 ${pendingReq.todayUsedMinutes} 分钟 · 点本卡片即可选择放行时长并一键同意（15 分钟有效；iLink 也可回复「同意 15」或「拒绝」）。"
+            var hookDelivered = false
+            var hookMsg = ""
+            if (hookActive) {
+                val hlEvent = HookLinkEvent(
+                    eventType = "approval_request",
+                    severity = "warn",
+                    deviceLabel = deviceModelLabel(),
+                    title = title,
+                    detail = "今日已用 ${pendingReq.todayUsedMinutes} 分钟，申请放行 ${pendingReq.requestedMinutes} 分钟",
+                    dedupKey = "bonus:${verifiedRule.packageName}",
+                    payload = JSONObject().apply {
+                        put("requestId", pendingReq.requestId)
+                        put("packageName", verifiedRule.packageName)
+                        put("appLabel", verifiedLabel)
+                        put("requestedMinutes", pendingReq.requestedMinutes)
+                        put("todayUsedMinutes", pendingReq.todayUsedMinutes)
+                        put("expiresAtEpochSec", pendingReq.expiresAtEpochSec)
+                        put("childId", pendingReq.childId)
+                        put("childName", pendingReq.childName)
+                        put("approveAction", "approve_bonus_request")
+                        put("rejectAction", "reject_bonus_request")
+                    }
+                )
+                val hRes = HookLinkClient.sendEventSync(hookCfg, hlEvent)
+                if (hRes.isSuccess) {
+                    hookDelivered = true
+                    hookMsg = hRes.getOrNull().orEmpty()
+                }
+            }
+
+            val skipWeChat = hookDelivered && hookCfg.suppressDirectWeChatOnSuccess
+            val res = if (skipWeChat || !wechatActive) {
+                if (hookDelivered) Result.success(hookMsg)
+                else Result.failure(IllegalStateException("通用网关不可达且未配置微信兜底通道"))
+            } else {
+                val wxRes = dispatchNotificationSync(
+                    context = appCtx,
+                    cfg = cfg,
+                    title = title,
+                    detail = detail,
+                    consoleBaseUrl = consoleUrl,
+                    wxQuickTicket = wxTicket
+                )
+                if (wxRes.isSuccess || !hookDelivered) wxRes else Result.success(hookMsg)
+            }
             if (res.isSuccess) {
                 AuditLogStore.get(appCtx).logEvent(
                     AuditEventType.POLICY_CHANGE,
-                    "${displayChildPrefix}发起微信解锁申请「$verifiedLabel」",
+                    "${displayChildPrefix}发起远程解锁申请「$verifiedLabel」",
                     "已生成 15 分钟有效单次待批单并通知家长选择放行时长",
                     verifiedRule.packageName
                 )
                 mainHandler.post { onResult(Result.success(pendingReq)) }
             } else {
                 mainHandler.post {
-                    onResult(Result.failure(res.exceptionOrNull() ?: IllegalStateException("发送微信通知失败")))
+                    onResult(Result.failure(res.exceptionOrNull() ?: IllegalStateException("发送远程通知失败")))
                 }
             }
         }
@@ -827,18 +870,36 @@ object WeChatOfficialPushClient {
         val appCtx = context.applicationContext
         val store = PolicyStore.get(appCtx)
         val cfg = store.getWeChatPushConfig()
-        if (!cfg.isAnyPushChannelActive() || !cfg.notifySecurityAlert) return
+        val hookCfg = store.getHookLinkConfig()
+        val wechatActive = cfg.isAnyPushChannelActive() && cfg.notifySecurityAlert
+        val hookActive = hookCfg.isActive() && hookCfg.notifySecurityAlert
+        if (!wechatActive && !hookActive) return
         if (securityAlertThrottle.tryAcquire("alert:$alertKey") > 0L) return
         val consoleUrl = store.getMqttRemoteConfig().effectiveConsoleBaseUrl()
         ioExecutor.execute {
             runCatching {
-                dispatchNotificationSync(
-                    context = appCtx,
-                    cfg = cfg,
-                    title = "安全告警：$title",
-                    detail = detail,
-                    consoleBaseUrl = consoleUrl
-                )
+                var hookDelivered = false
+                if (hookActive) {
+                    val ev = HookLinkEvent(
+                        eventType = "security_alert",
+                        severity = "error",
+                        deviceLabel = deviceModelLabel(),
+                        title = "安全告警：$title",
+                        detail = detail,
+                        dedupKey = alertKey,
+                        payload = JSONObject().put("alertKey", alertKey)
+                    )
+                    hookDelivered = HookLinkClient.sendEventSync(hookCfg, ev).isSuccess
+                }
+                if (wechatActive && !(hookDelivered && hookCfg.suppressDirectWeChatOnSuccess)) {
+                    dispatchNotificationSync(
+                        context = appCtx,
+                        cfg = cfg,
+                        title = "安全告警：$title",
+                        detail = detail,
+                        consoleBaseUrl = consoleUrl
+                    )
+                }
             }
         }
     }
@@ -852,7 +913,10 @@ object WeChatOfficialPushClient {
         val appCtx = context.applicationContext
         val store = PolicyStore.get(appCtx)
         val cfg = store.getWeChatPushConfig()
-        if (!manual && (!cfg.isAnyPushChannelActive() || !cfg.notifyDailyReport)) return
+        val hookCfg = store.getHookLinkConfig()
+        val wechatActive = cfg.isAnyPushChannelActive() && (manual || cfg.notifyDailyReport)
+        val hookActive = hookCfg.isActive() && (manual || hookCfg.notifyDailyReport)
+        if (!manual && !wechatActive && !hookActive) return
         val audit = AuditLogStore.get(appCtx)
         val report = audit.getDailyReport(dateKey)
         val enrolledPairs = com.tjz.padguard.security.ChildFaceStore.get(appCtx)
@@ -865,13 +929,43 @@ object WeChatOfficialPushClient {
         val consoleUrl = store.getMqttRemoteConfig().effectiveConsoleBaseUrl()
 
         ioExecutor.execute {
-            val res = dispatchNotificationSync(
-                context = appCtx,
-                cfg = cfg,
-                title = "每日用机日报（$dateKey）",
-                detail = detail,
-                consoleBaseUrl = consoleUrl
-            )
+            var hookDelivered = false
+            var hookMsg = ""
+            if (hookActive) {
+                val ev = HookLinkEvent(
+                    eventType = "daily_report",
+                    severity = "info",
+                    deviceLabel = deviceModelLabel(),
+                    title = "每日用机日报（$dateKey）",
+                    detail = detail,
+                    dedupKey = "daily:$dateKey",
+                    payload = JSONObject().apply {
+                        put("dateKey", dateKey)
+                        put("totalUsageSec", report.totalUsageSec)
+                        put("totalLaunches", report.totalLaunches)
+                        put("totalBlocks", report.totalBlocks)
+                    }
+                )
+                val hRes = HookLinkClient.sendEventSync(hookCfg, ev)
+                if (hRes.isSuccess) {
+                    hookDelivered = true
+                    hookMsg = hRes.getOrNull().orEmpty()
+                }
+            }
+            val skipWeChat = hookDelivered && hookCfg.suppressDirectWeChatOnSuccess
+            val res = if (skipWeChat || !wechatActive) {
+                if (hookDelivered) Result.success(hookMsg)
+                else Result.failure(IllegalStateException("尚未配置任何可用的推送通道"))
+            } else {
+                val wxRes = dispatchNotificationSync(
+                    context = appCtx,
+                    cfg = cfg,
+                    title = "每日用机日报（$dateKey）",
+                    detail = detail,
+                    consoleBaseUrl = consoleUrl
+                )
+                if (wxRes.isSuccess || !hookDelivered) wxRes else Result.success(hookMsg)
+            }
             if (res.isSuccess && !manual) {
                 val latest = store.getWeChatPushConfig()
                 store.saveWeChatPushConfig(latest.copy(lastDailyReportDate = dateKey))

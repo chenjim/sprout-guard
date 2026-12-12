@@ -450,9 +450,9 @@ class SilentApkUpdater(private val ctx: Context) {
 
     companion object {
         const val LITE_EDITION_MANIFEST_URL: String =
-            "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json"
+            "https://altjz.gitlab.io/sprout-guard/ota/version.json"
         const val FACE_EDITION_MANIFEST_URL: String =
-            "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version-face.json"
+            "https://altjz.gitlab.io/sprout-guard/ota/version-face.json"
         const val MAX_MANIFEST_BYTES: Int = 64 * 1024
         const val MIN_PATCH_BYTES: Long = 82L
         const val MIN_APK_BYTES: Long = 64 * 1024L

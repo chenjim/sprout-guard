@@ -9,11 +9,10 @@ val enableLocalSigning = System.getenv("PADGUARD_ENABLE_LOCAL_SIGNING")?.equals(
 val enableFixedSigning = requireFixedSigning || enableLocalSigning
 
 val resolvedKeystoreFile: File? = if (enableFixedSigning) {
-    listOfNotNull(
-        System.getenv("PADGUARD_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let(::File),
-        File("/srv/sites/padguard-signing/pc-debug.keystore"),
-        File(System.getProperty("user.home"), ".padguard-key/pc-debug.keystore")
-    ).firstOrNull { it.isFile && it.canRead() }
+    System.getenv("PADGUARD_KEYSTORE_FILE")
+        ?.takeIf { it.isNotBlank() }
+        ?.let(::File)
+        ?.takeIf { it.isFile && it.canRead() }
 } else {
     null
 }
@@ -24,8 +23,7 @@ val resolvedKeyPassword: String? = System.getenv("PADGUARD_KEY_PASSWORD")?.takeI
 if (enableFixedSigning) {
     if (resolvedKeystoreFile == null) {
         throw GradleException(
-            "Missing PadTimeGuard signing keystore. Provide PADGUARD_KEYSTORE_FILE (or PADGUARD_KEYSTORE_B64 in CI) " +
-                "or install /srv/sites/padguard-signing/pc-debug.keystore."
+            "Missing PadTimeGuard signing keystore. Provide PADGUARD_KEYSTORE_FILE (or PADGUARD_KEYSTORE_B64 in CI)."
         )
     }
     if (resolvedStorePassword == null || resolvedKeyPassword == null) {
@@ -47,8 +45,8 @@ android {
         applicationId = "com.tjz.padguard"
         minSdk = 28
         targetSdk = 34
-        versionCode = 273
-        versionName = "3.33.1"
+        versionCode = 274
+        versionName = "3.33.2"
 
         // 可选：通过 CI 环境变量 LAN_UPDATE_MIRROR_BASE 注入默认局域网镜像源（源码不硬编码任何私网 IP）
         val lanMirrorBases = (System.getenv("LAN_UPDATE_MIRROR_BASE") ?: "")
@@ -57,7 +55,7 @@ android {
             .replace("\"", "\\\"")
         buildConfigField("String", "DEFAULT_LAN_OTA_MIRROR_BASES", "\"$lanMirrorBases\"")
 
-        // 目标设备（小米平板 5 / 小米 MIX 2S / 小米平板 7 Pro）均为 64 位 ARM，仅打包 arm64-v8a
+        // 目标设备为 64 位 ARM Android 设备，仅打包 arm64-v8a
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -72,7 +70,7 @@ android {
             buildConfigField(
                 "String",
                 "DEFAULT_OTA_MANIFEST_URL",
-                "\"https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json\""
+                "\"https://altjz.gitlab.io/sprout-guard/ota/version.json\""
             )
         }
         create("face") {
@@ -82,7 +80,7 @@ android {
             buildConfigField(
                 "String",
                 "DEFAULT_OTA_MANIFEST_URL",
-                "\"https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version-face.json\""
+                "\"https://altjz.gitlab.io/sprout-guard/ota/version-face.json\""
             )
         }
     }

@@ -48,6 +48,7 @@ object WeChatPushUiHelper {
     fun showManageDialog(
         activity: Activity,
         store: PolicyStore,
+        requireRemoteStepUp: (String, () -> Unit) -> Unit = { _, onGranted -> onGranted() },
         onConfigChanged: () -> Unit
     ) {
         val density = activity.resources.displayMetrics.density
@@ -467,6 +468,32 @@ object WeChatPushUiHelper {
         }
         body.addView(btnSaveAll)
 
+        // 通用开源网关 / Webhook（HookLink v1 免密配对，兼容家庭网关/HA/自定义接收端）
+        val btnHookLinkManage = makeSecondaryBtn("通用网关 / Webhook（局域网免密一键配对）", colorBrand).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            setOnClickListener {
+                requireRemoteStepUp("配置通用网关与免密反向控制授权") {
+                    HookLinkUiHelper.showManageDialog(activity, store) {
+                        onConfigChanged()
+                        val hc = store.getHookLinkConfig()
+                        text = if (hc.isActive()) {
+                            "通用网关 / Webhook（${hc.statusSummary()}）"
+                        } else {
+                            "通用网关 / Webhook（局域网免密一键配对）"
+                        }
+                    }
+                }
+            }
+        }
+        val initHook = store.getHookLinkConfig()
+        if (initHook.isActive()) {
+            btnHookLinkManage.text = "通用网关 / Webhook（${initHook.statusSummary()}）"
+        }
+        body.addView(btnHookLinkManage)
+
         // 底部折叠「更多通知渠道」（默认收起，已用测试号时不打扰家长）
         val tvMoreIlinkToggle = TextView(activity).apply {
             text = "▸ 更多通知渠道（进阶：iLink 机器人）"
@@ -772,13 +799,13 @@ object WeChatPushUiHelper {
             val current = collectCurrentConfig()
             saveWeChatConfig(current)
             cfg = current
-            if (!current.isAnyPushChannelActive()) {
+            if (!current.isAnyPushChannelActive() && !store.getHookLinkConfig().isActive()) {
                 val hint = if (!current.hasOfficialCredentials()) {
-                    "请先完成第 1 步：配置微信测试号凭据"
+                    "请先配对通用网关，或完成第 1 步配置微信测试号凭据"
                 } else if (current.parents.isEmpty()) {
-                    "请先扫码绑定至少一位家长微信"
+                    "请先配对通用网关，或扫码绑定至少一位家长微信"
                 } else {
-                    "请先打开上方「启用微信测试号推送」开关"
+                    "请先启用通用网关或微信测试号推送开关"
                 }
                 Toast.makeText(activity, hint, Toast.LENGTH_LONG).show()
                 return@setOnClickListener

@@ -1,22 +1,28 @@
 package com.tjz.padguard.remote
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
 
 /**
- * 反向扫码签发的短期独立客户端授权记录（可单点撤销、7 天过期、最多保留 5 台，绝不下发主 e2eeKeyHex）
+ * 反向扫码 / HookLink 网关签发的短期独立客户端授权记录（可单点撤销、支持最小权限 action 白名单，绝不下发主 e2eeKeyHex）
  */
 data class PairedRemoteGrant(
     val grantId: String,
     val grantKeyHex: String,
     val deviceLabel: String,
     val createdAtEpochSec: Long,
-    val expiresAtEpochSec: Long
+    val expiresAtEpochSec: Long,
+    val allowedActions: Set<String> = emptySet()
 ) {
     fun isExpired(nowEpochSec: Long): Boolean = nowEpochSec >= expiresAtEpochSec
 
+    /** 空集合表示完整家长网页授权；非空集合则严格按最小权限白名单校验 RPC action。 */
+    fun isActionAllowed(action: String): Boolean =
+        allowedActions.isEmpty() || action.trim() in allowedActions
+
     override fun toString(): String {
-        return "PairedRemoteGrant(grantId=$grantId, grantKeyHex=***, deviceLabel=$deviceLabel, expiresAtEpochSec=$expiresAtEpochSec)"
+        return "PairedRemoteGrant(grantId=$grantId, grantKeyHex=***, deviceLabel=$deviceLabel, expiresAtEpochSec=$expiresAtEpochSec, scoped=${allowedActions.isNotEmpty()})"
     }
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -25,11 +31,25 @@ data class PairedRemoteGrant(
         put("deviceLabel", deviceLabel)
         put("createdAtEpochSec", createdAtEpochSec)
         put("expiresAtEpochSec", expiresAtEpochSec)
+        if (allowedActions.isNotEmpty()) {
+            val arr = JSONArray()
+            allowedActions.sorted().forEach { arr.put(it) }
+            put("allowedActions", arr)
+        }
     }
 
     companion object {
         const val DEFAULT_TTL_SEC = 30 * 24 * 3600L
         const val MAX_ACTIVE_GRANTS = 5
+        val HOOKLINK_ALLOWED_ACTIONS: Set<String> = setOf(
+            "approve_bonus_request",
+            "reject_bonus_request",
+            "lock_now",
+            "set_homework_mode",
+            "set_device_freeze",
+            "grant_bonus",
+            "get_status"
+        )
 
         fun fromJson(obj: JSONObject): PairedRemoteGrant? {
             val id = obj.optString("grantId", "").trim().lowercase()
@@ -40,12 +60,21 @@ data class PairedRemoteGrant(
             if (id.length < 8 || key.length != 64 || LanRemoteCrypto.hexToBytes(key) == null || expires <= 0L) {
                 return null
             }
+            val actions = LinkedHashSet<String>()
+            val arr = obj.optJSONArray("allowedActions")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val a = arr.optString(i, "").trim()
+                    if (a.isNotEmpty()) actions.add(a)
+                }
+            }
             return PairedRemoteGrant(
                 grantId = id,
                 grantKeyHex = key,
                 deviceLabel = label.take(32),
                 createdAtEpochSec = created,
-                expiresAtEpochSec = expires
+                expiresAtEpochSec = expires,
+                allowedActions = actions
             )
         }
     }

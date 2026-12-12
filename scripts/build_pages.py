@@ -17,15 +17,15 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WORKBUDDY_INVITE_URL = "https://www.workbuddy.cn/events/invite?inviteCode=zk9gtlqezctw5d6z"
+WORKBUDDY_INVITE_URL = "https://www.workbuddy.cn/"
 GITLAB_REPO_URL = "https://gitlab.com/altjz/sprout-guard"
-MANIFEST_URL = "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json"
-MANIFEST_API_URL = "https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fversion.json/raw?ref=ota"
-MANIFEST_FACE_URL = "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version-face.json"
-MANIFEST_FACE_API_URL = "https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fversion-face.json/raw?ref=ota"
-HISTORY_URL = "https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/history.json"
-HISTORY_API_URL = "https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fhistory.json/raw?ref=ota"
-PACKAGES_URL = "https://gitlab.com/altjz/apk-dist/-/packages"
+MANIFEST_URL = "https://altjz.gitlab.io/sprout-guard/ota/version.json"
+MANIFEST_API_URL = "https://altjz.gitlab.io/sprout-guard/ota/version.json"
+MANIFEST_FACE_URL = "https://altjz.gitlab.io/sprout-guard/ota/version-face.json"
+MANIFEST_FACE_API_URL = "https://altjz.gitlab.io/sprout-guard/ota/version-face.json"
+HISTORY_URL = "https://altjz.gitlab.io/sprout-guard/ota/history.json"
+HISTORY_API_URL = "https://altjz.gitlab.io/sprout-guard/ota/history.json"
+PACKAGES_URL = "https://gitlab.com/altjz/sprout-guard/-/packages"
 
 NAV_SECTIONS = [
     (
@@ -839,11 +839,11 @@ footer a:hover { color: var(--blue); }
 
 COMMON_JS = r"""
 const ROOT_REL = document.documentElement.dataset.root || './';
-const WORKBUDDY_URL = 'https://www.workbuddy.cn/events/invite?inviteCode=zk9gtlqezctw5d6z';
-const MANIFEST_URL = 'https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/version.json';
-const MANIFEST_API_URL = 'https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fversion.json/raw?ref=ota';
-const HISTORY_URL = 'https://gitlab.com/altjz/apk-dist/-/raw/ota/pad-time-guard/history.json';
-const HISTORY_API_URL = 'https://gitlab.com/api/v4/projects/88703576/repository/files/pad-time-guard%2Fhistory.json/raw?ref=ota';
+const WORKBUDDY_URL = 'https://www.workbuddy.cn/';
+const MANIFEST_URL = ROOT_REL + 'ota/version.json';
+const MANIFEST_API_URL = 'https://altjz.gitlab.io/sprout-guard/ota/version.json';
+const HISTORY_URL = ROOT_REL + 'ota/history.json';
+const HISTORY_API_URL = 'https://altjz.gitlab.io/sprout-guard/ota/history.json';
 
 function escapeHtml(s) {
   return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
@@ -1892,6 +1892,14 @@ def build_site(out_dir: Path, no_fetch: bool = False):
         for item in pub_src.iterdir():
             if item.is_file():
                 shutil.copy2(item, out_dir / item.name)
+
+    # 1b. Copy self-hosted OTA manifests (version.json, version-face.json, history.json) into /ota/
+    ota_dst = out_dir / "ota"
+    ota_dst.mkdir(parents=True, exist_ok=True)
+    for ota_name in ("version.json", "version-face.json", "history.json"):
+        src_ota = ROOT / ota_name
+        if src_ota.is_file():
+            shutil.copy2(src_ota, ota_dst / ota_name)
 
     # 2. Copy online remote console to /remote/ and sync console version automatically
     remote_src = ROOT / "web/remote"

@@ -1670,7 +1670,17 @@ class ParentDashboardActivity : AppCompatActivity() {
             trailingText = if (wxCfg.isAnyPushChannelActive()) "已开启" else "去绑定",
             addTopDivider = true
         ) {
-            WeChatPushUiHelper.showManageDialog(this, store) {
+            WeChatPushUiHelper.showManageDialog(
+                activity = this,
+                store = store,
+                requireRemoteStepUp = { reason, onGranted ->
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                        reason,
+                        onGranted
+                    )
+                }
+            ) {
                 com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
                 renderCurrentSection()
             }

@@ -29,7 +29,7 @@
   ```
 
 ## 3. 静默自动更新（OTA）与签名红线
-1. **凭证绝不入 Git（红线）**：严禁将 `.keystore` / `.jks` / 私钥 / Token / 明文密码提交到 Git。签名密钥按优先级从外部注入：`PADGUARD_KEYSTORE_B64` / `PADGUARD_KEYSTORE_FILE` → `/srv/sites/padguard-signing/pc-debug.keystore` → `~/.padguard-key/pc-debug.keystore`；编译期内置第三方/微信凭据必须经 XOR + 位置盐混淆，消除 APK 字符串池明文。
+1. **凭证绝不入 Git（红线）**：严禁将 `.keystore` / `.jks` / 私钥 / Token / 明文密码提交到 Git。签名密钥仅通过受保护环境变量外部注入（`PADGUARD_KEYSTORE_B64` 或 `PADGUARD_KEYSTORE_FILE`，以及 `PADGUARD_STORE_PASSWORD` / `PADGUARD_KEY_PASSWORD`）；编译期内置第三方/微信凭据必须经 XOR + 位置盐混淆，消除 APK 字符串池明文。
 2. **签名与版本强校验**：官方发布证书 SHA-256 固定为 `8813d6cac38b80ef359b1a69c3300256410cbf45bced2d922d67b28016eef171`。修改 `app/build.gradle.kts` 必须保留 `padguardFixed` 签名块、`abiFilters("arm64-v8a")` 与 R8 规则。
 3. **OTA 纵深防御**：全重定向链路强制 HTTPS、校验清单与 APK 下载源同源或受信任域名白名单、5 分钟下载总墙钟硬超时、64 位 SHA-256 强校验、以及下载包解析出的 `versionCode` / 签名证书与清单和本机严格一致。
 4. **Device Owner 保护**：严禁在自动化测试或任意远程通道触发 `clearDeviceOwnerApp`。
