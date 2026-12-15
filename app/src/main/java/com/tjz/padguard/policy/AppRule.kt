@@ -567,8 +567,12 @@ data class AppRule(
     val allowedWindows: List<TimeWindow> = emptyList(),
     val weekdayBlocked: Boolean = false,
     val weekendBlocked: Boolean = false,
-    val requireParentApproval: Boolean = false
+    val requireParentApproval: Boolean = false,
+    val companionParentPackages: List<String> = emptyList()
 ) {
+    val isCompanionDependency: Boolean
+        get() = !allowedInLauncher && companionParentPackages.isNotEmpty()
+
     val isApprovalOnlyMode: Boolean
         get() = requireParentApproval ||
             (policyMode == AppPolicyInheritance.CUSTOM_STANDALONE && weekdayBlocked && weekendBlocked)
@@ -648,6 +652,11 @@ data class AppRule(
         put("weekdayBlocked", weekdayBlocked)
         put("weekendBlocked", weekendBlocked)
         put("requireParentApproval", requireParentApproval)
+        if (companionParentPackages.isNotEmpty()) {
+            val compArr = JSONArray()
+            companionParentPackages.forEach { compArr.put(it) }
+            put("companionParentPackages", compArr)
+        }
         val arr = JSONArray()
         allowedWindows.forEach { arr.put(it.toJson()) }
         put("allowedWindows", arr)
@@ -659,6 +668,13 @@ data class AppRule(
             val windows = buildList {
                 for (i in 0 until winArr.length()) {
                     winArr.optJSONObject(i)?.let { add(TimeWindow.fromJson(it)) }
+                }
+            }
+            val compArr = obj.optJSONArray("companionParentPackages") ?: JSONArray()
+            val companionParents = buildList {
+                for (i in 0 until compArr.length()) {
+                    val p = compArr.optString(i, "").trim()
+                    if (p.isNotEmpty() && p !in this) add(p)
                 }
             }
             val resolvedCatId = obj.optString("categoryId", "").ifBlank { CategoryConfig.ID_REWARD }
@@ -680,7 +696,8 @@ data class AppRule(
                 allowedWindows = windows,
                 weekdayBlocked = obj.optBoolean("weekdayBlocked", false),
                 weekendBlocked = obj.optBoolean("weekendBlocked", false),
-                requireParentApproval = obj.optBoolean("requireParentApproval", false)
+                requireParentApproval = obj.optBoolean("requireParentApproval", false),
+                companionParentPackages = companionParents
             )
         }
 
