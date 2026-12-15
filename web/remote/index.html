@@ -6,8 +6,12 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="青芽远程">
+<meta name="theme-color" content="#F2F2F7">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icon.svg">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss: ws: https: http:; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss: ws: https: http:; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'">
 <title>青芽守护 · 在线远程控制台</title>
 <style>
 :root{--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--sub:#6E6E73;--blue:#007AFF;--green:#34C759;--orange:#FF9500;--red:#FF3B30;--line:#E5E5EA}
@@ -80,6 +84,11 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
     <button type="button" class="mini-btn" id="btnReloadConsole">立即刷新</button>
   </div>
 
+  <div id="pwaInstallBanner" class="banner hide">
+    <span>添加到手机主屏幕，作为独立应用打开（免受微信屏蔽）</span>
+    <button type="button" class="mini-btn" id="btnInstallPwa">安装</button>
+  </div>
+
   <div id="verWarnBanner" class="warn-banner hide"></div>
 
   <div id="wxQuickBox" class="card hide">
@@ -101,45 +110,54 @@ details summary{cursor:pointer;font-size:13px;color:var(--sub);font-weight:600;p
   </div>
 
   <div id="pairBox" class="card hide">
-    <div style="font-size:16px;font-weight:700;margin-bottom:4px">绑定孩子设备（Split-Secret 零长期密钥落盘）</div>
-    <div class="sub" style="margin-bottom:12px">手机端请直接用系统相机扫平板「远程控制 → 扫码绑定手机」二维码后输入 12 位专属口令；电脑端可用下方反向扫码获取 7 天可单点撤销的短期授权。</div>
-
-    <button type="button" class="btn btn-primary" id="btnGenReverseQr">电脑端反向扫码登录（平板扫本页二维码）</button>
-
-    <div id="reverseQrPanel" class="hide">
-      <div class="qr-stage">
-        <div id="reverseQrSvg"></div>
-        <div id="reverseQrStatus" class="sub" style="margin-top:8px;text-align:center">正在建立一次性加密接收通道...</div>
-        <div class="step-box">
-          <b>平板端扫码入口：</b><br>
-          打开平板 <b>青芽守护 → 家长设置 → 安全与家长 → 远程控制 → 高级远程设置 → 扫电脑二维码登录</b>，对准上方二维码一扫确认即可（短期授权仅存当前标签页会话内存，绝不写入浏览器永久存储）。
-        </div>
-        <div class="row" style="width:100%;margin-top:10px">
-          <button type="button" class="btn btn-soft" id="btnRefreshReverseQr">刷新二维码</button>
-          <button type="button" class="btn btn-gray" id="btnCancelReverseQr">取消扫码</button>
-        </div>
-      </div>
+    <div style="font-size:17px;font-weight:700;margin-bottom:6px">扫码连接孩子设备</div>
+    <div class="sub" style="margin-bottom:12px;line-height:1.6">请用手机系统相机扫描平板 <b>家长设置 → 手机远程控制 → 扫码绑定手机</b> 的二维码即可自动免密连接。授权密钥仅经浏览器不可导出硬件/WebCrypto 密钥本地加密保存，且平板端随时可单点吊销。</div>
+    <div class="step-box" style="margin-top:0">
+      <b>推荐作为独立桌面应用使用（PWA）：</b><br>
+      用系统浏览器打开本页后，点浏览器菜单 <b>「添加到主屏幕」</b>，以后直接点桌面图标审批与控时，彻底避免微信内网页被拦截。
     </div>
 
     <details style="margin-top:14px">
-      <summary>▸ 或手动粘贴配对链接（备用）</summary>
-      <div style="margin-top:10px">
-        <textarea id="inPairUrl" rows="3" placeholder="粘贴平板复制的远程控制台链接（.../#cfg=...）"></textarea>
-        <button type="button" class="btn btn-soft" id="btnImportPairUrl">保存设备连接元数据</button>
-        <div id="pairErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
+      <summary>▸ 更多连接方式（电脑反向扫码 / 手动导入）</summary>
+      <div style="margin-top:12px">
+        <button type="button" class="btn btn-primary" id="btnGenReverseQr">电脑端反向扫码登录（平板扫本页二维码）</button>
+
+        <div id="reverseQrPanel" class="hide">
+          <div class="qr-stage">
+            <div id="reverseQrSvg"></div>
+            <div id="reverseQrStatus" class="sub" style="margin-top:8px;text-align:center">正在建立一次性加密接收通道...</div>
+            <div class="step-box">
+              <b>平板端扫码入口：</b><br>
+              打开平板 <b>青芽守护 → 家长设置 → 手机远程控制 → 高级远程设置 → 扫电脑二维码登录</b>，对准上方二维码一扫确认即可。
+            </div>
+            <div class="row" style="width:100%;margin-top:10px">
+              <button type="button" class="btn btn-soft" id="btnRefreshReverseQr">刷新二维码</button>
+              <button type="button" class="btn btn-gray" id="btnCancelReverseQr">取消扫码</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top:12px">
+          <textarea id="inPairUrl" rows="3" placeholder="或手动粘贴平板复制的远程控制台链接（.../#cfg=...）"></textarea>
+          <button type="button" class="btn btn-soft" id="btnImportPairUrl">保存设备连接元数据</button>
+          <div id="pairErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
+        </div>
       </div>
     </details>
   </div>
 
   <div id="loginBox" class="card hide">
-    <div style="font-size:16px;font-weight:700;margin-bottom:4px">输入 12 位远程口令或扫码授权</div>
-    <div class="sub" id="loginHint" style="margin-bottom:14px">手机端请输入首次扫码展示的 12 位专属远程口令（支持系统密码管理器自动填充，派生密钥仅驻留当前标签页）；电脑端也可点下方用平板扫一扫免输口令。</div>
+    <div style="font-size:16px;font-weight:700;margin-bottom:4px">重新连接设备</div>
+    <div class="sub" id="loginHint" style="margin-bottom:14px">重新扫平板「扫码绑定手机」可免输口令；或输入 12 位专属远程口令登录。</div>
     <input id="inPin" type="password" autocomplete="current-password" placeholder="输入 12 位专属远程口令">
     <button type="button" class="btn btn-primary" id="btnConnect">口令加密连接</button>
     <div id="loginErr" style="color:var(--red);font-size:12.5px;margin-top:8px"></div>
-    <div style="margin-top:12px">
-      <button type="button" class="btn btn-soft" id="btnSwitchReversePair">或用平板扫一扫短期免密登录（电脑端推荐）</button>
-    </div>
+    <details style="margin-top:12px">
+      <summary>▸ 其他登录方式（电脑端反向扫码）</summary>
+      <div style="margin-top:10px">
+        <button type="button" class="btn btn-soft" id="btnSwitchReversePair">用平板扫一扫短期免密登录</button>
+      </div>
+    </details>
   </div>
 
   <div id="dashBox" class="hide">
@@ -492,28 +510,126 @@ let pairWs=null,pairTimer=null,pairKeyBytes=null;
 let wxQuickWs=null,wxQuickPending=new Map();
 const ephemeralAuthMap=new Map();
 
+const VAULT_DB_NAME='sprout_remote_vault_v1';
+const VAULT_STORE='kv';
+let deferredPwaPrompt=null;
+
+function openVaultDb(){
+  return new Promise((resolve,reject)=>{
+    if(typeof indexedDB==='undefined'){reject(new Error('no indexedDB'));return}
+    const req=indexedDB.open(VAULT_DB_NAME,1);
+    req.onupgradeneeded=()=>{
+      const db=req.result;
+      if(!db.objectStoreNames.contains(VAULT_STORE))db.createObjectStore(VAULT_STORE);
+    };
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error||new Error('idb open failed'));
+  });
+}
+function vaultGet(db,key){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(VAULT_STORE,'readonly');
+    const r=tx.objectStore(VAULT_STORE).get(key);
+    r.onsuccess=()=>resolve(r.result);
+    r.onerror=()=>reject(r.error);
+  });
+}
+function vaultPut(db,key,val){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(VAULT_STORE,'readwrite');
+    const r=tx.objectStore(VAULT_STORE).put(val,key);
+    r.onsuccess=()=>resolve();
+    r.onerror=()=>reject(r.error);
+  });
+}
+async function getOrCreateVaultWrapKey(db){
+  const cObj=(typeof globalThis!=='undefined'&&globalThis.crypto)?globalThis.crypto:null;
+  if(!cObj||!cObj.subtle)return null;
+  let k=await vaultGet(db,'wrap_key');
+  if(k)return k;
+  k=await cObj.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  await vaultPut(db,'wrap_key',k);
+  return k;
+}
+async function saveEncryptedGrantsToVault(grantObj){
+  try{
+    const db=await openVaultDb();
+    const wrapKey=await getOrCreateVaultWrapKey(db);
+    if(!wrapKey)return;
+    const iv=new Uint8Array(12);
+    globalThis.crypto.getRandomValues(iv);
+    const pt=enc.encode(JSON.stringify(grantObj||{}));
+    const ctBuf=await globalThis.crypto.subtle.encrypt({name:'AES-GCM',iv:iv},wrapKey,pt);
+    await vaultPut(db,'enc_grants',{iv:toHex(iv),ct:toHex(new Uint8Array(ctBuf))});
+    try{localStorage.removeItem(GRANT_AUTH_KEY)}catch(_){}
+  }catch(_){}
+}
+async function loadEncryptedGrantsFromVault(){
+  const nowSec=Math.floor(Date.now()/1000);
+  try{
+    const db=await openVaultDb();
+    const wrapKey=await vaultGet(db,'wrap_key');
+    const rec=await vaultGet(db,'enc_grants');
+    if(wrapKey&&rec&&typeof rec.iv==='string'&&typeof rec.ct==='string'&&globalThis.crypto&&globalThis.crypto.subtle){
+      const iv=fromHex(rec.iv),ct=fromHex(rec.ct);
+      if(iv&&ct){
+        const ptBuf=await globalThis.crypto.subtle.decrypt({name:'AES-GCM',iv:iv},wrapKey,ct);
+        const obj=JSON.parse(dec.decode(new Uint8Array(ptBuf)));
+        if(obj&&typeof obj==='object'){
+          Object.keys(obj).forEach(k=>{
+            const it=obj[k];
+            if(it&&typeof it.keyHex==='string'&&it.keyHex.length===64&&it.grantId){
+              if(!it.grantExp||Number(it.grantExp)>nowSec){
+                ephemeralAuthMap.set(k,{keyHex:it.keyHex,grantId:String(it.grantId),grantExp:Number(it.grantExp)||0});
+              }
+            }
+          });
+        }
+      }
+    }
+  }catch(_){}
+  // Migrate any legacy plaintext GRANT_AUTH_KEY from localStorage into encrypted IndexedDB vault, then purge
+  try{
+    const legacyRaw=localStorage.getItem(GRANT_AUTH_KEY);
+    if(legacyRaw){
+      const obj=JSON.parse(legacyRaw);
+      let migrated=false;
+      if(obj&&typeof obj==='object'){
+        Object.keys(obj).forEach(k=>{
+          const it=obj[k];
+          if(it&&typeof it.keyHex==='string'&&it.keyHex.length===64&&it.grantId){
+            if(!it.grantExp||Number(it.grantExp)>nowSec){
+              if(!ephemeralAuthMap.has(k)){
+                ephemeralAuthMap.set(k,{keyHex:it.keyHex,grantId:String(it.grantId),grantExp:Number(it.grantExp)||0});
+              }
+              migrated=true;
+            }
+          }
+        });
+      }
+      localStorage.removeItem(GRANT_AUTH_KEY);
+      if(migrated)await persistSessionAuthMap();
+    }
+  }catch(_){}
+}
+
 function loadSessionAuthMap(){
   const nowSec=Math.floor(Date.now()/1000);
-  const loadFrom=(storage,requireGrantId)=>{
-    try{
-      const raw=storage.getItem(requireGrantId?GRANT_AUTH_KEY:SESSION_AUTH_KEY);
-      if(!raw)return;
-      const obj=JSON.parse(raw);
-      if(!obj||typeof obj!=='object')return;
-      Object.keys(obj).forEach(k=>{
-        const it=obj[k];
-        if(it&&typeof it.keyHex==='string'&&it.keyHex.length===64){
-          const gid=String(it.grantId||'');
-          if(requireGrantId&&!gid)return;
-          if(!it.grantExp||Number(it.grantExp)>nowSec){
-            ephemeralAuthMap.set(k,{keyHex:it.keyHex,grantId:gid,grantExp:Number(it.grantExp)||0});
-          }
+  try{
+    const raw=sessionStorage.getItem(SESSION_AUTH_KEY);
+    if(!raw)return;
+    const obj=JSON.parse(raw);
+    if(!obj||typeof obj!=='object')return;
+    Object.keys(obj).forEach(k=>{
+      const it=obj[k];
+      if(it&&typeof it.keyHex==='string'&&it.keyHex.length===64){
+        const gid=String(it.grantId||'');
+        if(!it.grantExp||Number(it.grantExp)>nowSec){
+          ephemeralAuthMap.set(k,{keyHex:it.keyHex,grantId:gid,grantExp:Number(it.grantExp)||0});
         }
-      });
-    }catch(_){}
-  };
-  loadFrom(localStorage,true);
-  loadFrom(sessionStorage,false);
+      }
+    });
+  }catch(_){}
 }
 
 function persistSessionAuthMap(){
@@ -524,7 +640,7 @@ function persistSessionAuthMap(){
       if(v&&v.grantId){grantOut[k]=v}
     });
     sessionStorage.setItem(SESSION_AUTH_KEY,JSON.stringify(sessionOut));
-    localStorage.setItem(GRANT_AUTH_KEY,JSON.stringify(grantOut));
+    saveEncryptedGrantsToVault(grantOut);
   }catch(_){}
 }
 
@@ -1357,8 +1473,33 @@ if(typeof document!=='undefined'){
   document.getElementById('btnTempUnlock').addEventListener('click',()=>sendRpc({action:'set_guard_mode',mode:'TEMP_DESKTOP_UNLOCKED'}));
   document.getElementById('btnClearFocus').addEventListener('click',()=>sendRpc({action:'clear_single_focus'}));
 
-  (function init(){
+  if('serviceWorker' in navigator && (location.protocol==='https:' || location.hostname==='localhost')){
+    navigator.serviceWorker.register('./sw.js').catch(()=>{});
+  }
+  window.addEventListener('beforeinstallprompt',(ev)=>{
+    ev.preventDefault();
+    deferredPwaPrompt=ev;
+    const isStandalone=window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches;
+    if(!isStandalone){
+      const b=document.getElementById('pwaInstallBanner');
+      if(b)b.classList.remove('hide');
+    }
+  });
+  const btnInstallPwa=document.getElementById('btnInstallPwa');
+  if(btnInstallPwa){
+    btnInstallPwa.addEventListener('click',async ()=>{
+      if(!deferredPwaPrompt)return;
+      deferredPwaPrompt.prompt();
+      try{await deferredPwaPrompt.userChoice}catch(_){}
+      deferredPwaPrompt=null;
+      const b=document.getElementById('pwaInstallBanner');
+      if(b)b.classList.add('hide');
+    });
+  }
+
+  (async function init(){
     loadSessionAuthMap();
+    await loadEncryptedGrantsFromVault();
     try{
       const rawV2=localStorage.getItem(STORAGE_KEY_V2);
       if(rawV2){

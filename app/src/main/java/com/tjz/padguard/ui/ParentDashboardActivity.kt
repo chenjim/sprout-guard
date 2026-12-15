@@ -1628,7 +1628,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         addCardActionRow(
             remoteCard,
             title = "扫码绑定手机",
-            subtitle = "生成一次性配对二维码，手机扫一扫直接控制（免输 12 位码，5 分钟有效）",
+            subtitle = "生成一次性二维码，手机扫码免密连接（可添加到桌面作为独立应用，5 分钟有效）",
             trailingText = "展示二维码",
             addTopDivider = true
         ) {
@@ -1658,51 +1658,10 @@ class ParentDashboardActivity : AppCompatActivity() {
                 showManagePairedRemoteGrantsDialog()
             }
         }
-        val wxCfg = store.getWeChatPushConfig()
-        addCardActionRow(
-            remoteCard,
-            title = "微信消息通知",
-            subtitle = if (wxCfg.isAnyPushChannelActive()) {
-                "已开启 · ${wxCfg.statusSummary()}"
-            } else {
-                "接收孩子加时申请、安全告警与晚间日报"
-            },
-            trailingText = if (wxCfg.isAnyPushChannelActive()) "已开启" else "去绑定",
-            addTopDivider = true
-        ) {
-            WeChatPushUiHelper.showManageDialog(
-                activity = this,
-                store = store,
-                requireRemoteStepUp = { reason, onGranted ->
-                    requireHighRiskStepUp(
-                        ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
-                        reason,
-                        onGranted
-                    )
-                }
-            ) {
-                com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
-                renderCurrentSection()
-            }
-        }
-        val mcpActive = com.tjz.padguard.remote.McpSessionManager.global.isActive()
-        addCardActionRow(
-            remoteCard,
-            title = "AI 助手托管配置 (ADB / MCP)",
-            subtitle = if (mcpActive) {
-                "本地 127.0.0.1:18765 授权生效中 · 点击查看配对码或一键吊销"
-            } else {
-                "用 WorkBuddy / Claude 等 AI 一句话帮您配完规则与白名单"
-            },
-            trailingText = if (mcpActive) "已授权" else "去开启",
-            addTopDivider = true
-        ) {
-            startActivity(Intent(this, McpAuthConfirmActivity::class.java))
-        }
         addCollapsibleDrawer(
             parentCard = remoteCard,
             title = "高级远程设置",
-            subtitle = "电脑反向扫码登录、12 位远程口令、MQTT 节点、局域网地址与离线网页",
+            subtitle = "电脑反向扫码登录、12 位远程口令、MQTT 服务器、局域网地址与离线网页",
             expanded = showAdvancedRemote,
             addTopDivider = true,
             onToggle = {
@@ -1735,25 +1694,6 @@ class ParentDashboardActivity : AppCompatActivity() {
                     trailingText = "需人脸版"
                 ) {
                     showUpgradeToFaceEditionDialog("扫电脑二维码登录")
-                }
-            }
-            val activeGrants = store.listPairedRemoteGrants()
-            addCardActionRow(
-                advRemoteBody,
-                title = "已授权扫码客户端",
-                subtitle = if (activeGrants.isEmpty()) {
-                    "当前无反向扫码短期授权客户端（最多保留 5 台，7 天自动过期）"
-                } else {
-                    "当前有效 ${activeGrants.size} 台 · 点击可单个踢出或一键清空"
-                },
-                trailingText = "${activeGrants.size} 台",
-                addTopDivider = true
-            ) {
-                requireHighRiskStepUp(
-                    ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
-                    "查看或撤销扫码授权客户端"
-                ) {
-                    showManagePairedRemoteGrantsDialog()
                 }
             }
             addCardActionRow(
@@ -1839,6 +1779,77 @@ class ParentDashboardActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
+
+        addSectionHeader("远程通知与审批")
+        val notifyCard = createGroupedCard()
+        val hookCfg = store.getHookLinkConfig()
+        addCardActionRow(
+            notifyCard,
+            title = "通用网关 / Webhook",
+            subtitle = if (hookCfg.isActive()) {
+                "已连接 · ${hookCfg.statusSummary()}（支持免密审批与防双推）"
+            } else {
+                "局域网免密配对 Halo / Home Assistant / 自定义审批端"
+            },
+            trailingText = if (hookCfg.isActive()) "已连接" else "去配对",
+            addTopDivider = false
+        ) {
+            requireHighRiskStepUp(
+                ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                "配置通用网关与免密反向控制授权"
+            ) {
+                HookLinkUiHelper.showManageDialog(this, store) {
+                    com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
+                    renderCurrentSection()
+                }
+            }
+        }
+        val wxCfg = store.getWeChatPushConfig()
+        addCardActionRow(
+            notifyCard,
+            title = "微信消息通知",
+            subtitle = if (wxCfg.isAnyPushChannelActive()) {
+                "已开启 · ${wxCfg.statusSummary()}"
+            } else {
+                "通过微信官方测试号或 iLink 机器人接收审批与日报"
+            },
+            trailingText = if (wxCfg.isAnyPushChannelActive()) "已开启" else "去绑定",
+            addTopDivider = true
+        ) {
+            WeChatPushUiHelper.showManageDialog(
+                activity = this,
+                store = store,
+                requireRemoteStepUp = { reason, onGranted ->
+                    requireHighRiskStepUp(
+                        ParentAuthSessionManager.HighRiskAction.MANAGE_REMOTE_SECRET,
+                        reason,
+                        onGranted
+                    )
+                }
+            ) {
+                com.tjz.padguard.service.UsageMonitorService.syncLanRemoteServer(this)
+                renderCurrentSection()
+            }
+        }
+
+        addSectionHeader("AI 助手配置")
+        val aiCard = createGroupedCard()
+        val mcpSt = com.tjz.padguard.remote.McpSessionManager.global.status()
+        val mcpActive = mcpSt.state != com.tjz.padguard.remote.McpSessionManager.SessionState.IDLE
+        addCardActionRow(
+            aiCard,
+            title = "AI 助手托管配置",
+            subtitle = if (mcpActive) {
+                val modeText = if (mcpSt.allowLan) "局域网加密" else "仅 USB 本机"
+                "$modeText 授权生效中 · 点击查看配对码或一键吊销"
+            } else {
+                "支持局域网加密配对与 USB 直连，用 AI 一句话配好规则"
+            },
+            trailingText = if (mcpActive) "已授权" else "去开启",
+            addTopDivider = false
+        ) {
+            startActivity(Intent(this, McpAuthConfirmActivity::class.java))
         }
 
         addSectionHeader("家长与密码")

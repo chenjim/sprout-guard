@@ -105,8 +105,14 @@ object WeChatOfficialPushClient {
         builtInAppId: String = WeChatPushConfig.builtInAppId(),
         builtInSecret: String = WeChatPushConfig.builtInAppSecret()
     ): Boolean {
-        val cfg = PolicyStore.get(context).getWeChatPushConfig()
-        return cfg.isAnyPushChannelActive(builtInAppId, builtInSecret) && cfg.notifyBonusRequest
+        val store = PolicyStore.get(context)
+        val cfg = store.getWeChatPushConfig()
+        val hookCfg = store.getHookLinkConfig()
+        val mqttCfg = store.getMqttRemoteConfig()
+        val wechatActive = cfg.isAnyPushChannelActive(builtInAppId, builtInSecret) && cfg.notifyBonusRequest
+        val hookActive = hookCfg.isActive() && hookCfg.notifyBonusRequest
+        val remoteConsoleActive = store.lanRemoteEnabled || mqttCfg.enabled || store.listPairedRemoteGrants().isNotEmpty()
+        return wechatActive || hookActive || remoteConsoleActive
     }
 
     fun sanitizeConsoleUrl(rawUrl: String): String {
@@ -768,10 +774,12 @@ object WeChatOfficialPushClient {
         }
         val cfg = store.getWeChatPushConfig()
         val hookCfg = store.getHookLinkConfig()
+        val mqttCfgPre = store.getMqttRemoteConfig()
         val wechatActive = cfg.isAnyPushChannelActive() && cfg.notifyBonusRequest
         val hookActive = hookCfg.isActive() && hookCfg.notifyBonusRequest
-        if (!wechatActive && !hookActive) {
-            mainHandler.post { onResult(Result.failure(IllegalStateException("家长尚未开启远程申请通知，可在「家长设置 → 微信与网关通知」配对绑定"))) }
+        val remoteConsoleActive = store.lanRemoteEnabled || mqttCfgPre.enabled || store.listPairedRemoteGrants().isNotEmpty()
+        if (!wechatActive && !hookActive && !remoteConsoleActive) {
+            mainHandler.post { onResult(Result.failure(IllegalStateException("家长尚未开启远程审批通道，可在「家长设置 → 手机远程控制」或「远程通知与审批」中开启"))) }
             return
         }
         val remainMs = bonusRequestThrottle.tryAcquire("bonus:${verifiedRule.packageName}")
@@ -832,8 +840,11 @@ object WeChatOfficialPushClient {
 
             val skipWeChat = hookDelivered && hookCfg.suppressDirectWeChatOnSuccess
             val res = if (skipWeChat || !wechatActive) {
-                if (hookDelivered) Result.success(hookMsg)
-                else Result.failure(IllegalStateException("通用网关不可达且未配置微信兜底通道"))
+                when {
+                    hookDelivered -> Result.success(hookMsg)
+                    remoteConsoleActive -> Result.success("已提交远程申请，家长打开手机控制台即可审批")
+                    else -> Result.failure(IllegalStateException("通用网关不可达且未配置微信兜底通道"))
+                }
             } else {
                 val wxRes = dispatchNotificationSync(
                     context = appCtx,
@@ -843,7 +854,13 @@ object WeChatOfficialPushClient {
                     consoleBaseUrl = consoleUrl,
                     wxQuickTicket = wxTicket
                 )
-                if (wxRes.isSuccess || !hookDelivered) wxRes else Result.success(hookMsg)
+                if (wxRes.isSuccess || hookDelivered) {
+                    if (wxRes.isSuccess) wxRes else Result.success(hookMsg)
+                } else if (remoteConsoleActive) {
+                    Result.success("已提交远程申请，家长可在手机控制台审批")
+                } else {
+                    wxRes
+                }
             }
             if (res.isSuccess) {
                 AuditLogStore.get(appCtx).logEvent(
