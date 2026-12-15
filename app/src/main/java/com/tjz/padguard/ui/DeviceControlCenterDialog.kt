@@ -591,6 +591,56 @@ object DeviceControlCenterDialog {
         wifiCard.addView(wifiActionRow)
         scrollBody.addView(wifiCard)
 
+        // ==================== 模块 4：结束卡死应用（任务清理） ====================
+        val killCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(colorCanvas)
+            }
+            setPadding(dp(14), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                dialog.dismiss()
+                DesktopEditDialogs.showForceStopAppsDialog(activity, store)
+            }
+        }
+        val killTextCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        killTextCol.addView(TextView(activity).apply {
+            text = "结束卡死应用"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colorInkPrimary)
+        })
+        killTextCol.addView(TextView(activity).apply {
+            text = "应用无响应时一键强制关闭，不影响青芽守护"
+            textSize = 11.5f
+            setTextColor(colorInkMuted)
+            setPadding(0, dp(2), 0, 0)
+        })
+        killCard.addView(killTextCol)
+        killCard.addView(TextView(activity).apply {
+            text = "管理"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(activity, R.color.apple_red))
+            background = GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(Color.parseColor("#FDECEB"))
+            }
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        })
+        scrollBody.addView(killCard)
+
         card.addView(ScrollView(activity).apply {
             addView(scrollBody)
             layoutParams = LinearLayout.LayoutParams(
