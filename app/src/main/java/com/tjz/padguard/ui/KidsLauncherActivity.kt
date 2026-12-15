@@ -26,6 +26,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -140,6 +141,21 @@ class KidsLauncherActivity : AppCompatActivity() {
     private var activeMaskPkg: String? = null
     private var activeMaskFallbackLabel: String = ""
     private var activeMaskFallbackReason: String = ""
+    private var activeMaskSourcePkg: String? = null
+    private var activeMaskSourceLabel: String = ""
+
+    // 桌面编辑模式状态（密码解锁进入，必须主动退出；锁屏立即退出、闲置 5 分钟自动退出）
+    private var isEditMode: Boolean = false
+    private var editModeLastActivityMs: Long = 0L
+    private var activeEditDialog: AlertDialog? = null
+
+    private val editScreenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF && isEditMode) {
+                exitEditMode(reason = "锁屏已自动退出编辑模式", showToast = false)
+            }
+        }
+    }
 
     private var pendingAuthPurpose: String = ""
     private var pendingAuthCallback: (() -> Unit)? = null
@@ -209,6 +225,12 @@ class KidsLauncherActivity : AppCompatActivity() {
 
     private val periodicRefresh = object : Runnable {
         override fun run() {
+            if (isEditMode && editModeLastActivityMs > 0L) {
+                val idleMs = SystemClock.elapsedRealtime() - editModeLastActivityMs
+                if (idleMs >= EDIT_MODE_IDLE_TIMEOUT_MS) {
+                    exitEditMode(reason = "闲置 5 分钟无操作，已自动退出编辑模式", showToast = true)
+                }
+            }
             refreshCards()
             uiHandler.postDelayed(this, 1000L)
         }
@@ -230,6 +252,11 @@ class KidsLauncherActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (flBlockMaskOverlay.visibility == View.VISIBLE) {
                     hideBlockMask()
+                    tripleBackExitDetector.reset()
+                    return
+                }
+                if (isEditMode) {
+                    exitEditMode(reason = "已退出桌面编辑模式", showToast = true)
                     tripleBackExitDetector.reset()
                     return
                 }
@@ -367,6 +394,11 @@ class KidsLauncherActivity : AppCompatActivity() {
                 }
                 return@setOnClickListener
             }
+            // 未在白名单的非开放应用（如 Gemini 跳转 Google）：支持家长验证后一键添加为隐形伴生依赖
+            if (targetRule == null || !targetRule.allowedInLauncher) {
+                handleCompanionDependencyUnlockFromMask(targetPkg, targetLabel)
+                return@setOnClickListener
+            }
             TempUnlockChoiceDialog.show(
                 activity = this,
                 packageName = targetPkg,
@@ -431,7 +463,32 @@ class KidsLauncherActivity : AppCompatActivity() {
         rvKidApps.layoutManager = gridLayoutManager
         (rvKidApps.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
         rvKidApps.itemAnimator = null
-        adapter = KidAppGridAdapter { item -> onAppCardClicked(item) }
+        adapter = KidAppGridAdapter(
+            onClick = { item ->
+                if (isEditMode) {
+                    touchEditModeActivity()
+                    openQuickEditAppDialog(item.rule)
+                } else {
+                    onAppCardClicked(item)
+                }
+            },
+            onLongClick = { item ->
+                if (!isEditMode) {
+                    showForceStopSingleAppDialog(item.rule.packageName, item.rule.appLabel)
+                    true
+                } else {
+                    false
+                }
+            },
+            onDeleteInEditMode = { item ->
+                touchEditModeActivity()
+                removeAppFromDesktopInEditMode(item.rule)
+            },
+            onAddToCategoryInEditMode = { cat ->
+                touchEditModeActivity()
+                openQuickAddAppsDialog(cat)
+            }
+        )
         rvKidApps.adapter = adapter
 
         findViewById<View>(R.id.btnQuickHub).setOnClickListener {
@@ -439,7 +496,9 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
 
         btnBannerAction.setOnClickListener {
-            if (store.isDeviceFrozenEffective() && !store.isPermanentUnlocked) {
+            if (isEditMode) {
+                exitEditMode(reason = "已退出桌面编辑模式", showToast = true)
+            } else if (store.isDeviceFrozenEffective() && !store.isPermanentUnlocked) {
                 EmergencyCallDialog.showCallDialog(this, store)
             } else if (store.isPermanentUnlocked) {
                 KioskController.setPermanentUnlocked(this, enabled = false)
@@ -458,6 +517,15 @@ class KidsLauncherActivity : AppCompatActivity() {
                 verifyPinThen("进入家长设置") {
                     openParentPage(Intent(this, ParentDashboardActivity::class.java))
                 }
+            }
+        }
+
+        val editScreenFilter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(editScreenOffReceiver, editScreenFilter, RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(editScreenOffReceiver, editScreenFilter)
             }
         }
 
@@ -480,10 +548,14 @@ class KidsLauncherActivity : AppCompatActivity() {
         val pkg = intent?.getStringExtra(EXTRA_MASK_PACKAGE)?.takeIf { it.isNotBlank() } ?: return
         val label = intent.getStringExtra(EXTRA_MASK_LABEL).orEmpty()
         val reason = intent.getStringExtra(EXTRA_MASK_REASON).orEmpty()
+        val sourcePkg = intent.getStringExtra(EXTRA_MASK_SOURCE_PACKAGE).orEmpty()
+        val sourceLabel = intent.getStringExtra(EXTRA_MASK_SOURCE_LABEL).orEmpty()
         intent.removeExtra(EXTRA_MASK_PACKAGE)
         intent.removeExtra(EXTRA_MASK_LABEL)
         intent.removeExtra(EXTRA_MASK_REASON)
-        openBlockMask(pkg, label, reason)
+        intent.removeExtra(EXTRA_MASK_SOURCE_PACKAGE)
+        intent.removeExtra(EXTRA_MASK_SOURCE_LABEL)
+        openBlockMask(pkg, label, reason, sourcePkg, sourceLabel)
     }
 
     private fun styleMaskViews() {
@@ -511,17 +583,103 @@ class KidsLauncherActivity : AppCompatActivity() {
         }
     }
 
-    private fun openBlockMask(pkg: String, fallbackLabel: String, fallbackReason: String) {
+    private fun openBlockMask(
+        pkg: String,
+        fallbackLabel: String,
+        fallbackReason: String,
+        sourcePkg: String = "",
+        sourceLabel: String = ""
+    ) {
         activeMaskPkg = pkg
         activeMaskFallbackLabel = fallbackLabel
         activeMaskFallbackReason = fallbackReason
+        activeMaskSourcePkg = sourcePkg.takeIf { it.isNotBlank() }
+        activeMaskSourceLabel = sourceLabel
         flBlockMaskOverlay.visibility = View.VISIBLE
         refreshBlockMaskIfVisible()
     }
 
     private fun hideBlockMask() {
         activeMaskPkg = null
+        activeMaskSourcePkg = null
+        activeMaskSourceLabel = ""
         flBlockMaskOverlay.visibility = View.GONE
+    }
+
+    private fun handleCompanionDependencyUnlockFromMask(targetPkg: String, targetLabel: String) {
+        val srcPkg = activeMaskSourcePkg?.takeIf { it.isNotBlank() && it != targetPkg }
+        if (srcPkg != null) {
+            val srcLabel = activeMaskSourceLabel.ifBlank { store.getAllRules()[srcPkg]?.appLabel ?: srcPkg }
+            verifyPinThen("将「$targetLabel」设为「$srcLabel」的伴生依赖") {
+                val added = store.addCompanionDependency(targetPkg, targetLabel, srcPkg)
+                if (added) {
+                    AuditLogStore.get(this).logEvent(
+                        AuditEventType.POLICY_CHANGE,
+                        "添加伴生依赖「$targetLabel」",
+                        "由「$srcLabel」跳转触发，已设为隐形伴生依赖（不在桌面显示，跟随主应用计时）",
+                        targetPkg
+                    )
+                    KioskController.syncEnforcementPolicies(this)
+                    hideBlockMask()
+                    refreshCards()
+                    Toast.makeText(
+                        this,
+                        "已将「$targetLabel」设为「$srcLabel」的伴生依赖（隐藏运行、跟随计时）",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    val relaunch = packageManager.getLaunchIntentForPackage(srcPkg)
+                    if (relaunch != null) {
+                        UsageMonitorService.notifyLauncherAppLaunched(this, srcPkg)
+                        relaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                        if (KioskController.isDeviceOwner(this) && store.isKioskLockedMode) {
+                            val opts = ActivityOptions.makeBasic()
+                            opts.setLockTaskEnabled(true)
+                            runCatching { startActivity(relaunch, opts.toBundle()) }
+                        } else {
+                            runCatching { startActivity(relaunch) }
+                        }
+                    }
+                } else {
+                    Toast.makeText(this, "无法绑定伴生依赖，请确认主应用已开放", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return
+        }
+
+        // 未捕捉到来源应用时，家长验证后可手动指定它归属哪个桌面主应用作为伴生依赖
+        val allowlisted = store.getAllRules().values
+            .filter { it.allowedInLauncher && it.packageName != packageName && it.packageName != targetPkg }
+            .sortedBy { it.appLabel.lowercase() }
+        if (allowlisted.isEmpty()) {
+            Toast.makeText(this, "请先在桌面添加至少一个主应用", Toast.LENGTH_SHORT).show()
+            return
+        }
+        verifyPinThen("将「$targetLabel」设为伴生依赖") {
+            val labels = allowlisted.map { "绑定到「${it.appLabel}」" }.toTypedArray()
+            AlertDialog.Builder(this)
+                .setTitle("选择「$targetLabel」所属的主应用")
+                .setItems(labels) { _, idx ->
+                    val chosen = allowlisted.getOrNull(idx) ?: return@setItems
+                    if (store.addCompanionDependency(targetPkg, targetLabel, chosen.packageName)) {
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "添加伴生依赖「$targetLabel」",
+                            "绑定至主应用「${chosen.appLabel}」（不在桌面显示，跟随主应用计时）",
+                            targetPkg
+                        )
+                        KioskController.syncEnforcementPolicies(this)
+                        hideBlockMask()
+                        refreshCards()
+                        Toast.makeText(
+                            this,
+                            "已将「$targetLabel」设为「${chosen.appLabel}」的伴生依赖",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
     }
 
     private fun refreshBlockMaskIfVisible() {
@@ -659,7 +817,12 @@ class KidsLauncherActivity : AppCompatActivity() {
                 badgeColorRes = R.color.ink_secondary
                 badgeBgColor = Color.parseColor("#E5E5EA")
                 countdownText = null
-                statusDetail = activeMaskFallbackReason.ifBlank { "当前应用暂不可用" }
+                statusDetail = if (!activeMaskSourcePkg.isNullOrBlank()) {
+                    val srcName = activeMaskSourceLabel.ifBlank { activeMaskSourcePkg.orEmpty() }
+                    "由「$srcName」跳转触发，该应用未在白名单；家长可一键设为伴生依赖"
+                } else {
+                    activeMaskFallbackReason.ifBlank { "当前应用暂不可用" }
+                }
             }
         }
 
@@ -675,10 +838,16 @@ class KidsLauncherActivity : AppCompatActivity() {
             is BlockReason.ChildAppRestricted -> "「$appLabel」未对「${reason.childName}」开放"
             else -> "「$appLabel」暂不可用"
         }
-        btnMaskEnterPin.text = when (reason) {
-            is BlockReason.ChildFaceRequired -> "立即刷脸识别使用人"
-            is BlockReason.ChildFaceRenewalRequired -> "眨眼复核继续使用"
-            is BlockReason.ChildAppRestricted -> "刷脸切换使用人"
+        val isNotAllowlistedMask = rule == null || !rule.allowedInLauncher
+        btnMaskEnterPin.text = when {
+            reason is BlockReason.ChildFaceRequired -> "立即刷脸识别使用人"
+            reason is BlockReason.ChildFaceRenewalRequired -> "眨眼复核继续使用"
+            reason is BlockReason.ChildAppRestricted -> "刷脸切换使用人"
+            isNotAllowlistedMask && !activeMaskSourcePkg.isNullOrBlank() -> {
+                val srcName = activeMaskSourceLabel.ifBlank { activeMaskSourcePkg.orEmpty() }
+                "设为「$srcName」伴生依赖（家长解锁）"
+            }
+            isNotAllowlistedMask -> "设为伴生依赖（家长解锁）"
             else -> "申请临时解锁"
         }
 
@@ -719,7 +888,6 @@ class KidsLauncherActivity : AppCompatActivity() {
         super.onResume()
         if (KioskController.isRecentlyExitedToDesktop() &&
             (store.guardMode == GuardMode.TEMP_DESKTOP_UNLOCKED ||
-                store.guardMode == GuardMode.TEMP_DESKTOP_KEEP_GUARD ||
                 store.guardMode == GuardMode.PERMANENT_UNLOCKED)
         ) {
             pendingPostResumeAction = null
@@ -727,7 +895,9 @@ class KidsLauncherActivity : AppCompatActivity() {
             return
         }
         hideNativeStatusBar()
-        KioskController.revokeParentSession()
+        if (!isEditMode) {
+            KioskController.revokeParentSession()
+        }
         if (KioskController.shouldAutoRelockOnLauncherResume(this)) {
             val prevMode = store.guardMode
             store.guardMode = GuardMode.LOCKED
@@ -774,6 +944,135 @@ class KidsLauncherActivity : AppCompatActivity() {
         volumeEscapeDetector.reset()
         runCatching { unregisterReceiver(tickReceiver) }
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(editScreenOffReceiver) }
+        runCatching { activeEditDialog?.dismiss() }
+        activeEditDialog = null
+        super.onDestroy()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (isEditMode && ev.action == MotionEvent.ACTION_DOWN) {
+            touchEditModeActivity()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun enterEditMode() {
+        isEditMode = true
+        editModeLastActivityMs = SystemClock.elapsedRealtime()
+        ParentAuthSessionManager.global.grantSession(editModeLastActivityMs)
+        hideBlockMask()
+        AuditLogStore.get(this).logEvent(
+            AuditEventType.POLICY_CHANGE,
+            "进入桌面编辑模式",
+            "家长验证通过，已开启桌面编辑模式（锁屏或闲置 5 分钟自动退出）"
+        )
+        rebuildCategoryFilterBar()
+        refreshCards()
+    }
+
+    private fun touchEditModeActivity() {
+        if (isEditMode) {
+            editModeLastActivityMs = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private fun exitEditMode(reason: String, showToast: Boolean) {
+        if (!isEditMode) return
+        isEditMode = false
+        editModeLastActivityMs = 0L
+        runCatching { activeEditDialog?.dismiss() }
+        activeEditDialog = null
+        KioskController.revokeParentSession()
+        KioskController.syncEnforcementPolicies(this)
+        rebuildCategoryFilterBar()
+        refreshCards()
+        if (showToast && reason.isNotBlank()) {
+            Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openQuickAddAppsDialog(category: CategoryConfig) {
+        runCatching { activeEditDialog?.dismiss() }
+        activeEditDialog = DesktopEditDialogs.showQuickAddAppsToCategoryDialog(
+            activity = this,
+            store = store,
+            targetCategory = category,
+            onInteraction = { touchEditModeActivity() },
+            onChanged = {
+                rebuildCategoryFilterBar()
+                refreshCards()
+            }
+        )
+    }
+
+    private fun openQuickEditAppDialog(rule: AppRule) {
+        runCatching { activeEditDialog?.dismiss() }
+        activeEditDialog = DesktopEditDialogs.showQuickEditAppDialog(
+            activity = this,
+            store = store,
+            rule = rule,
+            onInteraction = { touchEditModeActivity() },
+            onChanged = {
+                rebuildCategoryFilterBar()
+                refreshCards()
+            }
+        )
+    }
+
+    private fun removeAppFromDesktopInEditMode(rule: AppRule) {
+        store.saveRule(rule.copy(allowedInLauncher = false))
+        AuditLogStore.get(this).logEvent(
+            AuditEventType.POLICY_CHANGE,
+            "编辑桌面移出「${rule.appLabel}」",
+            "已点击角标移出受控桌面",
+            rule.packageName
+        )
+        KioskController.syncEnforcementPolicies(this)
+        rebuildCategoryFilterBar()
+        refreshCards()
+        Toast.makeText(this, "已移出「${rule.appLabel}」", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showForceStopSingleAppDialog(pkg: String, appLabel: String) {
+        AlertDialog.Builder(this)
+            .setTitle("「$appLabel」卡死了？")
+            .setMessage("强制结束该应用进程可解决白屏或无响应，不会丢失数据，也不会影响青芽守护。")
+            .setPositiveButton("结束并重开") { _, _ ->
+                val ok = KioskController.forceStopApp(this, pkg)
+                if (ok) {
+                    Toast.makeText(this, "已结束「$appLabel」，正在重新打开...", Toast.LENGTH_SHORT).show()
+                    uiHandler.postDelayed({
+                        val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
+                        if (launchIntent != null) {
+                            UsageMonitorService.notifyLauncherAppLaunched(this, pkg)
+                            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                            if (KioskController.isDeviceOwner(this) && store.isKioskLockedMode) {
+                                val opts = ActivityOptions.makeBasic()
+                                opts.setLockTaskEnabled(true)
+                                runCatching { startActivity(launchIntent, opts.toBundle()) }
+                            } else {
+                                runCatching { startActivity(launchIntent) }
+                            }
+                        }
+                    }, 380L)
+                } else {
+                    Toast.makeText(this, "无法结束该受保护组件", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNeutralButton("仅结束进程") { _, _ ->
+                val ok = KioskController.forceStopApp(this, pkg)
+                Toast.makeText(
+                    this,
+                    if (ok) "已强制结束「$appLabel」" else "无法结束该受保护组件",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -1102,6 +1401,21 @@ class KidsLauncherActivity : AppCompatActivity() {
                 }
             },
             AppleMenuAction(
+                title = if (isEditMode) "退出编辑模式" else "编辑桌面",
+                iconRes = R.drawable.ic_quick_sliders,
+                iconBgColorRes = R.color.apple_green,
+                subtitle = if (isEditMode) "恢复正常受控桌面" else "直接增删应用、调时长（锁屏或闲置 5 分钟自动退出）",
+                valueText = if (isEditMode) "编辑中" else "快捷整理"
+            ) {
+                if (isEditMode) {
+                    exitEditMode(reason = "已退出桌面编辑模式", showToast = true)
+                } else {
+                    verifyPinThen("进入桌面编辑模式") {
+                        enterEditMode()
+                    }
+                }
+            },
+            AppleMenuAction(
                 title = "切换守护模式",
                 iconRes = R.drawable.ic_menu_scenario,
                 iconBgColorRes = R.color.apple_indigo,
@@ -1137,12 +1451,12 @@ class KidsLauncherActivity : AppCompatActivity() {
                     title = "返回原桌面",
                     iconRes = R.drawable.ic_menu_home,
                     iconBgColorRes = R.color.ink_secondary,
-                    subtitle = "临时解锁 · 下次打开本应用自动重锁",
+                    subtitle = "临时解锁 · 锁屏或下次打开本应用自动重锁",
                     valueText = "临时解锁"
                 ) {
                     verifyPinThen("临时解锁回桌面") {
                         KioskController.switchToDesktopUnlockOnce(this)
-                        Toast.makeText(this, "已临时解锁回桌面", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "已临时解锁回桌面（锁屏后自动回到青芽）", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -1401,6 +1715,15 @@ class KidsLauncherActivity : AppCompatActivity() {
 
         val isFrozen = store.isDeviceFrozenEffective(nowEpoch)
         when {
+            isEditMode -> {
+                llStatusBanner.visibility = View.VISIBLE
+                val remainSec = ((EDIT_MODE_IDLE_TIMEOUT_MS - (SystemClock.elapsedRealtime() - editModeLastActivityMs)) / 1000L)
+                    .coerceAtLeast(0L)
+                val remainMin = ((remainSec + 59L) / 60L).coerceAtLeast(1L)
+                tvPermissionBanner.text = "桌面编辑模式 · 点击应用可改规则，各分类末尾点「+」添加（闲置 5 分钟无操作自动退出，剩约 ${remainMin} 分 · 锁屏立即退出）"
+                btnBannerAction.visibility = View.VISIBLE
+                btnBannerAction.text = "退出编辑模式"
+            }
             isFrozen && !store.isPermanentUnlocked -> {
                 llStatusBanner.visibility = View.VISIBLE
                 tvPermissionBanner.text = "整机停用中（含学习已全锁）· 仅支持紧急呼叫，到点不自动解开"
@@ -1549,7 +1872,7 @@ class KidsLauncherActivity : AppCompatActivity() {
             )
 
         val displayRows = buildList<LauncherRow> {
-            val showSections = !(singleFocus.active && !store.isPermanentUnlocked)
+            val showSections = isEditMode || !(singleFocus.active && !store.isPermanentUnlocked)
             if (showSections) {
                 val grouped = items.groupBy { it.category.id }
                 val targetCats = if (selectedCategoryId == null) {
@@ -1559,18 +1882,25 @@ class KidsLauncherActivity : AppCompatActivity() {
                 }
                 targetCats.forEach { cat ->
                     val catItems = grouped[cat.id].orEmpty()
-                    if (catItems.isNotEmpty()) {
-                        val (usageText, usageColorRes) = buildCategoryUsageSummary(
-                            cat = cat,
-                            catItems = catItems,
-                            states = states,
-                            activeScenario = activeScenario,
-                            today = today,
-                            nowEpoch = nowEpoch,
-                            rewardOv = rewardOv
-                        )
+                    if (catItems.isNotEmpty() || isEditMode) {
+                        val (usageText, usageColorRes) = if (catItems.isNotEmpty()) {
+                            buildCategoryUsageSummary(
+                                cat = cat,
+                                catItems = catItems,
+                                states = states,
+                                activeScenario = activeScenario,
+                                today = today,
+                                nowEpoch = nowEpoch,
+                                rewardOv = rewardOv
+                            )
+                        } else {
+                            "点击下方 + 添加" to R.color.brand_primary
+                        }
                         add(LauncherRow.CategoryHeader(cat, catItems.size, usageText, usageColorRes))
                         catItems.forEach { add(LauncherRow.AppCard(it)) }
+                        if (isEditMode) {
+                            add(LauncherRow.AddAppTile(cat))
+                        }
                     }
                 }
             } else {
@@ -1578,8 +1908,9 @@ class KidsLauncherActivity : AppCompatActivity() {
             }
         }
 
+        adapter.setEditMode(isEditMode)
         adapter.submitRows(displayRows)
-        if (items.isEmpty()) {
+        if (items.isEmpty() && !isEditMode) {
             llEmptyState.visibility = View.VISIBLE
             rvKidApps.visibility = View.GONE
             if (isFrozen && !store.isPermanentUnlocked) {
@@ -2026,22 +2357,36 @@ class KidsLauncherActivity : AppCompatActivity() {
         ) : LauncherRow()
 
         data class AppCard(val model: KidCardUiModel) : LauncherRow()
+
+        data class AddAppTile(val category: CategoryConfig) : LauncherRow()
     }
 
     private inner class KidAppGridAdapter(
-        private val onClick: (KidCardUiModel) -> Unit
+        private val onClick: (KidCardUiModel) -> Unit,
+        private val onLongClick: (KidCardUiModel) -> Boolean,
+        private val onDeleteInEditMode: (KidCardUiModel) -> Unit,
+        private val onAddToCategoryInEditMode: (CategoryConfig) -> Unit
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
         private val rows = mutableListOf<LauncherRow>()
         private val grayFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+        private var editModeActive: Boolean = false
 
         init {
             setHasStableIds(true)
         }
 
+        fun setEditMode(enabled: Boolean) {
+            if (editModeActive != enabled) {
+                editModeActive = enabled
+                notifyDataSetChanged()
+            }
+        }
+
         private fun stableKeyOf(row: LauncherRow): String = when (row) {
             is LauncherRow.CategoryHeader -> "H:${row.category.id}"
             is LauncherRow.AppCard -> "A:${row.model.rule.packageName}"
+            is LauncherRow.AddAppTile -> "ADD:${row.category.id}"
         }
 
         private fun hasDisplayChanged(oldRow: LauncherRow, newRow: LauncherRow): Boolean {
@@ -2063,6 +2408,9 @@ class KidsLauncherActivity : AppCompatActivity() {
                     a.rule.appLabel != b.rule.appLabel ||
                     a.category.name != b.category.name ||
                     a.category.colorKey != b.category.colorKey
+            }
+            if (oldRow is LauncherRow.AddAppTile && newRow is LauncherRow.AddAppTile) {
+                return oldRow.category.name != newRow.category.name
             }
             return true
         }
@@ -2099,6 +2447,7 @@ class KidsLauncherActivity : AppCompatActivity() {
         override fun getItemViewType(position: Int): Int {
             return when (rows[position]) {
                 is LauncherRow.CategoryHeader -> VIEW_TYPE_HEADER
+                is LauncherRow.AddAppTile -> VIEW_TYPE_ADD_TILE
                 is LauncherRow.AppCard -> {
                     if (OemCompatibility.isPhone(this@KidsLauncherActivity) && store.phoneGridColumns == 3) {
                         VIEW_TYPE_CARD_PHONE_COMPACT
@@ -2155,6 +2504,53 @@ class KidsLauncherActivity : AppCompatActivity() {
                 headerRow.addView(tvUsage)
                 return HeaderVH(headerRow, dot, tvTitle, tvCount, tvUsage)
             }
+            if (viewType == VIEW_TYPE_ADD_TILE) {
+                val density = parent.context.resources.displayMetrics.density
+                fun dp(v: Int) = (v * density + 0.5f).toInt()
+                val isCompact = OemCompatibility.isPhone(this@KidsLauncherActivity) && store.phoneGridColumns == 3
+                val tile = LinearLayout(parent.context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    isClickable = true
+                    isFocusable = true
+                    val margin = if (isCompact) dp(5) else dp(10)
+                    layoutParams = RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        if (isCompact) dp(122) else dp(176)
+                    ).apply {
+                        setMargins(margin, margin, margin, margin)
+                    }
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(18).toFloat()
+                        setColor(ContextCompat.getColor(parent.context, R.color.brand_primary_soft))
+                        setStroke(
+                            dp(1),
+                            ContextCompat.getColor(parent.context, R.color.brand_primary),
+                            dp(6).toFloat(),
+                            dp(4).toFloat()
+                        )
+                    }
+                    setPadding(dp(8), dp(12), dp(8), dp(12))
+                }
+                val tvPlus = TextView(parent.context).apply {
+                    text = "+"
+                    textSize = if (isCompact) 28f else 36f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(ContextCompat.getColor(parent.context, R.color.brand_primary))
+                    gravity = Gravity.CENTER
+                }
+                val tvHint = TextView(parent.context).apply {
+                    text = "添加应用"
+                    textSize = if (isCompact) 11.5f else 13.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(ContextCompat.getColor(parent.context, R.color.brand_primary))
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(4), 0, 0)
+                }
+                tile.addView(tvPlus)
+                tile.addView(tvHint)
+                return AddTileVH(tile, tvHint)
+            }
             val layoutRes = if (viewType == VIEW_TYPE_CARD_PHONE_COMPACT) {
                 R.layout.item_kid_app_card_phone
             } else {
@@ -2175,6 +2571,7 @@ class KidsLauncherActivity : AppCompatActivity() {
                 when (val row = rows[position]) {
                     is LauncherRow.CategoryHeader -> bindHeader(holder as HeaderVH, row)
                     is LauncherRow.AppCard -> bindCardDynamic(holder as VH, row.model)
+                    is LauncherRow.AddAppTile -> bindAddTile(holder as AddTileVH, row.category)
                 }
                 return
             }
@@ -2185,7 +2582,13 @@ class KidsLauncherActivity : AppCompatActivity() {
             when (val row = rows[position]) {
                 is LauncherRow.CategoryHeader -> bindHeader(holder as HeaderVH, row)
                 is LauncherRow.AppCard -> bindCardFull(holder as VH, row.model)
+                is LauncherRow.AddAppTile -> bindAddTile(holder as AddTileVH, row.category)
             }
+        }
+
+        private fun bindAddTile(holder: AddTileVH, category: CategoryConfig) {
+            holder.tvHint.text = "添加到${category.name}"
+            holder.itemView.setOnClickListener { onAddToCategoryInEditMode(category) }
         }
 
         private fun bindHeader(h: HeaderVH, row: LauncherRow.CategoryHeader) {
@@ -2306,6 +2709,19 @@ class KidsLauncherActivity : AppCompatActivity() {
             }
 
             holder.cardRoot.setOnClickListener { onClick(item) }
+            if (editModeActive) {
+                holder.tvEditDeleteBadge.visibility = View.VISIBLE
+                holder.tvEditDeleteBadge.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(ContextCompat.getColor(this@KidsLauncherActivity, R.color.apple_red))
+                }
+                holder.tvEditDeleteBadge.setOnClickListener { onDeleteInEditMode(item) }
+                holder.cardRoot.setOnLongClickListener(null)
+            } else {
+                holder.tvEditDeleteBadge.visibility = View.GONE
+                holder.tvEditDeleteBadge.setOnClickListener(null)
+                holder.cardRoot.setOnLongClickListener { onLongClick(item) }
+            }
         }
 
         private fun applyProgressFill(holder: VH, ratio: Float, color: Int) {
@@ -2352,7 +2768,13 @@ class KidsLauncherActivity : AppCompatActivity() {
             val flProgressTrack: FrameLayout = view.findViewById(R.id.flProgressTrack)
             val viewProgressFill: View = view.findViewById(R.id.viewProgressFill)
             val tvPrimaryStatus: TextView = view.findViewById(R.id.tvPrimaryStatus)
+            val tvEditDeleteBadge: TextView = view.findViewById(R.id.tvEditDeleteBadge)
         }
+
+        inner class AddTileVH(
+            view: View,
+            val tvHint: TextView
+        ) : RecyclerView.ViewHolder(view)
 
         inner class HeaderVH(
             view: View,
@@ -2367,10 +2789,15 @@ class KidsLauncherActivity : AppCompatActivity() {
         const val EXTRA_MASK_PACKAGE = "extra_mask_package"
         const val EXTRA_MASK_LABEL = "extra_mask_label"
         const val EXTRA_MASK_REASON = "extra_mask_reason"
+        const val EXTRA_MASK_SOURCE_PACKAGE = "extra_mask_source_package"
+        const val EXTRA_MASK_SOURCE_LABEL = "extra_mask_source_label"
+
+        private const val EDIT_MODE_IDLE_TIMEOUT_MS = 5 * 60 * 1000L
 
         private const val VIEW_TYPE_HEADER = 0
         private const val VIEW_TYPE_CARD = 1
         private const val VIEW_TYPE_CARD_PHONE_COMPACT = 2
+        private const val VIEW_TYPE_ADD_TILE = 3
         private const val PAYLOAD_DYNAMIC_TICK = "payload_dynamic_tick"
     }
 }

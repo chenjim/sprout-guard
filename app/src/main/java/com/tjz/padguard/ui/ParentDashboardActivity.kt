@@ -1010,7 +1010,6 @@ class ParentDashboardActivity : AppCompatActivity() {
             subtitle = "临时解锁一次或永久解开",
             trailingText = when (store.guardMode) {
                 GuardMode.LOCKED -> "锁定中"
-                GuardMode.TEMP_DESKTOP_KEEP_GUARD -> "原桌面管控中"
                 GuardMode.TEMP_DESKTOP_UNLOCKED -> "临时解锁"
                 GuardMode.PERMANENT_UNLOCKED -> "永久解开"
             },
@@ -2604,7 +2603,7 @@ class ParentDashboardActivity : AppCompatActivity() {
                 when (which) {
                     0 -> {
                         KioskController.switchToDesktopUnlockOnce(this)
-                        Toast.makeText(this, "已临时解锁回桌面（下次进入自动重锁）", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "已临时解锁回桌面（锁屏或下次进入自动重锁）", Toast.LENGTH_LONG).show()
                         finish()
                     }
                     else -> {

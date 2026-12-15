@@ -21,6 +21,7 @@ import android.provider.Settings
 import com.tjz.padguard.admin.GuardDeviceAdminReceiver
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.engine.CompanionDependencyPolicy
 import com.tjz.padguard.engine.KioskEnforcementPolicy
 import com.tjz.padguard.engine.SessionStateMachine
 import com.tjz.padguard.policy.AppRule
@@ -119,21 +120,14 @@ object KioskController {
             return
         }
 
-        // LOCKED 或 TEMP_DESKTOP_KEEP_GUARD：管控规则均保持生效
+        // LOCKED：管控规则与桌面锁定生效
         val launcherComp = ComponentName(context, KidsLauncherActivity::class.java)
         runCatching {
-            if (mode == GuardMode.LOCKED) {
-                if (!isDefaultHomeApp(context)) {
-                    resolveSystemHomeComponent(context)?.let {
-                        dpm.clearPackagePersistentPreferredActivities(admin, it.packageName)
-                    }
-                    dpm.addPersistentPreferredActivity(admin, homeIntentFilter(), launcherComp)
+            if (!isDefaultHomeApp(context)) {
+                resolveSystemHomeComponent(context)?.let {
+                    dpm.clearPackagePersistentPreferredActivities(admin, it.packageName)
                 }
-            } else {
-                // TEMP_DESKTOP_KEEP_GUARD：把默认桌面交给小米桌面，但保持管控与防篡改限制
-                if (isDefaultHomeApp(context)) {
-                    restoreSystemHomeRole(context, dpm, admin)
-                }
+                dpm.addPersistentPreferredActivity(admin, homeIntentFilter(), launcherComp)
             }
             applyWindowAndKeyguardPolicy(dpm, admin, mode)
             dpm.setUninstallBlocked(admin, context.packageName, true)
@@ -213,9 +207,11 @@ object KioskController {
         }
 
         val singleFocus = store.getSingleAppFocus()
+        val currentlyAllowedParents = mutableSetOf<String>()
 
         for ((pkg, rule) in rules) {
             if (pkg == context.packageName) continue
+            if (rule.isCompanionDependency) continue
             val (_, eval) = store.evaluateApp(
                 rule = rule,
                 category = categoryMap[rule.categoryId],
@@ -228,6 +224,7 @@ object KioskController {
             )
             if (eval.isAllowedNow && (rule.allowedInLauncher || (singleFocus.active && pkg == singleFocus.packageName))) {
                 allowedPackagesForLockTask.add(pkg)
+                currentlyAllowedParents.add(pkg)
                 toUnsuspend.add(pkg)
             } else if (rule.allowedInLauncher && !eval.isAllowedNow) {
                 if (rule.allowBackgroundAudio) {
@@ -260,11 +257,21 @@ object KioskController {
             )
             if (eval.isAllowedNow) {
                 allowedPackagesForLockTask.add(singleFocus.packageName)
+                currentlyAllowedParents.add(singleFocus.packageName)
                 toUnsuspend.add(singleFocus.packageName)
             } else {
                 toSuspend.add(singleFocus.packageName)
             }
         }
+
+        // 伴生依赖：仅当所属主应用当前处于放行态时纳入 LockTask 并解挂，否则同步挂起
+        val (allowedCompanions, suspendedCompanions) = CompanionDependencyPolicy.partitionCompanionPackages(
+            rules = rules,
+            allowedParentPackages = currentlyAllowedParents
+        )
+        allowedPackagesForLockTask.addAll(allowedCompanions)
+        toUnsuspend.addAll(allowedCompanions)
+        toSuspend.addAll(suspendedCompanions)
 
         runCatching {
             dpm.setLockTaskPackages(admin, allowedPackagesForLockTask.toTypedArray())
@@ -302,7 +309,7 @@ object KioskController {
 
     fun shouldAutoRelockOnLauncherResume(context: Context): Boolean {
         val mode = PolicyStore.get(context).guardMode
-        if (mode != GuardMode.TEMP_DESKTOP_KEEP_GUARD && mode != GuardMode.TEMP_DESKTOP_UNLOCKED) {
+        if (mode != GuardMode.TEMP_DESKTOP_UNLOCKED) {
             return false
         }
         return (SystemClock.elapsedRealtime() - lastExitToDesktopMs) > 3000L
@@ -313,25 +320,8 @@ object KioskController {
     }
 
     /**
-     * 方式 1：临时回桌面（不会取消管控）。
-     * 切回小米原桌面并退出 LockTask，但所有控时、挂起与非白名单应用拦截均保持生效；
-     * 下次重新进入本软件自动恢复受控桌面锁定。
-     */
-    fun switchToDesktopKeepGuard(activity: Activity) {
-        val store = PolicyStore.get(activity)
-        lastExitToDesktopMs = SystemClock.elapsedRealtime()
-        store.guardMode = GuardMode.TEMP_DESKTOP_KEEP_GUARD
-        AuditLogStore.get(activity).logEvent(
-            AuditEventType.UNLOCK_MODE,
-            "临时回桌面（保持管控）",
-            "家长密码验证后切回小米原桌面，控时与拦截规则继续生效"
-        )
-        releaseLockAndOpenSystemHome(activity)
-    }
-
-    /**
-     * 方式 2：临时回桌面（会解锁，下次进入 App 自动重新打开管控）。
-     * 临时解除锁定与挂起、暂停拦截；只要下次点开本软件立刻自动恢复受控锁定。
+     * 临时回桌面（一次性解锁，息屏或下次进入 App 均自动重新打开管控）。
+     * 临时解除锁定与挂起、暂停拦截；息屏或下次点开本软件立刻自动恢复受控锁定。
      */
     fun switchToDesktopUnlockOnce(activity: Activity) {
         val store = PolicyStore.get(activity)
@@ -340,9 +330,30 @@ object KioskController {
         AuditLogStore.get(activity).logEvent(
             AuditEventType.UNLOCK_MODE,
             "临时回桌面（一次性解锁）",
-            "已临时解除锁定与拦截，下次进入本软件自动恢复受控锁定"
+            "已临时解除锁定与拦截，锁屏或下次进入本软件自动恢复受控锁定"
         )
         releaseLockAndOpenSystemHome(activity)
+    }
+
+    /**
+     * 锁屏自动恢复受控锁定：防止家长临时回系统桌面后忘记切回青芽导致免密锁屏漏洞。
+     * 仅对 TEMP_DESKTOP_UNLOCKED 生效，不影响 PERMANENT_UNLOCKED。
+     */
+    fun relockFromTemporaryDesktopOnScreenOff(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        val store = PolicyStore.get(appCtx)
+        if (store.guardMode != GuardMode.TEMP_DESKTOP_UNLOCKED) return false
+        lastExitToDesktopMs = 0L
+        revokeParentSession()
+        store.guardMode = GuardMode.LOCKED
+        AuditLogStore.get(appCtx).logEvent(
+            AuditEventType.UNLOCK_MODE,
+            "锁屏自动恢复管控",
+            "临时解锁回桌面后息屏，已自动恢复受控锁定并返回青芽桌面"
+        )
+        syncEnforcementPolicies(appCtx)
+        launchKidsLauncherFromBackground(appCtx)
+        return true
     }
 
     /**
@@ -464,6 +475,7 @@ object KioskController {
     }
 
     fun activateChildGuardNow(context: Context) {
+        lastExitToDesktopMs = 0L
         revokeParentSession()
         val store = PolicyStore.get(context)
         store.guardMode = GuardMode.LOCKED
@@ -554,7 +566,9 @@ object KioskController {
         context: Context,
         pkg: String,
         appLabel: String,
-        reasonText: String
+        reasonText: String,
+        sourcePkg: String = "",
+        sourceLabel: String = ""
     ) {
         val appCtx = context.applicationContext
         val maskIntent = Intent(appCtx, KidsLauncherActivity::class.java).apply {
@@ -567,6 +581,10 @@ object KioskController {
             putExtra(KidsLauncherActivity.EXTRA_MASK_PACKAGE, pkg)
             putExtra(KidsLauncherActivity.EXTRA_MASK_LABEL, appLabel)
             putExtra(KidsLauncherActivity.EXTRA_MASK_REASON, reasonText)
+            if (sourcePkg.isNotBlank()) {
+                putExtra(KidsLauncherActivity.EXTRA_MASK_SOURCE_PACKAGE, sourcePkg)
+                putExtra(KidsLauncherActivity.EXTRA_MASK_SOURCE_LABEL, sourceLabel)
+            }
         }
 
         val opts = ActivityOptions.makeBasic().apply {
@@ -782,6 +800,39 @@ object KioskController {
                 Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
             )
             Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, clamped)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 强制结束卡死应用进程（等效系统「强行停止」），不丢失应用数据且绝不误杀青芽自身或系统核心组件：
+     * - Device Owner 下通过 setPackagesSuspended(true) 触发系统 forceStopPackage，260ms 后同步策略按需恢复；
+     * - 轻量辅助模式降级为 ActivityManager.killBackgroundProcesses。
+     */
+    fun forceStopApp(context: Context, targetPkg: String): Boolean {
+        val appCtx = context.applicationContext
+        val cleanPkg = targetPkg.trim()
+        val protectedPkgs = OemCompatibility.getLockTaskBaseAllowlist(appCtx)
+        if (!CompanionDependencyPolicy.isSafeToForceStop(cleanPkg, appCtx.packageName, protectedPkgs)) {
+            return false
+        }
+        val dpm = appCtx.getSystemService(DevicePolicyManager::class.java)
+        if (dpm != null && dpm.isDeviceOwnerApp(appCtx.packageName)) {
+            val admin = GuardDeviceAdminReceiver.getComponentName(appCtx)
+            val suspended = runCatching {
+                dpm.setPackagesSuspended(admin, arrayOf(cleanPkg), true)
+                true
+            }.getOrDefault(false)
+            if (suspended) {
+                mainHandler.postDelayed({
+                    runCatching { syncEnforcementPolicies(appCtx) }
+                }, 260L)
+                return true
+            }
+        }
+        val am = appCtx.getSystemService(ActivityManager::class.java) ?: return false
+        return runCatching {
+            am.killBackgroundProcesses(cleanPkg)
+            true
         }.getOrDefault(false)
     }
 
