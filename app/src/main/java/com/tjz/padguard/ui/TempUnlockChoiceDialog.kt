@@ -113,7 +113,7 @@ object TempUnlockChoiceDialog {
             setTextColor(inkPrimary)
         })
         titleCol.addView(TextView(activity).apply {
-            text = "由家长控制放行时长，微信点开即可一键审批"
+            text = "由家长远程审批放行时长，同意后自动打开"
             textSize = 11.5f
             setTextColor(inkMuted)
             setPadding(0, dp(2), 0, 0)
@@ -167,11 +167,11 @@ object TempUnlockChoiceDialog {
         val tiles = buildList {
             add(
                 UnlockTile(
-                    id = "WECHAT",
-                    icon = "💬",
+                    id = "REMOTE",
+                    icon = "📨",
                     iconBgHex = "#E8F8ED",
-                    title = "微信申请",
-                    subtitle = "家长点同意",
+                    title = "远程申请",
+                    subtitle = "通知家长审批",
                     active = true
                 )
             )
@@ -226,7 +226,7 @@ object TempUnlockChoiceDialog {
                 isFocusable = true
                 setOnClickListener {
                     when (tile.id) {
-                        "WECHAT" -> Unit // 已默认展开在下方
+                        "REMOTE" -> Unit // 已默认展开在下方
                         "PARENT" -> {
                             dialog.dismiss()
                             onParentFaceOrPinUnlock()
@@ -285,23 +285,23 @@ object TempUnlockChoiceDialog {
         var btnSendRef: TextView? = null
         var tvFeedbackRef: TextView? = null
 
-        val canRequestWeChat = WeChatOfficialPushClient.canChildRequestBonus(activity)
-        if (canRequestWeChat) {
+        val canRequestRemote = WeChatOfficialPushClient.canChildRequestBonus(activity)
+        if (canRequestRemote) {
             wxCard.addView(TextView(activity).apply {
-                text = "向家长发送解锁申请"
+                text = "向家长发送远程解锁申请"
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(inkPrimary)
             })
             wxCard.addView(TextView(activity).apply {
-                text = "放行分钟数完全由家长在手机审批页决定；家长点击同意后本机将自动打开应用"
+                text = "发送后家长可在手机远程控制台、网关客户端（如 Halo）或微信中一键同意，通过后自动打开应用"
                 textSize = 11.5f
                 setTextColor(inkMuted)
                 setPadding(0, dp(3), 0, dp(12))
             })
 
             val btnSend = TextView(activity).apply {
-                text = "💬 发送微信申请"
+                text = "📨 发送远程申请"
                 gravity = Gravity.CENTER
                 textSize = 14.5f
                 typeface = Typeface.DEFAULT_BOLD
@@ -331,7 +331,7 @@ object TempUnlockChoiceDialog {
                     .apps[packageName]?.totalSec ?: 0
                 btnSend.isEnabled = false
                 btnSend.alpha = 0.65f
-                btnSend.text = "正在发送微信通知..."
+                btnSend.text = "正在发送远程申请..."
 
                 WeChatOfficialPushClient.requestBonusFromChildAsync(
                     context = activity,
@@ -346,7 +346,7 @@ object TempUnlockChoiceDialog {
                         sentRequestId = createdReq.requestId
                         btnSend.text = "⏳ 已发送，等待家长审批..."
                         tvFeedback.visibility = View.VISIBLE
-                        tvFeedback.text = "已通知家长，家长在微信卡片中选择放行时长并点「同意」后将自动为您打开应用。"
+                        tvFeedback.text = "已提交远程申请，家长在手机控制台、网关客户端或微信中点击「同意」后将自动打开应用。"
                         tvFeedback.setTextColor(Color.parseColor("#1D7A36"))
                         tvFeedback.background = GradientDrawable().apply {
                             cornerRadius = dp(10).toFloat()
@@ -355,7 +355,7 @@ object TempUnlockChoiceDialog {
                     } else {
                         btnSend.isEnabled = true
                         btnSend.alpha = 1.0f
-                        btnSend.text = "💬 发送微信申请"
+                        btnSend.text = "📨 发送远程申请"
                         tvFeedback.visibility = View.VISIBLE
                         tvFeedback.text = res.exceptionOrNull()?.message ?: "发送失败，请检查网络连接"
                         tvFeedback.setTextColor(ContextCompat.getColor(activity, R.color.apple_red))
@@ -370,20 +370,20 @@ object TempUnlockChoiceDialog {
             wxCard.addView(tvFeedback)
         } else {
             wxCard.addView(TextView(activity).apply {
-                text = "尚未绑定家长微信通知"
+                text = "尚未开启远程审批"
                 textSize = 13.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(inkPrimary)
             })
             wxCard.addView(TextView(activity).apply {
-                text = "绑定后孩子可一键发微信申请，家长在手机点一下即可远程同意放行（零服务器免费）。"
+                text = "在家长设置中开启「手机远程控制」或配置「远程通知与审批」后，孩子即可一键发起远程申请，家长任意端均可审批放行。"
                 textSize = 11.5f
                 setTextColor(inkMuted)
                 setPadding(0, dp(4), 0, dp(12))
             })
             if (onConfigureWeChat != null) {
                 wxCard.addView(TextView(activity).apply {
-                    text = "家长扫码绑定微信通知"
+                    text = "家长配置远程通知与审批"
                     gravity = Gravity.CENTER
                     textSize = 13.5f
                     typeface = Typeface.DEFAULT_BOLD
@@ -435,7 +435,7 @@ object TempUnlockChoiceDialog {
                             btnSendRef?.apply {
                                 isEnabled = true
                                 alpha = 1.0f
-                                text = "💬 重新发送微信申请"
+                                text = "📨 重新发送远程申请"
                             }
                             tvFeedbackRef?.apply {
                                 visibility = View.VISIBLE
