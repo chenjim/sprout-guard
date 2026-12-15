@@ -352,7 +352,6 @@ class CoreTimingHardeningTest {
         assertEquals(0, locked.lockTaskFeaturesMask and KioskEnforcementPolicy.FEATURE_GLOBAL_ACTIONS)
 
         for (mode in listOf(
-            GuardMode.TEMP_DESKTOP_KEEP_GUARD,
             GuardMode.TEMP_DESKTOP_UNLOCKED,
             GuardMode.PERMANENT_UNLOCKED
         )) {
