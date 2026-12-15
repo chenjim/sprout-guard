@@ -26,6 +26,7 @@ import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.audit.CrashLogStore
 import com.tjz.padguard.engine.BlockReason
+import com.tjz.padguard.engine.CompanionDependencyPolicy
 import com.tjz.padguard.engine.ForegroundPackageTracker
 import com.tjz.padguard.engine.ObservedUsageEvent
 import com.tjz.padguard.engine.TickSchedulerState
@@ -63,6 +64,9 @@ class UsageMonitorService : Service() {
     private var lastDailyReportCheckEpochSec: Long = 0L
     private var lastEnforcedBlockPkg: String? = null
     private var lastEnforcedBlockElapsedMs: Long = 0L
+    private var lastAllowedForegroundPkg: String? = null
+    private var lastAllowedForegroundLabel: String = ""
+    private var lastAllowedForegroundElapsedMs: Long = 0L
     private val updateCheckInFlight = AtomicBoolean(false)
 
     // 详尽会话追踪状态（用于每日报表与时间轴审计，支持多孩子精准分片）
@@ -94,16 +98,28 @@ class UsageMonitorService : Service() {
                     activeForegroundPkg = null
                     foregroundTracker.onScreenOff()
                     PolicyStore.get(this@UsageMonitorService).onMultiChildScreenOff(nowEl)
+                    // 临时解锁回桌面后息屏立即恢复受控锁定，彻底堵住家长忘切回青芽的免密锁屏漏洞
+                    KioskController.relockFromTemporaryDesktopOnScreenOff(this@UsageMonitorService)
                     tickScheduler.onTickStep(nowEl, isInteractive = false)
                     // 息屏后切入 5 秒低频自愈心跳而非彻底停止调度，彻底消除亮屏广播竞态导致计时永久停摆
                     scheduleIdleHeartbeat()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                    val expired = PolicyStore.get(this@UsageMonitorService)
-                        .checkMultiChildLeaseTick(SystemClock.elapsedRealtime(), isInteractive = true)
+                    val nowEl = SystemClock.elapsedRealtime()
+                    val store = PolicyStore.get(this@UsageMonitorService)
+                    val expired = store.checkMultiChildLeaseTick(nowEl, isInteractive = true)
                     if (expired) {
                         KioskController.syncEnforcementPolicies(this@UsageMonitorService)
                         sendBroadcast(Intent(ACTION_RUNTIME_STATE_TICK).setPackage(packageName))
+                    }
+                    // 亮屏/解锁二次兜底：若已处于受控锁定但系统尚未拉起 LockTask，立即拉回青芽桌面
+                    if (store.isKioskLockedMode &&
+                        !KioskController.isParentExemptNow() &&
+                        !ParentAuthSessionManager.global.isEmergencyRecoveryWindowActive(nowEl) &&
+                        !KioskController.isInLockTaskMode(this@UsageMonitorService)
+                    ) {
+                        KioskController.syncEnforcementPolicies(this@UsageMonitorService)
+                        KioskController.launchKidsLauncherFromBackground(this@UsageMonitorService)
                     }
                     startTickLoop()
                 }
@@ -356,13 +372,23 @@ class UsageMonitorService : Service() {
         val singleFocus = store.getSingleAppFocus()
         var pendingBlock: PendingImmediateBlock? = null
 
-        // 1. 先处理当前前台受控应用（包含单应用专注目标即使未事先加入 rules）
+        // 1. 先处理当前前台受控应用（包含伴生依赖归账至主应用、以及单应用专注目标即使未事先加入 rules）
+        val companionParentRule = if (fgPkg != null && rules[fgPkg]?.isCompanionDependency == true) {
+            CompanionDependencyPolicy.resolveEffectiveCompanionParent(
+                companionPkg = fgPkg,
+                preferredParentPkg = lastAllowedForegroundPkg,
+                rules = rules
+            )
+        } else {
+            null
+        }
         val fgRule = fgPkg?.let { pkg ->
-            rules[pkg] ?: if (singleFocus.active && pkg == singleFocus.packageName) {
+            companionParentRule ?: rules[pkg] ?: if (singleFocus.active && pkg == singleFocus.packageName) {
                 AppRule(packageName = pkg, appLabel = singleFocus.appLabel, allowedInLauncher = true)
             } else null
         }
-        if (fgPkg != null && fgPkg != packageName && fgRule != null) {
+        val isCompanionActiveNow = companionParentRule != null
+        if (fgPkg != null && fgPkg != packageName && fgRule != null && (fgRule.allowedInLauncher || (singleFocus.active && fgPkg == singleFocus.packageName))) {
             val (stateKey, eval) = store.evaluateApp(
                 rule = fgRule,
                 category = categoryMap[fgRule.categoryId],
@@ -392,6 +418,11 @@ class UsageMonitorService : Service() {
             if ((prevState?.cooldownUntilEpochSec ?: 0L) > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
                 needPolicyResync = true
             }
+            if (eval.isAllowedNow && !eval.justTriggeredFuse && !isCompanionActiveNow && fgRule.allowedInLauncher) {
+                lastAllowedForegroundPkg = fgRule.packageName
+                lastAllowedForegroundLabel = fgRule.appLabel.ifBlank { resolveAppLabel(fgRule.packageName, rules) }
+                lastAllowedForegroundElapsedMs = nowElapsedMs
+            }
             // 不限时网课零遮拦：isUnlimitedAndFree 时绝不弹提醒、绝不拦截
             if (!eval.isUnlimitedAndFree && eval.shouldWarnHeadsUp && eval.effectiveRemainingSec != null) {
                 issueHeadsUpWarning(fgRule.appLabel, eval.effectiveRemainingSec)
@@ -399,7 +430,7 @@ class UsageMonitorService : Service() {
             if (!eval.isAllowedNow || eval.justTriggeredFuse) {
                 needPolicyResync = true
                 pendingBlock = PendingImmediateBlock(
-                    pkg = fgPkg,
+                    pkg = fgRule.packageName,
                     appLabel = fgRule.appLabel,
                     categoryId = fgRule.categoryId,
                     categoryName = categoryMap[fgRule.categoryId]?.name ?: "未分类",
@@ -492,11 +523,7 @@ class UsageMonitorService : Service() {
             }
         }
 
-        // 5. 非白名单 / 整机停用 / 单应用专注锁定拦截
-        val systemHomePkg = KioskController.getSystemHomePackageName(this)
-        val allowSystemHomeNow = store.guardMode == GuardMode.TEMP_DESKTOP_KEEP_GUARD &&
-            (OemCompatibility.isSystemHomePackage(this, fgPkg) || (systemHomePkg != null && fgPkg == systemHomePkg))
-
+        // 5. 非白名单 / 整机停用 / 单应用专注锁定拦截（伴生依赖已在上方归属主应用评估，此处跳过重复拦截）
         val isSingleFocusTarget = singleFocus.active && fgPkg == singleFocus.packageName
         val isFrozenNow = store.isDeviceFrozenEffective(nowEpochSec)
         val clockPkg = if (!isFrozenNow) store.resolveEffectiveClockPackage(this) else null
@@ -504,7 +531,7 @@ class UsageMonitorService : Service() {
         if (pendingBlock == null &&
             fgPkg != null &&
             fgPkg != packageName &&
-            !allowSystemHomeNow &&
+            !isCompanionActiveNow &&
             !isSystemEssentialPackage(fgPkg) &&
             !inEmergencyCallNow &&
             !isSingleFocusTarget &&
@@ -517,13 +544,26 @@ class UsageMonitorService : Service() {
                 singleFocus.active -> BlockReason.SingleAppFocusOnly(singleFocus.appLabel)
                 else -> BlockReason.NotAllowlisted
             }
+            val recentSourcePkg = if (
+                reason is BlockReason.NotAllowlisted &&
+                !lastAllowedForegroundPkg.isNullOrBlank() &&
+                lastAllowedForegroundPkg != fgPkg &&
+                (nowElapsedMs - lastAllowedForegroundElapsedMs) <= 20_000L
+            ) {
+                lastAllowedForegroundPkg.orEmpty()
+            } else {
+                ""
+            }
+            val recentSourceLabel = if (recentSourcePkg.isNotBlank()) lastAllowedForegroundLabel else ""
             enforceImmediateBlock(
                 pkg = fgPkg,
                 appLabel = label,
                 categoryId = rules[fgPkg]?.categoryId ?: "",
                 categoryName = categoryMap[rules[fgPkg]?.categoryId]?.name ?: "未开放",
                 reason = reason,
-                nowElapsedMs = nowElapsedMs
+                nowElapsedMs = nowElapsedMs,
+                sourcePkg = recentSourcePkg,
+                sourceLabel = recentSourceLabel
             )
             policySyncedDuringBlock = true
             lastPolicySyncEpochSec = nowEpochSec
@@ -658,7 +698,9 @@ class UsageMonitorService : Service() {
         categoryId: String,
         categoryName: String,
         reason: BlockReason?,
-        nowElapsedMs: Long
+        nowElapsedMs: Long,
+        sourcePkg: String = "",
+        sourceLabel: String = ""
     ) {
         if (pkg == lastEnforcedBlockPkg && (nowElapsedMs - lastEnforcedBlockElapsedMs) < ENFORCE_RETRY_COOLDOWN_MS) {
             return
@@ -723,7 +765,9 @@ class UsageMonitorService : Service() {
             context = this,
             pkg = pkg,
             appLabel = appLabel,
-            reasonText = reasonText
+            reasonText = reasonText,
+            sourcePkg = sourcePkg,
+            sourceLabel = sourceLabel
         )
     }
 

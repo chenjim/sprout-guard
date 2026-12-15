@@ -36,15 +36,16 @@ import kotlin.math.abs
 enum class GuardMode {
     /** 正常受控锁定：KidsLauncher 为默认桌面 + LockTaskMode + 全部控时规则生效 */
     LOCKED,
-    /** 1. 临时回桌面（不会取消管控）：允许停留在小米原桌面，但所有控时/挂起/白名单规则继续生效 */
-    TEMP_DESKTOP_KEEP_GUARD,
-    /** 2. 临时回桌面（会解锁，下次进入 App 自动重新打开管控） */
+    /** 1. 临时回桌面（一次性解锁：息屏或下次进入本应用均自动恢复受控锁定） */
     TEMP_DESKTOP_UNLOCKED,
-    /** 3. 永久解开（带可反复切换开关，息屏或再次进入 App 均保持解开） */
+    /** 2. 永久解开（带可反复切换开关，息屏或再次进入 App 均保持解开） */
     PERMANENT_UNLOCKED;
 
     companion object {
-        fun fromName(raw: String?): GuardMode? = entries.firstOrNull { it.name == raw }
+        fun fromName(raw: String?): GuardMode? {
+            if (raw == "TEMP_DESKTOP_KEEP_GUARD") return LOCKED
+            return entries.firstOrNull { it.name == raw }
+        }
     }
 }
 
@@ -650,7 +651,7 @@ class PolicyStore private constructor(appContext: Context) {
         }
 
     val isGuardActive: Boolean
-        get() = guardMode == GuardMode.LOCKED || guardMode == GuardMode.TEMP_DESKTOP_KEEP_GUARD
+        get() = guardMode == GuardMode.LOCKED
 
     val isKioskLockedMode: Boolean
         get() = guardMode == GuardMode.LOCKED
@@ -1464,6 +1465,74 @@ class PolicyStore private constructor(appContext: Context) {
         val current = getAllRules().toMutableMap()
         current[rule.packageName] = rule
         persistRulesLocked(current.values)
+    }
+
+    /** 将指定包添加为某主应用的隐形伴生依赖（不在桌面显示图标，仅随主应用放行与计时） */
+    fun addCompanionDependency(
+        companionPkg: String,
+        companionLabel: String,
+        parentPkg: String
+    ): Boolean = synchronized(lock) {
+        val cleanComp = companionPkg.trim()
+        val cleanParent = parentPkg.trim()
+        if (cleanComp.isEmpty() || cleanParent.isEmpty() || cleanComp == cleanParent) {
+            return@synchronized false
+        }
+        val current = getAllRules().toMutableMap()
+        val parentRule = current[cleanParent]
+        if (parentRule == null || !parentRule.allowedInLauncher) {
+            return@synchronized false
+        }
+        val existing = current[cleanComp]
+        val nextParents = ((existing?.companionParentPackages ?: emptyList()) + cleanParent).distinct()
+        current[cleanComp] = if (existing != null) {
+            existing.copy(
+                appLabel = existing.appLabel.ifBlank { companionLabel.ifBlank { cleanComp } },
+                companionParentPackages = nextParents
+            )
+        } else {
+            AppRule(
+                packageName = cleanComp,
+                appLabel = companionLabel.ifBlank { cleanComp },
+                allowedInLauncher = false,
+                hiddenFromLauncher = true,
+                categoryId = parentRule.categoryId,
+                companionParentPackages = nextParents
+            )
+        }
+        persistRulesLocked(current.values)
+        true
+    }
+
+    /** 移除某个伴生依赖与指定主应用（或全部主应用）的绑定 */
+    fun removeCompanionDependency(
+        companionPkg: String,
+        parentPkg: String? = null
+    ) = synchronized(lock) {
+        val cleanComp = companionPkg.trim()
+        if (cleanComp.isEmpty()) return@synchronized
+        val current = getAllRules().toMutableMap()
+        val existing = current[cleanComp] ?: return@synchronized
+        val remaining = if (parentPkg.isNullOrBlank()) {
+            emptyList()
+        } else {
+            existing.companionParentPackages.filter { it != parentPkg.trim() }
+        }
+        if (remaining.isEmpty() && !existing.allowedInLauncher) {
+            current.remove(cleanComp)
+        } else {
+            current[cleanComp] = existing.copy(companionParentPackages = remaining)
+        }
+        persistRulesLocked(current.values)
+    }
+
+    /** 查询某个主应用当前绑定的所有伴生依赖 */
+    fun getCompanionsForParent(parentPkg: String): List<AppRule> = synchronized(lock) {
+        val cleanParent = parentPkg.trim()
+        if (cleanParent.isEmpty()) return@synchronized emptyList()
+        getAllRules().values
+            .filter { it.isCompanionDependency && cleanParent in it.companionParentPackages }
+            .sortedBy { it.appLabel }
     }
 
     fun moveAppOrderInCategory(

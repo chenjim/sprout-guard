@@ -23,7 +23,6 @@ class TempUnlockAndRemoteSecurityAuditTest {
     fun remoteGuardModePolicyBlocksPermanentUnlockEscalation() {
         assertTrue(RemoteAccessPolicy.isAllowedRemoteGuardMode(GuardMode.LOCKED))
         assertTrue(RemoteAccessPolicy.isAllowedRemoteGuardMode(GuardMode.TEMP_DESKTOP_UNLOCKED))
-        assertTrue(RemoteAccessPolicy.isAllowedRemoteGuardMode(GuardMode.TEMP_DESKTOP_KEEP_GUARD))
         assertFalse(RemoteAccessPolicy.isAllowedRemoteGuardMode(GuardMode.PERMANENT_UNLOCKED))
     }
 

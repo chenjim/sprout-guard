@@ -41,8 +41,7 @@ object RemoteAccessPolicy {
     fun isAllowedRemoteGuardMode(mode: GuardMode): Boolean {
         return when (mode) {
             GuardMode.LOCKED,
-            GuardMode.TEMP_DESKTOP_UNLOCKED,
-            GuardMode.TEMP_DESKTOP_KEEP_GUARD -> true
+            GuardMode.TEMP_DESKTOP_UNLOCKED -> true
             GuardMode.PERMANENT_UNLOCKED -> false
         }
     }
