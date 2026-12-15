@@ -32,9 +32,11 @@ class McpAuthConfirmActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var selectedTtlMin: Int = McpSessionManager.DEFAULT_TTL_MINUTES
+    private var selectedAllowLan: Boolean = true
     private var requestedClientName: String = "WorkBuddy"
 
     private lateinit var statusBadge: TextView
+    private lateinit var modeRow: LinearLayout
     private lateinit var codeCard: LinearLayout
     private lateinit var codeText: TextView
     private lateinit var countdownText: TextView
@@ -116,7 +118,7 @@ class McpAuthConfirmActivity : AppCompatActivity() {
             setTextColor(inkPrimary)
         }
         val subtitle = TextView(this).apply {
-            text = "允许电脑上的「$requestedClientName」通过本机 USB (ADB) 帮您查看应用并调整控时规则。"
+            text = "允许「$requestedClientName」通过局域网加密通道或本机 USB (ADB) 帮您查看应用并调整控时规则。"
             textSize = 14f
             setTextColor(inkMuted)
             setPadding(0, dp(8), 0, dp(14))
@@ -129,14 +131,30 @@ class McpAuthConfirmActivity : AppCompatActivity() {
         }
 
         val safetyNote = TextView(this).apply {
-            text = "• 仅监听本机回环端口 127.0.0.1:${McpSessionManager.DEFAULT_PORT}，局域网与公网不可见\n" +
+            text = "• 局域网模式仅允许私网/Tailscale IP，且强制 ECDH + 6 位码 PSK 端到端加密（6 位码不明文上网）\n" +
                 "• 绝不开放永久解控、修改家长密码、清除人脸或解除 Device Owner\n" +
                 "• 每次 AI 修改前自动保存快照，随时可一键撤销，到期自动断开"
             textSize = 12.5f
             setTextColor(inkMuted)
             setLineSpacing(dp(4).toFloat(), 1f)
-            setPadding(0, dp(14), 0, dp(16))
+            setPadding(0, dp(14), 0, dp(14))
         }
+
+        val modeLabel = TextView(this).apply {
+            text = "连接方式"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(inkPrimary)
+            setPadding(0, 0, 0, dp(8))
+        }
+        modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+        renderModeChips()
 
         val ttlLabel = TextView(this).apply {
             text = "本次授权有效期"
@@ -254,6 +272,8 @@ class McpAuthConfirmActivity : AppCompatActivity() {
         card.addView(subtitle)
         card.addView(statusBadge)
         card.addView(safetyNote)
+        card.addView(modeLabel)
+        card.addView(modeRow)
         card.addView(ttlLabel)
         card.addView(ttlRow)
         card.addView(codeCard)
@@ -264,6 +284,39 @@ class McpAuthConfirmActivity : AppCompatActivity() {
         container.addView(card)
         scroll.addView(container)
         setContentView(scroll)
+    }
+
+    private fun renderModeChips() {
+        modeRow.removeAllViews()
+        val options = listOf(true to "局域网加密（推荐）", false to "仅 USB 本机")
+        val brandBlue = ContextCompat.getColor(this, R.color.brand_primary)
+        val bgPage = ContextCompat.getColor(this, R.color.bg_canvas)
+        val inkPrimary = ContextCompat.getColor(this, R.color.ink_primary)
+
+        for ((idx, pair) in options.withIndex()) {
+            val (lanFlag, label) = pair
+            val selected = lanFlag == selectedAllowLan
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (selected) 0xFFFFFFFF.toInt() else inkPrimary)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(if (selected) brandBlue else bgPage)
+                }
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) marginStart = dp(8)
+                }
+                setOnClickListener {
+                    selectedAllowLan = lanFlag
+                    renderModeChips()
+                }
+            }
+            modeRow.addView(chip)
+        }
     }
 
     private fun renderTtlChips() {
@@ -350,20 +403,32 @@ class McpAuthConfirmActivity : AppCompatActivity() {
         val info = McpLocalServer.startAuthorizedPairing(
             context = this,
             clientName = requestedClientName,
-            ttlMinutes = selectedTtlMin
+            ttlMinutes = selectedTtlMin,
+            allowLan = selectedAllowLan
         )
         if (info == null) {
-            Toast.makeText(this, "无法启动本地端口 127.0.0.1:${McpSessionManager.DEFAULT_PORT}，请稍后重试", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "无法启动 AI 授权端口 ${McpSessionManager.DEFAULT_PORT}，请稍后重试", Toast.LENGTH_LONG).show()
             return
         }
+        val modeDesc = if (selectedAllowLan) "局域网加密 :${McpSessionManager.DEFAULT_PORT}" else "仅本机 127.0.0.1:${McpSessionManager.DEFAULT_PORT}"
         AuditLogStore.get(this).logEvent(
             AuditEventType.POLICY_CHANGE,
-            "开启 AI 助手本地托管授权（${info.clientName}）",
-            "仅本机 127.0.0.1:${McpSessionManager.DEFAULT_PORT}，有效期 $selectedTtlMin 分钟"
+            "开启 AI 助手托管授权（${info.clientName}）",
+            "$modeDesc，有效期 $selectedTtlMin 分钟"
         )
         refreshUiState()
         handler.removeCallbacks(refreshRunnable)
         handler.postDelayed(refreshRunnable, 1000L)
+    }
+
+    private fun currentEndpointLabel(allowLan: Boolean): String {
+        if (!allowLan) return "http://127.0.0.1:${McpSessionManager.DEFAULT_PORT}"
+        val ip = com.tjz.padguard.remote.LanRemoteServer.listLocalAccessIps().firstOrNull()?.second
+        return if (!ip.isNullOrBlank()) {
+            "http://$ip:${McpSessionManager.DEFAULT_PORT}"
+        } else {
+            "局域网端口 :${McpSessionManager.DEFAULT_PORT}（请检查 Wi-Fi）"
+        }
     }
 
     private fun refreshUiState() {
@@ -383,7 +448,8 @@ class McpAuthConfirmActivity : AppCompatActivity() {
                 revokeBtn.visibility = View.GONE
             }
             McpSessionManager.SessionState.AWAITING_PAIR -> {
-                statusBadge.text = "● 等待「${st.clientName}」输入配对码"
+                val modeTag = if (st.allowLan) "局域网加密" else "USB 本机"
+                statusBadge.text = "● 等待「${st.clientName}」配对（$modeTag）"
                 statusBadge.setTextColor(brandBlue)
                 statusBadge.background = GradientDrawable().apply {
                     cornerRadius = dp(10).toFloat()
@@ -392,21 +458,22 @@ class McpAuthConfirmActivity : AppCompatActivity() {
                 codeCard.visibility = View.VISIBLE
                 val raw = st.pairingCode
                 codeText.text = if (raw.length == 6) "${raw.substring(0, 3)} ${raw.substring(3)}" else raw
-                countdownText.text = "端口 127.0.0.1:${McpSessionManager.DEFAULT_PORT} · 剩余 ${formatRemain(st.remainingSec)}"
+                countdownText.text = "${currentEndpointLabel(st.allowLan)} · 剩余 ${formatRemain(st.remainingSec)}"
                 primaryBtn.visibility = View.VISIBLE
                 primaryBtn.text = "重新生成新配对码"
                 revokeBtn.visibility = View.VISIBLE
             }
             McpSessionManager.SessionState.AUTHORIZED -> {
-                statusBadge.text = "● 已授权连接：${st.clientName}"
+                val modeTag = if (st.allowLan) "局域网加密" else "USB 本机"
+                statusBadge.text = "● 已授权连接：${st.clientName}（$modeTag）"
                 statusBadge.setTextColor(0xFF166534.toInt())
                 statusBadge.background = GradientDrawable().apply {
                     cornerRadius = dp(10).toFloat()
                     setColor(0xFFDCFCE7.toInt())
                 }
                 codeCard.visibility = View.VISIBLE
-                codeText.text = "已连接"
-                countdownText.text = "AI 正在安全托管中 · 剩余 ${formatRemain(st.remainingSec)}（已留存 ${st.snapshotCount} 份回滚快照）"
+                codeText.text = "已加密连接"
+                countdownText.text = "${currentEndpointLabel(st.allowLan)} · 剩余 ${formatRemain(st.remainingSec)}（已留存 ${st.snapshotCount} 份回滚快照）"
                 primaryBtn.visibility = View.GONE
                 revokeBtn.visibility = View.VISIBLE
             }
