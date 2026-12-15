@@ -77,6 +77,58 @@ class McpSessionAndSecurityTest {
         assertTrue(McpSessionManager.isLoopbackAddress("::1"))
         assertFalse(McpSessionManager.isLoopbackAddress("192.168.1.10"))
         assertFalse(McpSessionManager.isLoopbackAddress("0.0.0.0"))
+
+        assertTrue(McpSessionManager.isAllowedRemoteAddress("127.0.0.1", allowLan = false))
+        assertFalse(McpSessionManager.isAllowedRemoteAddress("192.168.1.10", allowLan = false))
+        assertTrue(McpSessionManager.isAllowedRemoteAddress("192.168.1.10", allowLan = true))
+        assertTrue(McpSessionManager.isAllowedRemoteAddress("100.64.1.20", allowLan = true))
+        assertFalse(McpSessionManager.isAllowedRemoteAddress("8.8.8.8", allowLan = true))
+    }
+
+    @Test
+    fun lanEcdhPairingAndEncryptedRpcRoundTripWithReplayGuard() {
+        val mgr = McpSessionManager()
+        val t0 = 4_000_000L
+        val info = mgr.startPairing(clientName = "Codex", ttlMinutes = 30, nowMs = t0, allowLan = true)
+        assertTrue(info.allowLan)
+
+        val (cliKp, cliPubB64) = HookLinkCrypto.generateP256KeyPair()
+        val nonce = "0123456789abcdef0123456789abcdef"
+        val badProof = HookLinkCrypto.computeClaimProof("000000", nonce, cliPubB64, McpSessionManager.AI_E2EE_APP_ID, McpSessionManager.AI_E2EE_DEV_ID)
+        val failRes = mgr.exchangeLanEcdhPairing(cliPubB64, nonce, badProof, nowMs = t0 + 500L)
+        assertTrue(failRes is McpSessionManager.LanEcdhResult.Failed)
+
+        val goodProof = HookLinkCrypto.computeClaimProof(info.pairingCode, nonce, cliPubB64, McpSessionManager.AI_E2EE_APP_ID, McpSessionManager.AI_E2EE_DEV_ID)
+        val okRes = mgr.exchangeLanEcdhPairing(cliPubB64, nonce, goodProof, nowMs = t0 + 1000L)
+        assertTrue(okRes is McpSessionManager.LanEcdhResult.Success)
+        val paired = okRes as McpSessionManager.LanEcdhResult.Success
+
+        val (clientKey, _) = HookLinkCrypto.derivePairingMaterial(
+            myKp = cliKp,
+            peerPubB64 = paired.serverPubB64,
+            pairId = paired.sessionId,
+            clientPubB64 = cliPubB64,
+            gatewayPubB64 = paired.serverPubB64,
+            appId = McpSessionManager.AI_E2EE_APP_ID,
+            deviceId = McpSessionManager.AI_E2EE_DEV_ID,
+            claimToken = info.pairingCode
+        )
+
+        val ctxId = "${McpSessionManager.AI_E2EE_CTX_PREFIX}${paired.sessionId}"
+        val reqId = "req_lan_01"
+        val seq = t0 + 2000L
+        val reqEnv = LanRemoteCrypto.encryptV2(clientKey, LanRemoteCrypto.DIR_C2S, ctxId, reqId, seq, """{"action":"list_tools"}""")
+
+        val dec = mgr.decryptLanRpcRequest(paired.sessionId, reqEnv, nowMs = seq)
+        assertNotNull(dec)
+        assertEquals("""{"action":"list_tools"}""", dec!!.first)
+
+        // Replay of the same reqId must be rejected
+        assertNull(mgr.decryptLanRpcRequest(paired.sessionId, reqEnv, nowMs = seq + 100L))
+
+        val respEnv = mgr.encryptLanRpcResponse(paired.sessionId, dec.second, reqId, seq, """{"ok":true}""")
+        val respPlain = LanRemoteCrypto.decryptV2(clientKey, LanRemoteCrypto.DIR_S2C, ctxId, respEnv, reqId, seq)
+        assertEquals("""{"ok":true}""", respPlain)
     }
 
     @Test

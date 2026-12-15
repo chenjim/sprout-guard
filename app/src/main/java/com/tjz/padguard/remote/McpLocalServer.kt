@@ -39,11 +39,16 @@ class McpLocalServer(
     private var serverSocket: ServerSocket? = null
     private var workerPool: ExecutorService? = null
     private var acceptThread: Thread? = null
+    @Volatile
+    private var lanModeEnabled: Boolean = false
 
     fun isRunning(): Boolean = running.get()
 
-    fun start(port: Int = McpSessionManager.DEFAULT_PORT): Boolean {
+    fun isLanMode(): Boolean = lanModeEnabled
+
+    fun start(port: Int = McpSessionManager.DEFAULT_PORT, allowLan: Boolean = false): Boolean {
         if (!running.compareAndSet(false, true)) return true
+        lanModeEnabled = allowLan
         val threadSeq = AtomicInteger(1)
         val factory = ThreadFactory { r ->
             Thread(r, "SproutGuard-McpWorker-${threadSeq.getAndIncrement()}").apply { isDaemon = true }
@@ -58,15 +63,18 @@ class McpLocalServer(
         )
         workerPool = pool
         return try {
-            val loopback = InetAddress.getByName("127.0.0.1")
-            val ss = ServerSocket(port, 16, loopback)
+            val ss = if (allowLan) {
+                ServerSocket(port, 16)
+            } else {
+                ServerSocket(port, 16, InetAddress.getByName("127.0.0.1"))
+            }
             serverSocket = ss
             acceptThread = Thread {
                 runCatching {
                     while (running.get() && !ss.isClosed) {
                         val client = runCatching { ss.accept() }.getOrNull() ?: break
                         val remoteIp = client.inetAddress?.hostAddress
-                        if (!McpSessionManager.isLoopbackAddress(remoteIp)) {
+                        if (!McpSessionManager.isAllowedRemoteAddress(remoteIp, lanModeEnabled)) {
                             runCatching { client.close() }
                             continue
                         }
@@ -140,8 +148,10 @@ class McpLocalServer(
                 return
             }
 
+            val isLoopback = McpSessionManager.isLoopbackAddress(s.inetAddress?.hostAddress)
             val bearer = extractBearer(headers["authorization"])
             val mcpSid = headers["mcp-session-id"].orEmpty().trim()
+            val aiSid = headers["x-ai-session"].orEmpty().trim()
 
             when {
                 method == "GET" && path == "/health" -> {
@@ -154,8 +164,96 @@ class McpLocalServer(
                         put("state", st.state.name)
                         put("clientName", st.clientName)
                         put("remainingSec", st.remainingSec)
+                        put("allowLan", st.allowLan)
+                        put("e2eeRequired", !isLoopback)
                     }.toString()
                     writeHttp(s, "200 OK", "application/json; charset=utf-8", resp)
+                }
+                method == "POST" && path == "/api/pair-e2ee" -> {
+                    val req = runCatching { JSONObject(bodyStr) }.getOrNull()
+                    if (req == null) {
+                        writeHttp(s, "400 Bad Request", "application/json; charset=utf-8", """{"ok":false,"error":"JSON 格式错误"}""")
+                        return
+                    }
+                    val clientPub = req.optString("clientPub", "")
+                    val clientNonce = req.optString("clientNonce", "")
+                    val claimProof = req.optString("claimProof", "")
+                    val resp = when (val res = sessionManager.exchangeLanEcdhPairing(clientPub, clientNonce, claimProof)) {
+                        is McpSessionManager.LanEcdhResult.Success -> {
+                            AuditLogStore.get(appContext).logEvent(
+                                AuditEventType.POLICY_CHANGE,
+                                "AI 助手加密配对成功（${res.clientName}）",
+                                "已通过 ECDH P-256 + 6 位码 PSK 建立应用层端到端加密会话"
+                            )
+                            JSONObject().apply {
+                                put("ok", true)
+                                put("sessionId", res.sessionId)
+                                put("serverPub", res.serverPubB64)
+                                put("clientName", res.clientName)
+                                put("expiresAtMs", res.expiresAtMs)
+                                put("instructions", MCP_INSTRUCTIONS)
+                            }.toString()
+                        }
+                        is McpSessionManager.LanEcdhResult.Failed -> {
+                            if (res.revoked) stop()
+                            JSONObject().apply {
+                                put("ok", false)
+                                put("error", res.reason)
+                                put("remainingAttempts", res.remainingAttempts)
+                            }.toString()
+                        }
+                    }
+                    writeHttp(s, "200 OK", "application/json; charset=utf-8", resp)
+                }
+                method == "POST" && path == "/api/rpc-e2ee" -> {
+                    val env = LanRemoteCrypto.EnvelopeV2.fromJsonString(bodyStr)
+                    if (env == null || aiSid.isEmpty()) {
+                        writeHttp(s, "400 Bad Request", "application/json; charset=utf-8", """{"ok":false,"error":"缺少有效的加密信封或 X-AI-Session 头"}""")
+                        return
+                    }
+                    val decrypted = sessionManager.decryptLanRpcRequest(aiSid, env)
+                    if (decrypted == null) {
+                        writeHttp(s, "401 Unauthorized", "application/json; charset=utf-8", """{"ok":false,"error":"密文验签失败、重放拦截或会话已过期"}""")
+                        return
+                    }
+                    val (plainJsonStr, sessionKey) = decrypted
+                    val req = runCatching { JSONObject(plainJsonStr) }.getOrNull()
+                    val plainResp = if (req == null) {
+                        JSONObject().put("ok", false).put("error", "明文 JSON 格式错误")
+                    } else {
+                        when (req.optString("action", "").trim()) {
+                            "list_tools" -> JSONObject().apply {
+                                put("ok", true)
+                                put("instructions", MCP_INSTRUCTIONS)
+                                put("tools", McpToolExecutor.listToolDefinitions())
+                            }
+                            "call_tool" -> {
+                                val toolName = req.optString("name", "").trim()
+                                val toolArgs = req.optJSONObject("arguments") ?: JSONObject()
+                                McpToolExecutor.executeTool(appContext, toolName, toolArgs, sessionManager)
+                            }
+                            else -> JSONObject().put("ok", false).put("error", "不支持的操作，请使用 list_tools 或 call_tool")
+                        }
+                    }
+                    val respEnv = sessionManager.encryptLanRpcResponse(
+                        sessionId = aiSid,
+                        key = sessionKey,
+                        reqId = env.reqId,
+                        seq = env.seq,
+                        plaintextUtf8 = plainResp.toString()
+                    )
+                    val wrapper = JSONObject().apply {
+                        put("ok", true)
+                        put("envelope", respEnv.toJson())
+                    }.toString()
+                    writeHttp(s, "200 OK", "application/json; charset=utf-8", wrapper)
+                }
+                !isLoopback -> {
+                    val err = JSONObject().apply {
+                        put("ok", false)
+                        put("error", "局域网接入禁止明文接口，请使用 POST /api/pair-e2ee 加密握手并调用 POST /api/rpc-e2ee")
+                    }.toString()
+                    writeHttp(s, "403 Forbidden", "application/json; charset=utf-8", err)
                 }
                 method == "POST" && path == "/api/authorize" -> {
                     val req = runCatching { JSONObject(bodyStr) }.getOrNull()
@@ -526,16 +624,21 @@ class McpLocalServer(
         fun startAuthorizedPairing(
             context: Context,
             clientName: String = "WorkBuddy",
-            ttlMinutes: Int = McpSessionManager.DEFAULT_TTL_MINUTES
+            ttlMinutes: Int = McpSessionManager.DEFAULT_TTL_MINUTES,
+            allowLan: Boolean = false
         ): McpSessionManager.PairingInfo? {
             val appCtx = context.applicationContext
-            val info = McpSessionManager.global.startPairing(clientName, ttlMinutes)
+            val info = McpSessionManager.global.startPairing(clientName, ttlMinutes, allowLan = allowLan)
             val current = activeServer
             if (current != null && current.isRunning()) {
-                return info
+                if (current.isLanMode() == allowLan) {
+                    return info
+                }
+                runCatching { current.stop() }
+                activeServer = null
             }
             val server = McpLocalServer(appCtx, McpSessionManager.global)
-            if (!server.start(McpSessionManager.DEFAULT_PORT)) {
+            if (!server.start(McpSessionManager.DEFAULT_PORT, allowLan = allowLan)) {
                 McpSessionManager.global.revoke()
                 return null
             }
