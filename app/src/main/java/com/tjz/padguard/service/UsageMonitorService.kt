@@ -78,6 +78,8 @@ class UsageMonitorService : Service() {
     private var trackedSessionChildName: String = ""
     private var trackedSessionStartEpochSec: Long = 0L
     private var trackedSessionDurationSec: Int = 0
+    @Volatile
+    private var liveSessionSnapshot: ActiveSessionSnapshot? = null
     private var lastBlockedLogKey: String = ""
     private var lastBlockedLogEpochSec: Long = 0L
 
@@ -654,12 +656,22 @@ class UsageMonitorService : Service() {
                             )
                         }
                     }
+                    val ignoredUsagePkgs = buildSet {
+                        addAll(ForegroundPackageTracker.DEFAULT_IGNORED_USAGE_PACKAGES)
+                        observed.forEach { ev ->
+                            val p = ev.packageName?.trim().orEmpty()
+                            if (p.isNotEmpty() && p != packageName && isSystemEssentialPackage(p)) {
+                                add(p)
+                            }
+                        }
+                    }
                     foregroundTracker.onUsageEventsBatch(
                         events = observed,
                         nowWallMs = nowWallMs,
                         nowElapsedMs = nowElapsedMs,
                         isInteractive = isInteractive,
-                        isKeyguardLocked = isKeyguardLocked
+                        isKeyguardLocked = isKeyguardLocked,
+                        ignoredPackages = ignoredUsagePkgs
                     )
                 }
             }
@@ -804,6 +816,11 @@ class UsageMonitorService : Service() {
                 if (curChildName.isNotBlank()) {
                     trackedSessionChildName = curChildName
                 }
+                liveSessionSnapshot = ActiveSessionSnapshot(
+                    packageName = fgPkg,
+                    durationSec = trackedSessionDurationSec,
+                    childId = curChildId
+                )
             }
             return
         }
@@ -823,6 +840,11 @@ class UsageMonitorService : Service() {
         trackedSessionChildName = curChildName
         trackedSessionStartEpochSec = nowEpochSec
         trackedSessionDurationSec = deltaSec.coerceAtLeast(1)
+        liveSessionSnapshot = ActiveSessionSnapshot(
+            packageName = pkg,
+            durationSec = trackedSessionDurationSec,
+            childId = curChildId
+        )
 
         AuditLogStore.get(this).recordAppLaunch(
             packageName = pkg,
@@ -850,6 +872,7 @@ class UsageMonitorService : Service() {
         trackedSessionStartEpochSec = 0L
         trackedSessionChildId = ""
         trackedSessionChildName = ""
+        liveSessionSnapshot = null
 
         if (dur > 0) {
             AuditLogStore.get(this).recordAppSessionEnd(
@@ -858,7 +881,7 @@ class UsageMonitorService : Service() {
                 categoryId = catId,
                 categoryName = catName,
                 startEpochSec = start,
-                endEpochSec = maxOf(endEpochSec, start + dur),
+                endEpochSec = maxOf(endEpochSec, start),
                 durationSec = dur,
                 childId = childId,
                 childName = childName
@@ -974,12 +997,22 @@ class UsageMonitorService : Service() {
             }
         }
 
+        data class ActiveSessionSnapshot(
+            val packageName: String,
+            val durationSec: Int,
+            val childId: String
+        )
+
+        fun currentActiveSessionSnapshot(): ActiveSessionSnapshot? = activeInstance?.liveSessionSnapshot
+
         fun notifyAccessibilityWindowChanged(
             pkg: String?,
             className: String?,
             ownPackage: String,
             activeImePkg: String?,
-            isImeSystemOrNoLauncher: Boolean
+            isImeSystemOrNoLauncher: Boolean,
+            isInputMethodWindow: Boolean = false,
+            isRegisteredActivity: Boolean? = null
         ) {
             activeInstance?.foregroundTracker?.onAccessibilityWindowChanged(
                 pkg = pkg,
@@ -987,7 +1020,9 @@ class UsageMonitorService : Service() {
                 ownPackage = ownPackage,
                 activeImePkg = activeImePkg,
                 isImeSystemOrNoLauncher = isImeSystemOrNoLauncher,
-                nowElapsedMs = SystemClock.elapsedRealtime()
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                isInputMethodWindow = isInputMethodWindow,
+                isRegisteredActivity = isRegisteredActivity
             )
         }
 

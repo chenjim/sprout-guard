@@ -135,7 +135,8 @@ class ForegroundPackageTracker {
         nowWallMs: Long,
         nowElapsedMs: Long,
         isInteractive: Boolean,
-        isKeyguardLocked: Boolean
+        isKeyguardLocked: Boolean,
+        ignoredPackages: Set<String> = DEFAULT_IGNORED_USAGE_PACKAGES
     ) {
         if (lastUsageEventWallMs > nowWallMs + WALL_CLOCK_SKEW_TOLERANCE_MS) {
             lastUsageEventWallMs = 0L
@@ -154,7 +155,7 @@ class ForegroundPackageTracker {
             when (ev.kind) {
                 UsageEventKind.ACTIVITY_RESUMED -> {
                     val pkg = ev.packageName?.trim().orEmpty()
-                    if (pkg.isNotEmpty() && ev.eventTimeWallMs >= latestResumedWallMs) {
+                    if (pkg.isNotEmpty() && pkg !in ignoredPackages && ev.eventTimeWallMs >= latestResumedWallMs) {
                         latestResumedPkg = pkg
                         latestResumedWallMs = ev.eventTimeWallMs
                     }
@@ -206,7 +207,9 @@ class ForegroundPackageTracker {
         ownPackage: String,
         activeImePkg: String?,
         isImeSystemOrNoLauncher: Boolean,
-        nowElapsedMs: Long
+        nowElapsedMs: Long,
+        isInputMethodWindow: Boolean = false,
+        isRegisteredActivity: Boolean? = null
     ): Boolean {
         val cleanPkg = pkg?.trim().orEmpty()
         if (cleanPkg.isEmpty()) return false
@@ -215,7 +218,9 @@ class ForegroundPackageTracker {
                 className = className,
                 ownPackage = ownPackage,
                 activeImePkg = activeImePkg,
-                isImeSystemOrNoLauncher = isImeSystemOrNoLauncher
+                isImeSystemOrNoLauncher = isImeSystemOrNoLauncher,
+                isInputMethodWindow = isInputMethodWindow,
+                isRegisteredActivity = isRegisteredActivity
             )
         ) {
             return false
@@ -308,6 +313,20 @@ class ForegroundPackageTracker {
         const val LAUNCH_HINT_TTL_MS: Long = 4_000L
         const val WALL_CLOCK_SKEW_TOLERANCE_MS: Long = 5_000L
 
+        val DEFAULT_IGNORED_USAGE_PACKAGES: Set<String> = setOf(
+            "android",
+            "com.android.systemui",
+            "miui.systemui.plugin",
+            "com.miui.securityinputmethod",
+            "com.miui.screenshot"
+        )
+
+        /** 展示层分钟数四舍五入（避免 1分55秒 被整除截断为 1分） */
+        fun toRoundedUsageMinutes(seconds: Int): Int {
+            val safe = seconds.coerceAtLeast(0)
+            return (safe + 30) / 60
+        }
+
         /**
          * 过滤瞬态系统/悬浮窗口，避免误将 Toast、音量条、通知栏、软键盘或本应用边缘手势条当成前台应用切换。
          */
@@ -316,10 +335,13 @@ class ForegroundPackageTracker {
             className: String?,
             ownPackage: String,
             activeImePkg: String?,
-            isImeSystemOrNoLauncher: Boolean
+            isImeSystemOrNoLauncher: Boolean,
+            isInputMethodWindow: Boolean = false,
+            isRegisteredActivity: Boolean? = null
         ): Boolean {
             val cleanPkg = pkg.trim()
             if (cleanPkg.isEmpty()) return true
+            if (isInputMethodWindow) return true
             if (cleanPkg == "android" || cleanPkg == "com.android.systemui") return true
 
             val cls = className?.trim().orEmpty()
@@ -332,8 +354,32 @@ class ForegroundPackageTracker {
                 }
             }
 
-            // 忽略软键盘窗口（若为带独立桌面入口的非系统第三方输入法主界面，则仍放行追踪以便管控拦截）
-            if (!activeImePkg.isNullOrBlank() && cleanPkg == activeImePkg && isImeSystemOrNoLauncher) {
+            // 忽略软键盘与输入法悬浮窗（带独立桌面入口的第三方默认输入法如豆包输入法，仅放行其真实注册的独立 Activity）
+            if (!activeImePkg.isNullOrBlank() && cleanPkg == activeImePkg) {
+                if (isImeSystemOrNoLauncher) return true
+                if (isRegisteredActivity == false) return true
+                if (isRegisteredActivity == null && isLikelyTransientImeClassName(cls)) return true
+            }
+            return false
+        }
+
+        internal fun isLikelyTransientImeClassName(className: String): Boolean {
+            if (className.isEmpty()) return true
+            val lower = className.lowercase()
+            if (lower.contains("softinput") ||
+                lower.contains("inputmethod") ||
+                lower.contains("keyboard") ||
+                lower.contains("popupwindow") ||
+                lower.contains("toast")
+            ) {
+                return true
+            }
+            if ((lower.startsWith("android.widget.") ||
+                    lower.startsWith("android.view.") ||
+                    lower.startsWith("android.inputmethodservice.") ||
+                    lower.startsWith("androidx.")) &&
+                !lower.endsWith("activity")
+            ) {
                 return true
             }
             return false

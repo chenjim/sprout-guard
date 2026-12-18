@@ -4,10 +4,12 @@ import android.content.Context
 import android.os.Build
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
+import com.tjz.padguard.engine.ForegroundPackageTracker
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.policy.GuardMode
 import com.tjz.padguard.policy.PolicyStore
 import com.tjz.padguard.policy.SpecialScenario
+import com.tjz.padguard.service.UsageMonitorService
 import com.tjz.padguard.updater.SilentApkUpdater
 import org.json.JSONArray
 import org.json.JSONObject
@@ -59,6 +61,8 @@ object RemoteRpcEngine {
         val todayKey = today.toString()
 
         val report = auditStore.getDailyReport(todayKey)
+        val liveSession = UsageMonitorService.currentActiveSessionSnapshot()
+        val liveExtraSec = liveSession?.durationSec?.coerceAtLeast(0) ?: 0
         val (verCode, verName) = SilentApkUpdater(context).localVersionInfo()
         val tier = KioskController.resolveProtectionTier(context)
         val singleFocus = store.getSingleAppFocus()
@@ -90,12 +94,15 @@ object RemoteRpcEngine {
                 isForegroundTick = false,
                 deltaSec = 0
             )
+            val auditAppSec = (report.apps[rule.packageName]?.totalSec ?: 0) +
+                if (liveSession != null && liveSession.packageName == rule.packageName) liveSession.durationSec else 0
+            val displayedUsedSec = maxOf(eval.updatedState.todayUsedSec, auditAppSec)
             appsArr.put(JSONObject().apply {
                 put("packageName", rule.packageName)
                 put("label", rule.appLabel)
                 put("categoryName", cat?.name ?: "未分类")
                 put("allowedNow", eval.isAllowedNow)
-                put("todayUsedMin", eval.updatedState.todayUsedSec / 60)
+                put("todayUsedMin", ForegroundPackageTracker.toRoundedUsageMinutes(displayedUsedSec))
                 put("remainMin", eval.effectiveRemainingSec?.let { (it + 59) / 60 } ?: -1)
                 put("defaultBonusMin", (eff.singleSessionLimitSec / 60).takeIf { it > 0 } ?: 15)
                 put("dailyQuotaMin", eff.dailyQuotaSec / 60)
@@ -149,25 +156,34 @@ object RemoteRpcEngine {
                             today = today,
                             minuteOfDay = minuteOfDay
                         )
+                        val childAuditAppSec = (report.childApps[profile.id]?.get(r.packageName)?.totalSec ?: 0) +
+                            if (liveSession != null && liveSession.packageName == r.packageName && liveSession.childId == profile.id) {
+                                liveSession.durationSec
+                            } else {
+                                0
+                            }
+                        val childDisplayedUsedSec = maxOf(eval.updatedState.todayUsedSec, childAuditAppSec)
                         childAppsArr.put(JSONObject().apply {
                             put("packageName", r.packageName)
                             put("label", r.appLabel)
                             put("categoryName", cat?.name ?: "未分类")
                             put("allowedNow", eval.isAllowedNow)
-                            put("todayUsedMin", eval.updatedState.todayUsedSec / 60)
+                            put("todayUsedMin", ForegroundPackageTracker.toRoundedUsageMinutes(childDisplayedUsedSec))
                             put("remainMin", eval.effectiveRemainingSec?.let { (it + 59) / 60 } ?: -1)
                             put("defaultBonusMin", (eff.singleSessionLimitSec / 60).takeIf { it > 0 } ?: 15)
                             put("dailyQuotaMin", eff.dailyQuotaSec / 60)
                         })
                     }
                 }
+                val childLiveSec = if (liveSession != null && liveSession.childId == profile.id) liveSession.durationSec else 0
+                val childTotalSec = (summary?.totalUsageSec ?: 0) + childLiveSec
                 childrenArr.put(JSONObject().apply {
                     put("id", profile.id)
                     put("name", profile.name)
                     put("isActive", activeChild?.id == profile.id)
                     put("renewalRequired", activeChild?.id == profile.id && store.isChildFaceRenewalRequired())
-                    put("todayUsageText", auditStore.formatDurationDetail(summary?.totalUsageSec ?: 0))
-                    put("todayUsedMin", (summary?.totalUsageSec ?: 0) / 60)
+                    put("todayUsageText", auditStore.formatDurationDetail(childTotalSec))
+                    put("todayUsedMin", ForegroundPackageTracker.toRoundedUsageMinutes(childTotalSec))
                     put("todayLaunches", summary?.totalLaunches ?: 0)
                     put("todayBlocks", summary?.totalBlocks ?: 0)
                     put("policyNote", policyNote)
@@ -232,7 +248,7 @@ object RemoteRpcEngine {
                 }
             }
             put("pendingBonusRequests", pendingArr)
-            put("todayUsageText", auditStore.formatDurationDetail(report.totalUsageSec))
+            put("todayUsageText", auditStore.formatDurationDetail(report.totalUsageSec + liveExtraSec))
             put("todayLaunches", report.totalLaunches)
             put("todayBlocks", report.totalBlocks)
             put("apps", appsArr)

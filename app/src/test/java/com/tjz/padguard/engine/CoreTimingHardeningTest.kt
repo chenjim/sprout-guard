@@ -603,4 +603,145 @@ class CoreTimingHardeningTest {
         )
         assertEquals(849, merged.mergedStates["com.xingin.xhs"]!!.bonusRemainingSec)
     }
+
+    @Test
+    fun foregroundTracker_filtersThirdPartyLauncherImeOverlaysButStillTracksStandaloneImeActivity() {
+        val tracker = ForegroundPackageTracker()
+        val ownPkg = "com.tjz.padguard"
+        val wechatPkg = "com.tencent.mm"
+        val doubaoImePkg = "com.bytedance.android.doubaoime"
+
+        // 正在使用微信
+        assertTrue(
+            tracker.onAccessibilityWindowChanged(
+                pkg = wechatPkg,
+                className = "com.tencent.mm.ui.LauncherUI",
+                ownPackage = ownPkg,
+                activeImePkg = doubaoImePkg,
+                isImeSystemOrNoLauncher = false,
+                nowElapsedMs = 10_000L
+            )
+        )
+
+        // 豆包输入法（第三方且带桌面入口）弹出软键盘、候选条或语音浮窗：均应被过滤，绝不切碎微信会话
+        assertFalse(
+            tracker.onAccessibilityWindowChanged(
+                pkg = doubaoImePkg,
+                className = "android.inputmethodservice.SoftInputWindow",
+                ownPackage = ownPkg,
+                activeImePkg = doubaoImePkg,
+                isImeSystemOrNoLauncher = false,
+                nowElapsedMs = 11_000L,
+                isInputMethodWindow = true,
+                isRegisteredActivity = false
+            )
+        )
+        assertFalse(
+            tracker.onAccessibilityWindowChanged(
+                pkg = doubaoImePkg,
+                className = "android.widget.PopupWindow\$PopupDecorView",
+                ownPackage = ownPkg,
+                activeImePkg = doubaoImePkg,
+                isImeSystemOrNoLauncher = false,
+                nowElapsedMs = 11_500L,
+                isInputMethodWindow = false,
+                isRegisteredActivity = false
+            )
+        )
+        assertFalse(
+            tracker.onAccessibilityWindowChanged(
+                pkg = doubaoImePkg,
+                className = "com.bytedance.android.doubaoime.voice.VoiceFloatingPanel",
+                ownPackage = ownPkg,
+                activeImePkg = doubaoImePkg,
+                isImeSystemOrNoLauncher = false,
+                nowElapsedMs = 12_000L,
+                isInputMethodWindow = false,
+                isRegisteredActivity = false
+            )
+        )
+        assertEquals(
+            wechatPkg,
+            tracker.resolveCurrentForeground(ownPkg, nowElapsedMs = 12_100L, isInteractive = true, isKeyguardLocked = false)
+        )
+
+        // 若孩子真正点开豆包输入法的独立主界面 Activity，仍须放行追踪以便管控拦截
+        assertTrue(
+            tracker.onAccessibilityWindowChanged(
+                pkg = doubaoImePkg,
+                className = "com.bytedance.android.doubaoime.MainActivity",
+                ownPackage = ownPkg,
+                activeImePkg = doubaoImePkg,
+                isImeSystemOrNoLauncher = false,
+                nowElapsedMs = 13_000L,
+                isInputMethodWindow = false,
+                isRegisteredActivity = true
+            )
+        )
+        assertEquals(
+            doubaoImePkg,
+            tracker.resolveCurrentForeground(ownPkg, nowElapsedMs = 13_100L, isInteractive = true, isKeyguardLocked = false)
+        )
+    }
+
+    @Test
+    fun foregroundTracker_usageEventsIgnoresTransientSystemPackagesWithoutStallingWeChat() {
+        val tracker = ForegroundPackageTracker()
+        val ownPkg = "com.tjz.padguard"
+        val wechatPkg = "com.tencent.mm"
+        val wall0 = 1_795_700_000_000L
+
+        // 19:31:53 启动微信
+        tracker.onUsageEventsBatch(
+            events = listOf(ObservedUsageEvent(wall0, UsageEventKind.ACTIVITY_RESUMED, wechatPkg)),
+            nowWallMs = wall0 + 500L,
+            nowElapsedMs = 10_000L,
+            isInteractive = true,
+            isKeyguardLocked = false
+        )
+        assertEquals(
+            wechatPkg,
+            tracker.resolveCurrentForeground(ownPkg, nowElapsedMs = 10_000L, isInteractive = true, isKeyguardLocked = false)
+        )
+
+        // 19:33:48 系统安全键盘 / SystemUI 闪过 ACTIVITY_RESUMED：游标正常推进，但绝不覆盖微信导致停表
+        tracker.onUsageEventsBatch(
+            events = listOf(
+                ObservedUsageEvent(wall0 + 115_000L, UsageEventKind.ACTIVITY_RESUMED, "com.miui.securityinputmethod"),
+                ObservedUsageEvent(wall0 + 115_200L, UsageEventKind.ACTIVITY_RESUMED, "com.android.systemui")
+            ),
+            nowWallMs = wall0 + 116_000L,
+            nowElapsedMs = 126_000L,
+            isInteractive = true,
+            isKeyguardLocked = false
+        )
+        assertEquals(wall0 + 115_200L, tracker.lastObservedUsageEventWallMs())
+        assertEquals(
+            wechatPkg,
+            tracker.resolveCurrentForeground(ownPkg, nowElapsedMs = 126_000L, isInteractive = true, isKeyguardLocked = false)
+        )
+
+        // 真正切回青芽桌面或其它应用时仍立即响应
+        tracker.onUsageEventsBatch(
+            events = listOf(ObservedUsageEvent(wall0 + 200_000L, UsageEventKind.ACTIVITY_RESUMED, ownPkg)),
+            nowWallMs = wall0 + 200_500L,
+            nowElapsedMs = 210_500L,
+            isInteractive = true,
+            isKeyguardLocked = false
+        )
+        assertEquals(
+            ownPkg,
+            tracker.resolveCurrentForeground(ownPkg, nowElapsedMs = 210_500L, isInteractive = true, isKeyguardLocked = false)
+        )
+    }
+
+    @Test
+    fun toRoundedUsageMinutes_roundsNearestMinuteWithoutTruncatingNearFullMinutes() {
+        assertEquals(0, ForegroundPackageTracker.toRoundedUsageMinutes(0))
+        assertEquals(0, ForegroundPackageTracker.toRoundedUsageMinutes(29))
+        assertEquals(1, ForegroundPackageTracker.toRoundedUsageMinutes(30))
+        assertEquals(1, ForegroundPackageTracker.toRoundedUsageMinutes(89))
+        assertEquals(2, ForegroundPackageTracker.toRoundedUsageMinutes(90))
+        assertEquals(2, ForegroundPackageTracker.toRoundedUsageMinutes(115))
+    }
 }

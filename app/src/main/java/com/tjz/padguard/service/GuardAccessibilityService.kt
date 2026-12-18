@@ -3,6 +3,7 @@ package com.tjz.padguard.service
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityOptions
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -12,6 +13,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import com.tjz.padguard.engine.BlockReason
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
@@ -100,10 +102,13 @@ class GuardAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
+        val className = event.className?.toString()
 
         // P0 多源前台感知：将非瞬态真实窗口实时喂给 UsageMonitorService，彻底消除 HyperOS/MIUI UsageEvents 延迟或漏事件盲区
         val activeIme = OemCompatibility.resolveActiveDefaultImePackage(this)
-        val isImeSystemOrNoLauncher = if (!activeIme.isNullOrBlank() && pkg == activeIme) {
+        val isActiveIme = !activeIme.isNullOrBlank() && pkg == activeIme
+        val isInputMethodWindow = isImeAccessibilityWindow(event)
+        val isImeSystemOrNoLauncher = if (isActiveIme) {
             val isSys = OemCompatibility.isSystemAppPackage(this, pkg)
             val hasLauncher = runCatching {
                 packageManager.getLaunchIntentForPackage(pkg) != null
@@ -112,15 +117,26 @@ class GuardAccessibilityService : AccessibilityService() {
         } else {
             false
         }
+        val isRegisteredActivity: Boolean? = if (isActiveIme && !isImeSystemOrNoLauncher) {
+            isRegisteredPackageActivity(pkg, className)
+        } else {
+            null
+        }
         UsageMonitorService.notifyAccessibilityWindowChanged(
             pkg = pkg,
-            className = event.className?.toString(),
+            className = className,
             ownPackage = packageName,
             activeImePkg = activeIme,
-            isImeSystemOrNoLauncher = isImeSystemOrNoLauncher
+            isImeSystemOrNoLauncher = isImeSystemOrNoLauncher,
+            isInputMethodWindow = isInputMethodWindow,
+            isRegisteredActivity = isRegisteredActivity
         )
 
         if (pkg == packageName) return
+        // 第三方默认输入法（如豆包输入法）弹出软键盘/候选栏/语音浮窗时绝不误判为独立 App 启动拦截
+        if (isInputMethodWindow || (isActiveIme && !isImeSystemOrNoLauncher && isRegisteredActivity == false)) {
+            return
+        }
 
         val store = PolicyStore.get(this)
         if (!store.isGuardActive || KioskController.isParentExemptNow()) return
@@ -247,6 +263,27 @@ class GuardAccessibilityService : AccessibilityService() {
                 runCatching { startActivity(intercept) }
             }
         }
+    }
+
+    private fun isImeAccessibilityWindow(event: AccessibilityEvent): Boolean {
+        val winId = event.windowId
+        if (winId >= 0) {
+            val matched = runCatching {
+                windows?.firstOrNull { it.id == winId }?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            }.getOrDefault(false)
+            if (matched) return true
+        }
+        return false
+    }
+
+    private fun isRegisteredPackageActivity(pkg: String, className: String?): Boolean {
+        val cls = className?.trim().orEmpty()
+        if (cls.isEmpty()) return false
+        val fullClassName = if (cls.startsWith(".")) "$pkg$cls" else cls
+        return runCatching {
+            packageManager.getActivityInfo(ComponentName(pkg, fullClassName), 0)
+            true
+        }.getOrDefault(false)
     }
 
     override fun onInterrupt() = Unit
