@@ -794,7 +794,7 @@ object WeChatOfficialPushClient {
         val pendingReq = store.createPendingBonusRequest(
             packageName = verifiedRule.packageName,
             appLabel = verifiedLabel,
-            requestedMinutes = 15,
+            requestedMinutes = 10,
             todayUsedMinutes = todayUsedMinutes,
             nowEpochSec = nowSec,
             childId = activeChild?.id.orEmpty(),
@@ -807,7 +807,7 @@ object WeChatOfficialPushClient {
         val wxTicket = WxQuickApprovalTicket.encodeToken(mqttCfg, pendingReq)
         ioExecutor.execute {
             val title = "${displayChildPrefix}申请临时解锁「$verifiedLabel」"
-            val detail = "今日已用 ${pendingReq.todayUsedMinutes} 分钟 · 点本卡片即可选择放行时长并一键同意（15 分钟有效；iLink 也可回复「同意 15」或「拒绝」）。"
+            val detail = "今日已用 ${pendingReq.todayUsedMinutes} 分钟 · 点本卡片即可选择放行时长并一键同意（15 分钟有效；iLink 也可回复「同意 10」或「拒绝」）。"
             var hookDelivered = false
             var hookMsg = ""
             if (hookActive) {

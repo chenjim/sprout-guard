@@ -85,7 +85,7 @@ data class PendingBonusRequest(
     val requestId: String,
     val packageName: String,
     val appLabel: String,
-    val requestedMinutes: Int = 15,
+    val requestedMinutes: Int = 10,
     val todayUsedMinutes: Int,
     val createdAtEpochSec: Long,
     val expiresAtEpochSec: Long,
@@ -190,7 +190,7 @@ object PendingBonusRequestLedger {
         existing: List<PendingBonusRequest>,
         packageName: String,
         appLabel: String,
-        requestedMinutes: Int = 15,
+        requestedMinutes: Int = 10,
         todayUsedMinutes: Int,
         nowEpochSec: Long,
         ttlSec: Long = DEFAULT_TTL_SEC,
@@ -295,7 +295,7 @@ object PendingBonusRequestLedger {
             val reqId = MiniJson.optString(obj, "requestId").trim()
             val pkg = MiniJson.optString(obj, "packageName").trim()
             val label = MiniJson.optString(obj, "appLabel").trim().ifBlank { pkg }
-            val mins = MiniJson.optInt(obj, "requestedMinutes", 15).coerceIn(MIN_REQUEST_MINUTES, MAX_REQUEST_MINUTES)
+            val mins = MiniJson.optInt(obj, "requestedMinutes", 10).coerceIn(MIN_REQUEST_MINUTES, MAX_REQUEST_MINUTES)
             val used = MiniJson.optInt(obj, "todayUsedMinutes", 0).coerceAtLeast(0)
             val created = MiniJson.optLong(obj, "createdAtEpochSec", 0L)
             val expires = MiniJson.optLong(obj, "expiresAtEpochSec", 0L)

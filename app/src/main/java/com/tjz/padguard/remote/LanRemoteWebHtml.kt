@@ -249,10 +249,10 @@ function renderPendingRequests(reqs){
     actions.style.marginTop='10px';
     actions.style.flexWrap='wrap';
     [10,15,30,60].forEach(m=>{
-      const b=el('button',m===15?'btn btn-green':'btn btn-soft',m===15?('同意 +'+m+'分'):('+'+m+'分'));
+      const b=el('button',m===10?'btn btn-green':'btn btn-soft',m===10?('同意 +'+m+'分'):('+'+m+'分'));
       b.type='button';
       b.style.width='auto';
-      if(m===15)b.style.flex='1';
+      if(m===10)b.style.flex='1';
       b.addEventListener('click',()=>rpc({action:'approve_bonus_request',requestId:reqId,minutes:m,excludeShared:document.getElementById('chkExcludeShared').checked}));
       actions.appendChild(b);
     });
