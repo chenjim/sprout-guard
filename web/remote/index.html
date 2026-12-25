@@ -1080,7 +1080,7 @@ function renderWxQuickCard(ticket,keyBytes,info){
 
   body.appendChild(el('div','sub','由家长选择本次放行时长'));
 
-  let selectedMin=Number(info.defaultMinutes)||15;
+  let selectedMin=Number(info.defaultMinutes)||10;
   const presets=[10,15,30,60];
   const grid=el('div','dur-grid');
   const chipNodes=[];

@@ -230,7 +230,7 @@ class WeChatIlinkBotClient(private val appContext: Context) {
         object Help : ParsedCommand()
         object Status : ParsedCommand()
         object LockNow : ParsedCommand()
-        data class ApprovePending(val minutes: Int = 15) : ParsedCommand()
+        data class ApprovePending(val minutes: Int = 10) : ParsedCommand()
         object RejectPending : ParsedCommand()
         data class HomeworkMode(val enabled: Boolean) : ParsedCommand()
         data class DeviceFreeze(val enabled: Boolean) : ParsedCommand()

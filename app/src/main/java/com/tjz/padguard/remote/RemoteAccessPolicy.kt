@@ -85,7 +85,7 @@ data class PendingBonusRequest(
     val requestId: String,
     val packageName: String,
     val appLabel: String,
-    val requestedMinutes: Int = 15,
+    val requestedMinutes: Int = 10,
     val todayUsedMinutes: Int,
     val createdAtEpochSec: Long,
     val expiresAtEpochSec: Long,
