@@ -190,7 +190,7 @@ object PendingBonusRequestLedger {
         existing: List<PendingBonusRequest>,
         packageName: String,
         appLabel: String,
-        requestedMinutes: Int = 15,
+        requestedMinutes: Int = 10,
         todayUsedMinutes: Int,
         nowEpochSec: Long,
         ttlSec: Long = DEFAULT_TTL_SEC,

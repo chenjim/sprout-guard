@@ -429,7 +429,7 @@ class WeChatIlinkBotClient(private val appContext: Context) {
                 RegexOption.IGNORE_CASE
             ).matchEntire(text)
             if (approveMatch != null) {
-                val mins = approveMatch.groupValues[1].toIntOrNull()?.coerceIn(5, 180) ?: 15
+                val mins = approveMatch.groupValues[1].toIntOrNull()?.coerceIn(5, 180) ?: 10
                 return ParsedCommand.ApprovePending(minutes = mins)
             }
             if (text == "拒绝" || text == "不同意" || text == "不准" || lower == "reject") {
@@ -461,7 +461,7 @@ class WeChatIlinkBotClient(private val appContext: Context) {
             return when (val cmd = parseNaturalCommand(rawText)) {
                 is ParsedCommand.Help -> {
                     "🌱 青芽守护微信遥控指令：\n" +
-                        "• 同意 [分钟] / 拒绝 — 审批孩子解锁申请（如「同意」默认 15 分，或「同意 30」）\n" +
+                        "• 同意 [分钟] / 拒绝 — 审批孩子解锁申请（如「同意」默认 10 分，或「同意 30」）\n" +
                         "• 状态 — 查看今日总时长与受控应用\n" +
                         "• 加时 应用名 15 — 给指定应用临时放行 15 分钟\n" +
                         "• 写作业 / 退出写作业 — 一键仅留学习应用\n" +
