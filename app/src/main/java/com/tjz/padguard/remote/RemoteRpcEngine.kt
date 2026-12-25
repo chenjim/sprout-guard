@@ -345,13 +345,13 @@ object RemoteRpcEngine {
             put("label", displayLabel)
             put("todayUsedMin", matched.todayUsedMinutes)
             put("remainValidMin", remainMin)
-            put("defaultMinutes", 15)
+            put("defaultMinutes", 10)
         }
     }
 
     private fun handleApproveBonusRequest(context: Context, req: JSONObject): JSONObject {
         val requestId = req.optString("requestId", "").trim()
-        val overrideMin = req.optInt("minutes", 15)
+        val overrideMin = req.optInt("minutes", 10)
         val excludeShared = req.optBoolean("excludeShared", true)
         val store = PolicyStore.get(context)
         val now = System.currentTimeMillis() / 1000L
@@ -376,7 +376,7 @@ object RemoteRpcEngine {
         if (!reqChildId.isNullOrBlank() && store.isPackageBlockedForChild(reqChildId, matched.packageName)) {
             return errorJson("该应用已对该孩子设为专属禁用，无法审批放行")
         }
-        val finalMinutes = (if (overrideMin > 0) overrideMin else 15).coerceIn(5, 180)
+        val finalMinutes = (if (overrideMin > 0) overrideMin else 10).coerceIn(5, 180)
         val rawLabel = rule.appLabel.ifBlank { matched.appLabel }
         val childPrefix = if (matched.childName.isNotBlank()) "（${matched.childName}）" else ""
         store.grantTemporaryBonus(

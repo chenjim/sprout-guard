@@ -128,7 +128,7 @@ class TempUnlockAndRemoteSecurityAuditTest {
     @Test
     fun ilinkNaturalCommandParsesQuickApproveAndReject() {
         assertEquals(
-            WeChatIlinkBotClient.ParsedCommand.ApprovePending(15),
+            WeChatIlinkBotClient.ParsedCommand.ApprovePending(10),
             WeChatIlinkBotClient.parseNaturalCommand("同意")
         )
         assertEquals(
