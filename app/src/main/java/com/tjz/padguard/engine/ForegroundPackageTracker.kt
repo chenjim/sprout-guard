@@ -210,7 +210,9 @@ class ForegroundPackageTracker {
         ownPackage: String,
         activeImePkg: String?,
         isImeSystemOrNoLauncher: Boolean,
-        nowElapsedMs: Long
+        nowElapsedMs: Long,
+        isImeOverlayWindow: Boolean = false,
+        isVerifiedTransientSystemOverlay: Boolean = false
     ): Boolean {
         val cleanPkg = pkg?.trim().orEmpty()
         if (cleanPkg.isEmpty()) return false
@@ -219,7 +221,9 @@ class ForegroundPackageTracker {
                 className = className,
                 ownPackage = ownPackage,
                 activeImePkg = activeImePkg,
-                isImeSystemOrNoLauncher = isImeSystemOrNoLauncher
+                isImeSystemOrNoLauncher = isImeSystemOrNoLauncher,
+                isImeOverlayWindow = isImeOverlayWindow,
+                isVerifiedTransientSystemOverlay = isVerifiedTransientSystemOverlay
             )
         ) {
             return false

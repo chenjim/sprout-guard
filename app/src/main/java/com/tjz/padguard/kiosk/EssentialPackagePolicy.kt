@@ -195,13 +195,14 @@ object EssentialPackagePolicy {
     /**
      * 生成 Device Owner LockTaskMode 允许运行的底层包集合：
      * - 包含本应用、已校验 FLAG_SYSTEM 的核心系统组件、已校验 FLAG_SYSTEM 的系统拨号/通话组件，
-     *   以及当前唯一启用的默认输入法（保障软键盘弹出打字正常）。
+     *   以及系统当前启用的输入法（保障软键盘与密码安全键盘弹出打字正常）。
      */
     fun buildLockTaskBaseAllowlist(
         ownPackage: String,
         verifiedEssentialSystemPackages: Set<String>,
         verifiedSystemDialerPackages: Set<String>,
-        activeDefaultImePackage: String?
+        activeDefaultImePackage: String?,
+        enabledImePackages: Set<String> = emptySet()
     ): Set<String> {
         val allow = linkedSetOf<String>()
         if (ownPackage.isNotBlank()) allow.add(ownPackage)

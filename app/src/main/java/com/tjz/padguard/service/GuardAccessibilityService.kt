@@ -143,12 +143,16 @@ class GuardAccessibilityService : AccessibilityService() {
         } else {
             false
         }
+
+        // P0 多源前台感知：软键盘与系统瞬态浮层在追踪器内直接透明跳过，绝不抢占或卡死底层宿主应用（如小红书/微信/游戏）的计时
         UsageMonitorService.notifyAccessibilityWindowChanged(
             pkg = pkg,
-            className = event.className?.toString(),
+            className = cls,
             ownPackage = packageName,
             activeImePkg = activeIme,
-            isImeSystemOrNoLauncher = isImeSystemOrNoLauncher
+            isImeSystemOrNoLauncher = isImeSystemOrNoLauncher,
+            isImeOverlayWindow = isImeOverlay,
+            isVerifiedTransientSystemOverlay = isTransientSysOverlay
         )
 
         if (pkg == packageName) return

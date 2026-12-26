@@ -186,7 +186,8 @@ object SessionStateMachine {
                 deltaSec = deltaSec,
                 warningLeadSec = warningLeadSec,
                 rawAppBonusState = normalizedAppBonus,
-                todayStartEpochSec = todayStartEpochSec
+                todayStartEpochSec = todayStartEpochSec,
+                expiryBufferMinutes = expiryBufferMinutes
             )
         }
 
@@ -206,7 +207,8 @@ object SessionStateMachine {
             deltaSec = deltaSec,
             warningLeadSec = warningLeadSec,
             rawAppBonusState = normalizedAppBonus,
-            todayStartEpochSec = todayStartEpochSec
+            todayStartEpochSec = todayStartEpochSec,
+            expiryBufferMinutes = expiryBufferMinutes
         )
 
         // 4. 叠加写作业专注模式（家长临时加时剩余额度 > 0 期间豁免）

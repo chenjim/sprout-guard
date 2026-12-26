@@ -352,7 +352,7 @@ object OemCompatibility {
         return verified
     }
 
-    /** 仅提取当前唯一启用的默认输入法包名（不再遍历放行本机全部输入法） */
+    /** 提取当前唯一默认输入法包名 */
     fun resolveActiveDefaultImePackage(context: Context): String? {
         val raw = runCatching {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
@@ -363,13 +363,44 @@ object OemCompatibility {
         return compPkg?.takeIf { it.isNotBlank() && it != context.packageName }
     }
 
-    /** 供 KioskController.setLockTaskPackages 使用的基础白名单（含系统核心、系统拨号与唯一当前默认输入法） */
+    /** 提取系统设置中当前已启用的全部输入法包名（含默认输入法与 MIUI 密码安全键盘） */
+    fun resolveEnabledImePackages(context: Context): Set<String> {
+        val enabledList = runCatching {
+            context.getSystemService(InputMethodManager::class.java)
+                ?.enabledInputMethodList
+                ?.mapNotNull { it.packageName }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        val rawDefault = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        }.getOrNull()
+        return EssentialPackagePolicy.extractEnabledImePackages(
+            enabledImeComponentsOrPackages = enabledList,
+            defaultImeComponentRaw = rawDefault,
+            ownPackage = context.packageName
+        )
+    }
+
+    /** 查询指定包名注册的 CATEGORY_LAUNCHER 桌面入口 Activity 类名集合（用于区分输入法软键盘与独立主界面） */
+    fun resolveLauncherActivityClassNames(context: Context, pkg: String): Set<String> {
+        val clean = pkg.trim()
+        if (clean.isEmpty()) return emptySet()
+        return runCatching {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(clean)
+            context.packageManager.queryIntentActivities(intent, 0)
+                .mapNotNull { it.activityInfo?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    /** 供 KioskController.setLockTaskPackages 使用的基础白名单（含系统核心、系统拨号与已启用输入法） */
     fun getLockTaskBaseAllowlist(context: Context): Set<String> {
         return EssentialPackagePolicy.buildLockTaskBaseAllowlist(
             ownPackage = context.packageName,
             verifiedEssentialSystemPackages = getVerifiedEssentialSystemPackages(context),
             verifiedSystemDialerPackages = resolveSystemDialerAndTelecomPackages(context),
-            activeDefaultImePackage = resolveActiveDefaultImePackage(context)
+            activeDefaultImePackage = resolveActiveDefaultImePackage(context),
+            enabledImePackages = resolveEnabledImePackages(context)
         )
     }
 

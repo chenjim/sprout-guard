@@ -1654,7 +1654,8 @@ class PolicyStore private constructor(appContext: Context) {
             deltaSec = 0,
             warningLeadSec = warningLeadSec,
             rawAppBonusState = separateAppBonusState,
-            todayStartEpochSec = todayStartEpochSec
+            todayStartEpochSec = todayStartEpochSec,
+            expiryBufferMinutes = bonusExpiryBufferMinutes
         )
         if (!eval.isAllowedNow || (singleFocus.active && singleFocus.packageName.isNotBlank())) {
             return effectiveSchedule to eval

@@ -672,7 +672,8 @@ class UsageMonitorService : Service() {
                         nowWallMs = nowWallMs,
                         nowElapsedMs = nowElapsedMs,
                         isInteractive = isInteractive,
-                        isKeyguardLocked = isKeyguardLocked
+                        isKeyguardLocked = isKeyguardLocked,
+                        transientOverlayPackages = OemCompatibility.getVerifiedTransientSystemOverlayPackages(this)
                     )
                 }
             }

@@ -437,6 +437,29 @@ data class DailyUsageReport(
         )
     }
 
+    fun recordSessionEnd(
+        packageName: String,
+        appLabel: String,
+        categoryId: String,
+        categoryName: String,
+        startEpochSec: Long,
+        endEpochSec: Long,
+        durationSec: Int,
+        childId: String = "",
+        childName: String = ""
+    ): DailyUsageReport = upsertSessionProgress(
+        packageName = packageName,
+        appLabel = appLabel,
+        categoryId = categoryId,
+        categoryName = categoryName,
+        startEpochSec = startEpochSec,
+        endEpochSec = endEpochSec,
+        durationSec = durationSec,
+        previouslyPersistedSec = 0,
+        childId = childId,
+        childName = childName
+    )
+
     fun recordBlocked(
         packageName: String,
         appLabel: String,

@@ -377,7 +377,24 @@ object TemporaryBonusPolicy {
         )
 
         if (raw.dateKey == todayKey) {
-            if (raw.bonusGraceUntilEpochSec in 1L..nowEpochSec) {
+            var effectiveGraceUntil = raw.bonusGraceUntilEpochSec
+            var effectiveExcludeUntil = raw.bonusExcludeSharedUntilEpochSec
+            // 对升级前遗留或缩窄缓冲后的旧超长有效期（如旧版写死次日 00:30）按当前全局缓冲回溯收紧
+            if (expiryBufferMinutes > BONUS_EXPIRY_BUFFER_UNLIMITED &&
+                raw.bonusGrantEpochSec > 0L &&
+                effectiveGraceUntil > 0L
+            ) {
+                val baseGrantedSec = maxOf(raw.bonusGrantedTotalSec, raw.bonusRemainingSec).coerceAtLeast(60)
+                val safeBufSec = expiryBufferMinutes.coerceIn(1, MAX_BONUS_EXPIRY_BUFFER_MIN) * 60L
+                val retroCap = raw.bonusGrantEpochSec + baseGrantedSec.toLong() + safeBufSec
+                if (effectiveGraceUntil > retroCap) {
+                    effectiveGraceUntil = retroCap
+                }
+                if (effectiveExcludeUntil > retroCap) {
+                    effectiveExcludeUntil = retroCap
+                }
+            }
+            if (effectiveGraceUntil in 1L..nowEpochSec) {
                 return raw.copy(
                     bonusRemainingSec = 0,
                     bonusGrantedTotalSec = 0,
