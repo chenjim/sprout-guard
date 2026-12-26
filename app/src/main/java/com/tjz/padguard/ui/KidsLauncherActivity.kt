@@ -474,7 +474,7 @@ class KidsLauncherActivity : AppCompatActivity() {
             },
             onLongClick = { item ->
                 if (!isEditMode) {
-                    showForceStopSingleAppDialog(item.rule.packageName, item.rule.appLabel)
+                    showAppLongPressMenu(item.rule.packageName, item.rule.appLabel)
                     true
                 } else {
                     false
@@ -1035,6 +1035,27 @@ class KidsLauncherActivity : AppCompatActivity() {
         rebuildCategoryFilterBar()
         refreshCards()
         Toast.makeText(this, "已移出「${rule.appLabel}」", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showAppLongPressMenu(pkg: String, appLabel: String) {
+        val options = arrayOf(
+            "调整剩余时长（家长验证）",
+            "应用卡死了？强制结束进程"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("「$appLabel」")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> verifyPinThen("调整「$appLabel」剩余时长") {
+                        ParentTempUnlockDialog.showAdjustRemaining(this, pkg, appLabel) { _, _ ->
+                            refreshCards()
+                        }
+                    }
+                    1 -> showForceStopSingleAppDialog(pkg, appLabel)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun showForceStopSingleAppDialog(pkg: String, appLabel: String) {

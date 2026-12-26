@@ -743,7 +743,15 @@ data class AppRuntimeState(
             return 0
         }
         if (bonusGrantEpochSec > 0L || bonusRemainingSec > 0) {
-            return bonusRemainingSec.coerceAtLeast(0)
+            val rawRem = bonusRemainingSec.coerceAtLeast(0)
+            return if (bonusGraceUntilEpochSec > nowEpochSec) {
+                val windowRem = (bonusGraceUntilEpochSec - nowEpochSec)
+                    .coerceAtMost(Int.MAX_VALUE.toLong())
+                    .toInt()
+                minOf(rawRem, windowRem)
+            } else {
+                rawRem
+            }
         }
         if (bonusGraceUntilEpochSec > nowEpochSec) {
             return (bonusGraceUntilEpochSec - nowEpochSec).toInt().coerceIn(0, 180 * 60)

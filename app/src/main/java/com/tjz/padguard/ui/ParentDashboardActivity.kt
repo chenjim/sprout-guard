@@ -265,17 +265,9 @@ class ParentDashboardActivity : AppCompatActivity() {
         adapter = InstalledAppRuleAdapter(
             onEdit = { item -> showRuleEditorDialog(item) },
             onQuickBonus15 = { item ->
-                val now = System.currentTimeMillis() / 1000L
-                store.grantTemporaryBonus(item.packageName, 15, now, LocalDate.now())
-                AuditLogStore.get(this).logEvent(
-                    AuditEventType.POLICY_CHANGE,
-                    "管理台临时加时「${item.label}」+15分",
-                    "家长在管理台手动临时解封并增加 15 分钟",
-                    item.packageName
-                )
-                KioskController.syncEnforcementPolicies(this)
-                loadInstalledApps()
-                Toast.makeText(this, "已为「${item.label}」临时解封并增加 15 分钟", Toast.LENGTH_SHORT).show()
+                ParentTempUnlockDialog.showAdjustRemaining(this, item.packageName, item.label) { _, _ ->
+                    loadInstalledApps()
+                }
             },
             onMoveOrder = { item, direction, orderedPkgs ->
                 if (store.moveAppOrderInCategory(item.rule.categoryId, item.packageName, orderedPkgs, direction)) {
@@ -1466,6 +1458,22 @@ class ParentDashboardActivity : AppCompatActivity() {
             trailingText = if (sleepCfg.enabled) sleepCfg.formatDisplay() else "未开启"
         ) {
             showSleepScheduleDialog()
+        }
+
+        val bonusBufMin = store.bonusExpiryBufferMinutes
+        val bonusBufLabel = if (bonusBufMin > 0) "+${bonusBufMin} 分钟" else "当日有效"
+        addCardActionRow(
+            sleepCard,
+            title = "临时解锁有效期",
+            subtitle = if (bonusBufMin > 0) {
+                "未用完的临时加时将在「剩余时长 + ${bonusBufMin} 分钟」后自动过期清零"
+            } else {
+                "未用完的临时加时当日有效，至次日 00:30 自动清零"
+            },
+            trailingText = bonusBufLabel,
+            addTopDivider = true
+        ) {
+            showBonusExpiryBufferDialog()
         }
 
         // 80% 低频高阶能力默认折叠：总时长池 / 特殊情景 / 常用模板管理
@@ -2781,6 +2789,34 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
         builder.show()
+    }
+
+    private fun showBonusExpiryBufferDialog() {
+        val options = listOf(
+            15 to "+15 分钟（紧凑防残留）",
+            30 to "+30 分钟（默认推荐）",
+            60 to "+60 分钟（宽松缓冲）",
+            0 to "当日有效（至次日 00:30）"
+        )
+        val current = store.bonusExpiryBufferMinutes
+        val checkedIdx = options.indexOfFirst { it.first == current }.let { if (it >= 0) it else 1 }
+        AlertDialog.Builder(this)
+            .setTitle("临时解锁有效期缓冲")
+            .setSingleChoiceItems(options.map { it.second }.toTypedArray(), checkedIdx) { dlg, which ->
+                val chosenMin = options[which].first
+                store.bonusExpiryBufferMinutes = chosenMin
+                val desc = if (chosenMin > 0) "剩余时长 + ${chosenMin} 分钟后自动过期" else "当日有效（至次日 00:30）"
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "修改临时解锁有效期缓冲",
+                    desc
+                )
+                Toast.makeText(this, "已设为：$desc", Toast.LENGTH_SHORT).show()
+                dlg.dismiss()
+                renderCurrentSection()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun showSleepScheduleDialog() {

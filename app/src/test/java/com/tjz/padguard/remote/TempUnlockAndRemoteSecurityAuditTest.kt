@@ -251,7 +251,11 @@ class TempUnlockAndRemoteSecurityAuditTest {
         val appState = states["tv.danmaku.bili"]!!
         assertEquals(TemporaryBonusPolicy.MAX_STACKED_BONUS_SEC.toInt(), appState.bonusRemainingSec)
         assertEquals(TemporaryBonusPolicy.MAX_STACKED_BONUS_SEC.toInt(), appState.bonusExcludeSharedRemainingSec)
-        assertEquals(midnightEpoch + TemporaryBonusPolicy.MAX_CROSS_MIDNIGHT_CARRY_SEC, appState.bonusGraceUntilEpochSec)
+        assertEquals(
+            tDaytime + TemporaryBonusPolicy.MAX_STACKED_BONUS_SEC +
+                TemporaryBonusPolicy.DEFAULT_BONUS_EXPIRY_BUFFER_MIN * 60L,
+            appState.bonusGraceUntilEpochSec
+        )
 
         // 2. 共享分类键 __cat__:REWARD 的残留 currentSessionUsedSec 已清零，但保留分类冷却以防同分类未获批应用（如抖音）搭便车免休息
         val updatedCat = states[catKey]!!

@@ -684,6 +684,21 @@ class PolicyStore private constructor(appContext: Context) {
             prefs.edit().putInt(KEY_WARNING_LEAD_SEC, value.coerceIn(15, 300)).apply()
         }
 
+    /** 临时解锁有效期缓冲（分钟）：默认 30（即 剩余时长 + 30 分钟 后过期清零）；0 表示当日有效（至次日 00:30） */
+    var bonusExpiryBufferMinutes: Int
+        get() = synchronized(lock) {
+            prefs.getInt(
+                KEY_BONUS_EXPIRY_BUFFER_MIN,
+                com.tjz.padguard.engine.TemporaryBonusPolicy.DEFAULT_BONUS_EXPIRY_BUFFER_MIN
+            ).coerceIn(0, com.tjz.padguard.engine.TemporaryBonusPolicy.MAX_BONUS_EXPIRY_BUFFER_MIN)
+        }
+        set(value) = synchronized(lock) {
+            prefs.edit().putInt(
+                KEY_BONUS_EXPIRY_BUFFER_MIN,
+                value.coerceIn(0, com.tjz.padguard.engine.TemporaryBonusPolicy.MAX_BONUS_EXPIRY_BUFFER_MIN)
+            ).apply()
+        }
+
     var updateManifestUrl: String
         get() = synchronized(lock) {
             val saved = prefs.getString(KEY_UPDATE_MANIFEST_URL, null)?.trim().orEmpty()
@@ -1263,6 +1278,7 @@ class PolicyStore private constructor(appContext: Context) {
             put("sleepSchedule", getSleepSchedule().toJson())
             put("activeScenarioId", activeScenarioId)
             put("warningLeadSec", warningLeadSec)
+            put("bonusExpiryBufferMinutes", bonusExpiryBufferMinutes)
             put("preserveFullScreenGesture", preserveFullScreenGesture)
             put("edgeGestureInLockedMode", edgeGestureInLockedMode)
             put("autoSilentUpdateEnabled", autoSilentUpdateEnabled)
@@ -1395,6 +1411,12 @@ class PolicyStore private constructor(appContext: Context) {
             }
             if (root.has("warningLeadSec")) {
                 warningLeadSec = root.optInt("warningLeadSec", 60)
+            }
+            if (root.has("bonusExpiryBufferMinutes")) {
+                bonusExpiryBufferMinutes = root.optInt(
+                    "bonusExpiryBufferMinutes",
+                    com.tjz.padguard.engine.TemporaryBonusPolicy.DEFAULT_BONUS_EXPIRY_BUFFER_MIN
+                )
             }
             if (root.has("preserveFullScreenGesture")) {
                 preserveFullScreenGesture = root.optBoolean("preserveFullScreenGesture", true)
@@ -2130,9 +2152,58 @@ class PolicyStore private constructor(appContext: Context) {
             today = today,
             nextMidnightEpochSec = nextMidnightEpochSec,
             excludeFromShared = excludeFromShared,
-            deviceFrozen = false
+            deviceFrozen = false,
+            expiryBufferMinutes = bonusExpiryBufferMinutes
         )
         persistStatesByStorageKeyLocked(storageKey, updated)
+    }
+
+    /**
+     * 一键将指定应用的临时剩余时长精确覆写为目标分钟数（0 表示立即清零收回），
+     * 并递增 stateResetGeneration 防止并发 1 秒 tick 复活旧快照。
+     */
+    fun setExactTemporaryBonusMinutes(
+        packageName: String,
+        minutes: Int,
+        nowEpochSec: Long,
+        today: LocalDate,
+        excludeFromShared: Boolean = false,
+        targetChildId: String? = null
+    ) = synchronized(lock) {
+        if (minutes > 0 && isDeviceFrozenEffective(nowEpochSec)) return@synchronized
+        val storageKey: String = if (isMultiChildEffective()) {
+            val ids = ChildFaceStore.get(storageContext).enrolledChildIds()
+            val chosenChildId = targetChildId?.trim()?.takeIf { it.isNotEmpty() && it in ids }
+                ?: MultiChildSessionPolicy.resolveEffectiveActiveChildId(
+                    multiChildEnabled = true,
+                    enrolledChildIds = ids,
+                    rawActiveChildId = childLeaseTracker.currentRawActiveChildId()
+                ) ?: return@synchronized
+            if (minutes > 0 && isPackageBlockedForChild(chosenChildId, packageName)) return@synchronized
+            MultiChildSessionPolicy.childStateStorageKey(chosenChildId)
+        } else {
+            KEY_STATES_JSON
+        }
+        val rule = getAllRules()[packageName]
+        val category = rule?.let { getCategoryMap()[it.categoryId] }
+        val stateKey = if (rule != null) stateKeyFor(rule, category) else packageName
+        val nextMidnightEpochSec = today.plusDays(1)
+            .atStartOfDay(java.time.ZoneId.systemDefault())
+            .toEpochSecond()
+        val updated = com.tjz.padguard.engine.TemporaryBonusPolicy.applyExactBonusRemaining(
+            states = getStatesByStorageKeyLocked(storageKey),
+            packageName = packageName,
+            stateKey = stateKey,
+            minutes = minutes,
+            nowEpochSec = nowEpochSec,
+            today = today,
+            nextMidnightEpochSec = nextMidnightEpochSec,
+            excludeFromShared = excludeFromShared,
+            deviceFrozen = isDeviceFrozenEffective(nowEpochSec),
+            expiryBufferMinutes = bonusExpiryBufferMinutes
+        )
+        persistStatesByStorageKeyLocked(storageKey, updated)
+        stateResetGeneration += 1L
     }
 
     /**
@@ -2387,6 +2458,7 @@ class PolicyStore private constructor(appContext: Context) {
         private const val KEY_PRESERVE_FSG = "preserve_full_screen_gesture"
         private const val KEY_EDGE_GESTURE_LOCKED = "edge_gesture_in_locked_mode"
         private const val KEY_WARNING_LEAD_SEC = "warning_lead_sec"
+        private const val KEY_BONUS_EXPIRY_BUFFER_MIN = "bonus_expiry_buffer_min"
         private const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
         private const val KEY_LAN_UPDATE_MIRROR_BASES = "lan_update_mirror_bases"
         private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update_enabled"

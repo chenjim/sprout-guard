@@ -32,6 +32,7 @@ object RemoteRpcEngine {
                 "get_status" -> buildStatusJson(context)
                 "get_wx_bonus_request" -> handleGetWxBonusRequest(context, req)
                 "grant_bonus" -> handleGrantBonus(context, req)
+                "set_bonus_remaining" -> handleSetBonusRemaining(context, req)
                 "approve_bonus_request" -> handleApproveBonusRequest(context, req)
                 "reject_bonus_request" -> handleRejectBonusRequest(context, req)
                 "clear_active_child" -> handleClearActiveChild(context)
@@ -304,6 +305,94 @@ object RemoteRpcEngine {
         return JSONObject().apply {
             put("ok", true)
             put("message", "已为$childTag「$label」临时放行 $minutes 分钟" + if (excludeShared) "（不计入共享时间）" else "")
+        }
+    }
+
+    private fun handleSetBonusRemaining(context: Context, req: JSONObject): JSONObject {
+        val pkg = req.optString("packageName", "").trim()
+        val rawMinutes = req.optInt("minutes", -1)
+        if (rawMinutes < 0) {
+            return errorJson("请提供有效的目标分钟数（0 表示清零收回，1~180 表示设为指定分钟）")
+        }
+        val minutes = rawMinutes.coerceIn(0, 180)
+        val excludeShared = req.optBoolean("excludeShared", false)
+        val rawTargetChildId = req.optString("targetChildId", "").trim()
+        val store = PolicyStore.get(context)
+        val now = System.currentTimeMillis() / 1000L
+        val targetCheck = RemoteAccessPolicy.validateRemoteTargetApp(
+            selfPackageName = context.packageName,
+            targetPackageName = pkg,
+            rulesByPackage = store.getAllRules(),
+            deviceFrozen = store.isDeviceFrozenEffective(now),
+            requireNotFrozen = minutes > 0
+        )
+        val rule = when (targetCheck) {
+            is RemoteAccessPolicy.TargetValidation.Allowed -> targetCheck.rule
+            is RemoteAccessPolicy.TargetValidation.Rejected -> return errorJson(targetCheck.reason)
+        }
+        val effectiveChild = if (store.isMultiChildEffective()) {
+            val profiles = com.tjz.padguard.security.ChildFaceStore.get(context).getProfiles()
+            if (rawTargetChildId.isNotEmpty()) {
+                profiles.firstOrNull { it.id == rawTargetChildId }
+                    ?: return errorJson("未找到指定的孩子档案，请刷新控制台后重试")
+            } else {
+                store.getActiveChildProfile()
+                    ?: profiles.singleOrNull()
+                    ?: return errorJson("平板当前未刷脸认领使用人，请先在控制台上方点击选择目标孩子")
+            }
+        } else null
+        if (minutes > 0 && effectiveChild != null && store.isPackageBlockedForChild(effectiveChild.id, pkg)) {
+            return errorJson("该应用已对「${effectiveChild.name}」设为专属禁用，请先在家长设置调整该孩子的专属配额")
+        }
+        val label = rule.appLabel.ifBlank { pkg }
+        store.setExactTemporaryBonusMinutes(
+            packageName = pkg,
+            minutes = minutes,
+            nowEpochSec = now,
+            today = LocalDate.now(),
+            excludeFromShared = excludeShared,
+            targetChildId = effectiveChild?.id
+        )
+        if (minutes > 0) {
+            store.getPendingBonusRequests(now)
+                .firstOrNull {
+                    it.packageName == pkg &&
+                        (effectiveChild == null || it.childId.isBlank() || it.childId == effectiveChild.id)
+                }
+                ?.let { store.consumePendingBonusRequest(it.requestId, now) }
+        }
+        val childTag = if (effectiveChild != null) "（${effectiveChild.name}）" else ""
+        AuditLogStore.get(context).logEvent(
+            type = AuditEventType.POLICY_CHANGE,
+            title = if (minutes > 0) {
+                "远程设时长$childTag「$label」=${minutes}分"
+            } else {
+                "远程清零$childTag「$label」临时加时"
+            },
+            detail = if (minutes > 0) {
+                if (excludeShared) "通过远程控制台精确设为 ${minutes} 分钟（不计入共享时间）" else "通过远程控制台精确设为 ${minutes} 分钟"
+            } else {
+                "通过远程控制台立即清零收回临时加时"
+            },
+            packageName = pkg,
+            childId = effectiveChild?.id.orEmpty(),
+            childName = effectiveChild?.name.orEmpty()
+        )
+        KioskController.syncEnforcementPolicies(context)
+        if (minutes == 0) {
+            com.tjz.padguard.service.UsageMonitorService.triggerImmediateEnforcement(context)
+        }
+        notifyRuntimeTick(context)
+        return JSONObject().apply {
+            put("ok", true)
+            put(
+                "message",
+                if (minutes > 0) {
+                    "已将$childTag「$label」剩余时长设为 $minutes 分钟" + if (excludeShared) "（不计入共享时间）" else ""
+                } else {
+                    "已清零收回$childTag「$label」的临时时长"
+                }
+            )
         }
     }
 
