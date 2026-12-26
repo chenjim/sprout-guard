@@ -267,6 +267,14 @@ class GuardAccessibilityService : AccessibilityService() {
             activeInstance?.edgeGestureManager?.syncState()
         }
 
+        /** 主动执行系统 HOME 动作踢出当前前台应用（作为后台拉起受控桌面的无障碍兜底） */
+        fun requestGoHome(): Boolean {
+            val svc = activeInstance ?: return false
+            return runCatching {
+                svc.performGlobalAction(GLOBAL_ACTION_HOME)
+            }.getOrDefault(false)
+        }
+
         private val SENSITIVE_SETTINGS_PACKAGES = setOf(
             "com.android.settings",
             "com.miui.packageinstaller",

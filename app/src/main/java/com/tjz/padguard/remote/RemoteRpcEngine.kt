@@ -474,6 +474,8 @@ object RemoteRpcEngine {
             "通过远程控制台切换情景"
         )
         KioskController.syncEnforcementPolicies(context)
+        com.tjz.padguard.service.UsageMonitorService.triggerImmediateEnforcement(context)
+        notifyRuntimeTick(context)
         return JSONObject().apply {
             put("ok", true)
             put("message", "今日情景已切换为：$desc")
@@ -505,6 +507,12 @@ object RemoteRpcEngine {
             pkg
         )
         KioskController.syncEnforcementPolicies(context)
+        com.tjz.padguard.service.UsageMonitorService.triggerImmediateEnforcement(context)
+        val curFg = com.tjz.padguard.service.UsageMonitorService.currentForegroundPackage()
+        if (store.isKioskLockedMode && curFg != pkg) {
+            KioskController.launchKidsLauncherFromBackground(context)
+        }
+        notifyRuntimeTick(context)
         return JSONObject().apply {
             put("ok", true)
             put("message", "已开启单应用专注：「$label」")
@@ -520,6 +528,7 @@ object RemoteRpcEngine {
             "已恢复正常桌面"
         )
         KioskController.syncEnforcementPolicies(context)
+        notifyRuntimeTick(context)
         return JSONObject().apply {
             put("ok", true)
             put("message", "已结束单应用专注")
@@ -533,12 +542,16 @@ object RemoteRpcEngine {
         AuditLogStore.get(context).logEvent(
             AuditEventType.POLICY_CHANGE,
             if (enabled) "远程开启写作业模式（仅留学习）" else "远程结束写作业模式",
-            if (enabled) "通过远程控制台一键锁住除「学习」外全部应用" else "通过远程控制台恢复正常分类规则"
+            if (enabled) "通过远程控制台一键锁住除「学习」外全部应用，并清零旧临时加时" else "通过远程控制台恢复正常分类规则"
         )
         KioskController.syncEnforcementPolicies(context)
-        if (enabled && store.isKioskLockedMode) {
-            KioskController.launchKidsLauncherFromBackground(context)
+        if (enabled) {
+            com.tjz.padguard.service.UsageMonitorService.triggerImmediateEnforcement(context)
+            if (store.isKioskLockedMode) {
+                KioskController.launchKidsLauncherFromBackground(context)
+            }
         }
+        notifyRuntimeTick(context)
         return JSONObject().apply {
             put("ok", true)
             put(
@@ -561,9 +574,11 @@ object RemoteRpcEngine {
                 "仅保留紧急呼叫，不随时间到期自动解除"
             )
             KioskController.syncEnforcementPolicies(context)
+            com.tjz.padguard.service.UsageMonitorService.triggerImmediateEnforcement(context)
             if (store.isKioskLockedMode) {
                 KioskController.launchKidsLauncherFromBackground(context)
             }
+            notifyRuntimeTick(context)
             return JSONObject().apply {
                 put("ok", true)
                 put("message", "已开启整机停用锁：含学习在内全部应用已锁死，仅留紧急呼叫")
@@ -587,6 +602,7 @@ object RemoteRpcEngine {
                 desc
             )
             KioskController.syncEnforcementPolicies(context)
+            notifyRuntimeTick(context)
             return JSONObject().apply {
                 put("ok", true)
                 put("message", "已解除整机停用锁（$desc）")

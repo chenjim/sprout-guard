@@ -491,6 +491,7 @@ object KioskController {
      */
     fun launchKidsLauncherFromBackground(context: Context) {
         val appCtx = context.applicationContext
+        GuardAccessibilityService.requestGoHome()
         val homeIntent = Intent(appCtx, KidsLauncherActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_HOME)
@@ -571,6 +572,7 @@ object KioskController {
         sourceLabel: String = ""
     ) {
         val appCtx = context.applicationContext
+        GuardAccessibilityService.requestGoHome()
         val maskIntent = Intent(appCtx, KidsLauncherActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
