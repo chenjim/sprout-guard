@@ -45,8 +45,8 @@ android {
         applicationId = "com.tjz.padguard"
         minSdk = 28
         targetSdk = 34
-        versionCode = 278
-        versionName = "3.36.0"
+        versionCode = 279
+        versionName = "3.37.0"
 
         // 可选：通过 CI 环境变量 LAN_UPDATE_MIRROR_BASE 注入默认局域网镜像源（源码不硬编码任何私网 IP）
         val lanMirrorBases = (System.getenv("LAN_UPDATE_MIRROR_BASE") ?: "")

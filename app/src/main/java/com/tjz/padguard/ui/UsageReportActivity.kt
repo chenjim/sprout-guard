@@ -1,11 +1,9 @@
 package com.tjz.padguard.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.os.Environment
+import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -14,6 +12,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -23,11 +22,14 @@ import com.tjz.padguard.audit.AuditEvent
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.audit.DailyUsageReport
+import com.tjz.padguard.audit.LogExportScope
+import com.tjz.padguard.audit.LogExporter
+import com.tjz.padguard.audit.PreparedLogExport
 import com.tjz.padguard.security.ChildFaceStore
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PolicyStore
+import com.tjz.padguard.security.ParentAuthSessionManager
 import com.tjz.padguard.security.ParentSessionGuard
-import java.io.File
 import java.time.LocalDate
 
 class UsageReportActivity : AppCompatActivity() {
@@ -51,6 +53,29 @@ class UsageReportActivity : AppCompatActivity() {
     private var selectedChildId: String = "ALL"
     private var selectedFilterGroup: String = "ALL"
     private var allDayEvents: List<AuditEvent> = emptyList()
+    private var pendingLogExport: PreparedLogExport? = null
+
+    private val exportLogFileLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val pending = pendingLogExport
+        pendingLogExport = null
+        val uri = if (result.resultCode == RESULT_OK) result.data?.data else null
+        if (uri == null || pending == null) return@registerForActivityResult
+        LogExporter.writeTextToUri(this, uri, pending.content)
+            .onSuccess {
+                val displayName = LogExporter.resolveDisplayName(this, uri) ?: pending.fileName
+                auditStore.logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "导出日志文件",
+                    "${pending.summaryLabel} → $displayName"
+                )
+                Toast.makeText(this, "日志已保存：$displayName", Toast.LENGTH_LONG).show()
+            }
+            .onFailure { e ->
+                Toast.makeText(this, "保存日志失败：${e.message}", Toast.LENGTH_LONG).show()
+            }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,7 +157,7 @@ class UsageReportActivity : AppCompatActivity() {
         btnPickDate.setOnClickListener { showDatePickerList() }
 
         findViewById<Button>(R.id.btnExportReport).setOnClickListener {
-            exportCurrentDayReport()
+            showLogExportDialog()
         }
 
         rebuildFilterChips()
@@ -407,32 +432,41 @@ class UsageReportActivity : AppCompatActivity() {
         rvAuditEvents.visibility = if (filtered.isEmpty()) View.GONE else View.VISIBLE
     }
 
-    private fun exportCurrentDayReport() {
+    private fun showLogExportDialog() {
         val dateKey = currentDate.toString()
-        val enrolled = ChildFaceStore.get(this).getProfiles().map { it.id to it.name }
-        val content = auditStore.buildPlainTextExport(
-            dateKey = dateKey,
-            filterChildId = selectedChildId,
-            enrolledProfiles = enrolled
-        )
-        val cm = getSystemService(ClipboardManager::class.java)
-        cm?.setPrimaryClip(ClipData.newPlainText("PadTimeGuardReport_$dateKey", content))
-
-        val savedPath = runCatching {
-            val dir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: filesDir
-            dir.mkdirs()
-            val suffix = if (selectedChildId != "ALL") "_$selectedChildId" else ""
-            val outFile = File(dir, "PadTimeGuard_Report_${dateKey}${suffix}.txt")
-            outFile.writeText(content, Charsets.UTF_8)
-            outFile.absolutePath
-        }.getOrNull()
-
-        val msg = if (savedPath != null) {
-            "日报已复制到剪贴板，并保存至：$savedPath"
+        val childLabel = if (selectedChildId != "ALL") {
+            ChildFaceStore.get(this).getProfiles().firstOrNull { it.id == selectedChildId }?.name
+                ?: selectedChildId
         } else {
-            "日报已复制到剪贴板，可直接粘贴到微信/备忘录查看"
+            null
         }
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        LogExportDialogHelper.show(
+            activity = this,
+            currentDateKey = dateKey,
+            filterChildId = selectedChildId,
+            filterChildLabel = childLabel,
+            defaultScope = LogExportScope.ALL_LOGS
+        ) { prepared ->
+            pendingLogExport = prepared
+            ParentAuthSessionManager.global.grantExternalSettingsGrace(SystemClock.elapsedRealtime())
+            runCatching {
+                exportLogFileLauncher.launch(LogExporter.createSaveDocumentIntent(prepared.fileName))
+            }.onFailure {
+                pendingLogExport = null
+                LogExporter.saveToDownloadsDirectory(this, prepared.fileName, prepared.content)
+                    .onSuccess { savedPath ->
+                        auditStore.logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "导出日志文件",
+                            "${prepared.summaryLabel} → $savedPath（文件选择器不可用，已回退下载目录）"
+                        )
+                        Toast.makeText(this, "系统文件选择器不可用，已自动保存至：$savedPath", Toast.LENGTH_LONG).show()
+                    }
+                    .onFailure { e ->
+                        Toast.makeText(this, "导出日志失败：${e.message}", Toast.LENGTH_LONG).show()
+                    }
+            }
+        }
     }
 
     private fun emptyLine(text: String): TextView = TextView(this).apply {

@@ -21,6 +21,8 @@ import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.audit.CrashLogStore
+import com.tjz.padguard.audit.LogExportScope
+import com.tjz.padguard.audit.LogExporter
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.PinVerifyOutcome
@@ -270,7 +272,20 @@ class EmergencyRecoveryActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("崩溃诊断日志")
             .setMessage(text.take(3000))
-            .setPositiveButton("复制全部日志") { _, _ ->
+            .setPositiveButton("导出到下载目录") { _, _ ->
+                val prepared = LogExporter.prepareExport(
+                    context = this,
+                    scope = LogExportScope.ALL_LOGS
+                )
+                LogExporter.saveToDownloadsDirectory(this, prepared.fileName, prepared.content)
+                    .onSuccess { savedPath ->
+                        Toast.makeText(this, "全部日志已导出至：$savedPath", Toast.LENGTH_LONG).show()
+                    }
+                    .onFailure { e ->
+                        Toast.makeText(this, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
+                    }
+            }
+            .setNeutralButton("复制崩溃日志") { _, _ ->
                 val cm = getSystemService(ClipboardManager::class.java)
                 cm?.setPrimaryClip(ClipData.newPlainText("PadGuardCrashLogs", text))
                 Toast.makeText(this, "已复制崩溃日志到剪贴板", Toast.LENGTH_SHORT).show()

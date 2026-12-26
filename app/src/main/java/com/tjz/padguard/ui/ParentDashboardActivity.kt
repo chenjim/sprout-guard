@@ -39,6 +39,9 @@ import com.tjz.padguard.R
 import com.tjz.padguard.audit.AuditEventType
 import com.tjz.padguard.audit.AuditLogStore
 import com.tjz.padguard.audit.CrashLogStore
+import com.tjz.padguard.audit.LogExportScope
+import com.tjz.padguard.audit.LogExporter
+import com.tjz.padguard.audit.PreparedLogExport
 import com.tjz.padguard.kiosk.KioskController
 import com.tjz.padguard.kiosk.OemCompatibility
 import com.tjz.padguard.policy.AppPolicyInheritance
@@ -142,6 +145,29 @@ class ParentDashboardActivity : AppCompatActivity() {
 
     private var pendingTotpWebHtml: String? = null
     private var pendingMqttWebHtml: String? = null
+    private var pendingLogExport: PreparedLogExport? = null
+
+    private val exportLogFileLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val pending = pendingLogExport
+        pendingLogExport = null
+        val uri = if (result.resultCode == RESULT_OK) result.data?.data else null
+        if (uri == null || pending == null) return@registerForActivityResult
+        LogExporter.writeTextToUri(this, uri, pending.content)
+            .onSuccess {
+                val displayName = LogExporter.resolveDisplayName(this, uri) ?: pending.fileName
+                AuditLogStore.get(this).logEvent(
+                    AuditEventType.POLICY_CHANGE,
+                    "导出日志文件",
+                    "${pending.summaryLabel} → $displayName"
+                )
+                Toast.makeText(this, "日志已保存：$displayName", Toast.LENGTH_LONG).show()
+            }
+            .onFailure { e ->
+                Toast.makeText(this, "保存日志失败：${e.message}", Toast.LENGTH_LONG).show()
+            }
+    }
 
     private val exportMqttHtmlLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/html")
@@ -2572,6 +2598,15 @@ class ParentDashboardActivity : AppCompatActivity() {
                 addTopDivider = true
             ) {
                 showCrashLogsDialog()
+            }
+            addCardActionRow(
+                advMaintBody,
+                title = "导出日志",
+                subtitle = "导出全部历史审计日志与崩溃诊断日志（默认存下载目录，可自选位置）",
+                trailingText = "导出",
+                addTopDivider = true
+            ) {
+                showLogExportDialog(defaultScope = LogExportScope.ALL_LOGS)
             }
             addCardActionRow(
                 advMaintBody,
@@ -5079,6 +5114,33 @@ class ParentDashboardActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showLogExportDialog(defaultScope: LogExportScope = LogExportScope.ALL_LOGS) {
+        LogExportDialogHelper.show(
+            activity = this,
+            defaultScope = defaultScope
+        ) { prepared ->
+            pendingLogExport = prepared
+            grantExternalMaintenanceWindow()
+            runCatching {
+                exportLogFileLauncher.launch(LogExporter.createSaveDocumentIntent(prepared.fileName))
+            }.onFailure {
+                pendingLogExport = null
+                LogExporter.saveToDownloadsDirectory(this, prepared.fileName, prepared.content)
+                    .onSuccess { savedPath ->
+                        AuditLogStore.get(this).logEvent(
+                            AuditEventType.POLICY_CHANGE,
+                            "导出日志文件",
+                            "${prepared.summaryLabel} → $savedPath（文件选择器不可用，已回退下载目录）"
+                        )
+                        Toast.makeText(this, "系统文件选择器不可用，已自动保存至：$savedPath", Toast.LENGTH_LONG).show()
+                    }
+                    .onFailure { e ->
+                        Toast.makeText(this, "导出日志失败：${e.message}", Toast.LENGTH_LONG).show()
+                    }
+            }
+        }
+    }
+
     private fun showCrashLogsDialog() {
         val crashStore = CrashLogStore.get(this)
         val records = crashStore.getRecords()
@@ -5096,10 +5158,8 @@ class ParentDashboardActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("崩溃日志与运行健康（共 ${records.size} 条）")
             .setMessage(msg)
-            .setPositiveButton("复制全部诊断日志") { _, _ ->
-                val cm = getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("PadGuardCrashLogs", crashStore.exportAllAsText()))
-                Toast.makeText(this, "诊断日志已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            .setPositiveButton("导出日志") { _, _ ->
+                showLogExportDialog(defaultScope = LogExportScope.CRASH_LOGS)
             }
             .setNeutralButton("清空日志") { _, _ ->
                 crashStore.clearAll()
