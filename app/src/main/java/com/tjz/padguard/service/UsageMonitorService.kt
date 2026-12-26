@@ -812,11 +812,32 @@ class UsageMonitorService : Service() {
             return
         }
 
+        val todayDateKey = LocalDate.now().toString()
+        if (trackedSessionPkg != null && trackedSessionDateKey.isNotEmpty() && trackedSessionDateKey != todayDateKey) {
+            // 跨自然日午夜 00:00 自动切分昨日与今日会话分片，保证每日报表与管控日限口径严格对齐
+            flushTrackedSession(nowEpochSec)
+        }
+
         if (fgPkg == trackedSessionPkg && curChildId == trackedSessionChildId) {
             if (deltaSec > 0) {
                 trackedSessionDurationSec += deltaSec
                 if (curChildName.isNotBlank()) {
                     trackedSessionChildName = curChildName
+                }
+                if ((trackedSessionDurationSec - trackedSessionPersistedSec) >= SESSION_CHECKPOINT_INTERVAL_SEC) {
+                    AuditLogStore.get(this).checkpointAppSession(
+                        packageName = trackedSessionPkg.orEmpty(),
+                        appLabel = trackedSessionLabel,
+                        categoryId = trackedSessionCatId,
+                        categoryName = trackedSessionCatName,
+                        startEpochSec = trackedSessionStartEpochSec,
+                        nowEpochSec = nowEpochSec,
+                        durationSec = trackedSessionDurationSec,
+                        previouslyPersistedSec = trackedSessionPersistedSec,
+                        childId = trackedSessionChildId,
+                        childName = trackedSessionChildName
+                    )
+                    trackedSessionPersistedSec = trackedSessionDurationSec
                 }
             }
             return
@@ -835,8 +856,10 @@ class UsageMonitorService : Service() {
         trackedSessionCatName = catName
         trackedSessionChildId = curChildId
         trackedSessionChildName = curChildName
+        trackedSessionDateKey = todayDateKey
         trackedSessionStartEpochSec = nowEpochSec
         trackedSessionDurationSec = deltaSec.coerceAtLeast(1)
+        trackedSessionPersistedSec = 0
 
         AuditLogStore.get(this).recordAppLaunch(
             packageName = pkg,
@@ -852,6 +875,7 @@ class UsageMonitorService : Service() {
     private fun flushTrackedSession(endEpochSec: Long) {
         val pkg = trackedSessionPkg ?: return
         val dur = trackedSessionDurationSec
+        val prevPersisted = trackedSessionPersistedSec
         val start = trackedSessionStartEpochSec
         val label = trackedSessionLabel
         val catId = trackedSessionCatId
@@ -860,7 +884,9 @@ class UsageMonitorService : Service() {
         val childName = trackedSessionChildName
 
         trackedSessionPkg = null
+        trackedSessionDateKey = ""
         trackedSessionDurationSec = 0
+        trackedSessionPersistedSec = 0
         trackedSessionStartEpochSec = 0L
         trackedSessionChildId = ""
         trackedSessionChildName = ""
@@ -875,7 +901,8 @@ class UsageMonitorService : Service() {
                 endEpochSec = maxOf(endEpochSec, start + dur),
                 durationSec = dur,
                 childId = childId,
-                childName = childName
+                childName = childName,
+                previouslyPersistedSec = prevPersisted
             )
         }
     }
@@ -945,6 +972,7 @@ class UsageMonitorService : Service() {
         private const val NOTIFICATION_ID_HEADS_UP = 1002
         private const val UPDATE_CHECK_INTERVAL_SEC = 12 * 3600L
         private const val ENFORCE_RETRY_COOLDOWN_MS = 1_500L
+        private const val SESSION_CHECKPOINT_INTERVAL_SEC = 60
 
         @Volatile
         private var activeInstance: UsageMonitorService? = null
@@ -993,7 +1021,9 @@ class UsageMonitorService : Service() {
             className: String?,
             ownPackage: String,
             activeImePkg: String?,
-            isImeSystemOrNoLauncher: Boolean
+            isImeSystemOrNoLauncher: Boolean,
+            isImeOverlayWindow: Boolean = false,
+            isVerifiedTransientSystemOverlay: Boolean = false
         ) {
             activeInstance?.foregroundTracker?.onAccessibilityWindowChanged(
                 pkg = pkg,
@@ -1001,7 +1031,9 @@ class UsageMonitorService : Service() {
                 ownPackage = ownPackage,
                 activeImePkg = activeImePkg,
                 isImeSystemOrNoLauncher = isImeSystemOrNoLauncher,
-                nowElapsedMs = SystemClock.elapsedRealtime()
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                isImeOverlayWindow = isImeOverlayWindow,
+                isVerifiedTransientSystemOverlay = isVerifiedTransientSystemOverlay
             )
         }
 

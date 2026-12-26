@@ -211,6 +211,10 @@ object EssentialPackagePolicy {
         if (!activeDefaultImePackage.isNullOrBlank()) {
             allow.add(activeDefaultImePackage)
         }
+        for (imePkg in enabledImePackages) {
+            val clean = imePkg.trim()
+            if (clean.isNotEmpty()) allow.add(clean)
+        }
         return allow
     }
 

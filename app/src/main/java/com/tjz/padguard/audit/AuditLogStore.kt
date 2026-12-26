@@ -678,6 +678,39 @@ class AuditLogStore private constructor(appContext: Context) {
         )
     }
 
+    /**
+     * 长会话运行期间每 60 秒增量落盘检查点（不写 APP_STOP 退出日志，仅原地刷新当日报表明细与当前时段记录），
+     * 防止平板意外断电、重启或静默 OTA 强杀丢失长时段使用报表。
+     */
+    fun checkpointAppSession(
+        packageName: String,
+        appLabel: String,
+        categoryId: String,
+        categoryName: String,
+        startEpochSec: Long,
+        nowEpochSec: Long,
+        durationSec: Int,
+        previouslyPersistedSec: Int,
+        childId: String = "",
+        childName: String = ""
+    ) = synchronized(lock) {
+        if (durationSec <= 0 || durationSec <= previouslyPersistedSec) return@synchronized
+        val dateKey = if (startEpochSec > 0L) dateKeyOf(startEpochSec) else dateKeyOf(nowEpochSec)
+        val report = loadDailyReportLocked(dateKey).upsertSessionProgress(
+            packageName = packageName,
+            appLabel = appLabel,
+            categoryId = categoryId,
+            categoryName = categoryName,
+            startEpochSec = startEpochSec,
+            endEpochSec = maxOf(nowEpochSec, startEpochSec + durationSec),
+            durationSec = durationSec,
+            previouslyPersistedSec = previouslyPersistedSec,
+            childId = childId,
+            childName = childName
+        )
+        saveDailyReportLocked(report)
+    }
+
     fun recordAppSessionEnd(
         packageName: String,
         appLabel: String,
@@ -687,11 +720,12 @@ class AuditLogStore private constructor(appContext: Context) {
         endEpochSec: Long,
         durationSec: Int,
         childId: String = "",
-        childName: String = ""
+        childName: String = "",
+        previouslyPersistedSec: Int = 0
     ) = synchronized(lock) {
         if (durationSec <= 0) return@synchronized
-        val dateKey = dateKeyOf(endEpochSec)
-        val report = loadDailyReportLocked(dateKey).recordSessionEnd(
+        val dateKey = if (startEpochSec > 0L) dateKeyOf(startEpochSec) else dateKeyOf(endEpochSec)
+        val report = loadDailyReportLocked(dateKey).upsertSessionProgress(
             packageName = packageName,
             appLabel = appLabel,
             categoryId = categoryId,
@@ -699,6 +733,7 @@ class AuditLogStore private constructor(appContext: Context) {
             startEpochSec = startEpochSec,
             endEpochSec = endEpochSec,
             durationSec = durationSec,
+            previouslyPersistedSec = previouslyPersistedSec,
             childId = childId,
             childName = childName
         )

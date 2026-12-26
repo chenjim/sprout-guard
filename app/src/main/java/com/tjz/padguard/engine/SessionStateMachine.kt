@@ -317,6 +317,59 @@ object SessionStateMachine {
         )
     }
 
+    /**
+     * 计算指定跨分类总时长池今日累计已用秒数（纯函数）：
+     * - 当分类开启 sharedTimingEnabled 时，除累加分类共享桶 __cat__:<catId> 外，
+     *   同步累加该分类下设为 CUSTOM_STANDALONE（独立状态桶为 packageName）应用的今日已用秒数，杜绝独立规则应用逃逸总池。
+     */
+    fun computeQuotaPoolUsedSec(
+        pool: QuotaPoolConfig,
+        catMap: Map<String, CategoryConfig>,
+        allRules: Collection<AppRule>,
+        states: Map<String, AppRuntimeState>,
+        todayKey: String,
+        overrideKey: String? = null,
+        overrideState: AppRuntimeState? = null
+    ): Int {
+        val rulesByCat = allRules.groupBy { it.categoryId }
+        var total = 0
+        for (catId in pool.categoryIds.distinct()) {
+            val cat = catMap[catId] ?: continue
+            if (cat.sharedTimingEnabled) {
+                val catKey = AppRuntimeState.categoryStateKey(catId)
+                val catState = if (catKey == overrideKey && overrideState != null) overrideState else states[catKey]
+                if (catState != null && catState.dateKey == todayKey) {
+                    total += catState.todayUsedSec
+                }
+                val catRules = rulesByCat[catId].orEmpty()
+                for (r in catRules) {
+                    if (r.policyMode != AppPolicyInheritance.CUSTOM_STANDALONE) continue
+                    val appState = if (r.packageName == overrideKey && overrideState != null) {
+                        overrideState
+                    } else {
+                        states[r.packageName]
+                    }
+                    if (appState != null && appState.dateKey == todayKey) {
+                        total += appState.todayUsedSec
+                    }
+                }
+            } else {
+                val catRules = rulesByCat[catId].orEmpty()
+                for (r in catRules) {
+                    val st = if (r.packageName == overrideKey && overrideState != null) {
+                        overrideState
+                    } else {
+                        states[r.packageName]
+                    }
+                    if (st != null && st.dateKey == todayKey) {
+                        total += st.todayUsedSec
+                    }
+                }
+            }
+        }
+        return total
+    }
+
     /** 兼容旧版直接传入 AppRule 的调用（单元测试兼容） */
     fun evaluateAndStep(
         rule: AppRule,
@@ -370,20 +423,23 @@ object SessionStateMachine {
         warningLeadSec: Int = 60,
         appBonusExcludeSharedUntilEpochSec: Long = rawState.bonusExcludeSharedUntilEpochSec,
         rawAppBonusState: AppRuntimeState? = null,
-        todayStartEpochSec: Long? = null
+        todayStartEpochSec: Long? = null,
+        expiryBufferMinutes: Int = TemporaryBonusPolicy.BONUS_EXPIRY_BUFFER_UNLIMITED
     ): AppEvaluation {
         var state = TemporaryBonusPolicy.normalizeBonusStateAcrossDay(
             raw = rawState,
             today = today,
             nowEpochSec = nowEpochSec,
-            todayStartEpochSec = todayStartEpochSec
+            todayStartEpochSec = todayStartEpochSec,
+            expiryBufferMinutes = expiryBufferMinutes
         )
-        val appBonus = rawAppBonusState?.let {
+        var appBonus = rawAppBonusState?.let {
             TemporaryBonusPolicy.normalizeBonusStateAcrossDay(
                 raw = it,
                 today = today,
                 nowEpochSec = nowEpochSec,
-                todayStartEpochSec = todayStartEpochSec
+                todayStartEpochSec = todayStartEpochSec,
+                expiryBufferMinutes = expiryBufferMinutes
             )
         }
 
@@ -411,13 +467,38 @@ object SessionStateMachine {
             sleepBypassUntilEpochSec <= nowEpochSec &&
             (!schedule.isCompletelyUnlimited || sleepSchedule.applyToUnlimitedApps)
 
+        // 入睡清旧留新：进入生效的睡眠时段后，凡在本次睡眠起点之前授予的残留临时加时一律立即失效并原地清零，
+        // 仅本次入睡后（bonusGrantEpochSec >= currentSleepStartEpochSec）家长新批的临时放行允许豁免当晚睡眠。
+        var revokedStalePreSleepBonus = false
+        if (sleepActiveNow) {
+            val sleepStartEpochSec = sleepSchedule.resolveCurrentSleepStartEpochSec(
+                nowEpochSec = nowEpochSec,
+                minuteOfDay = minuteOfDay,
+                todayStartEpochSec = todayStartEpochSec
+            )
+            if (sleepStartEpochSec != null) {
+                if (state.hasAnyPersistedBonusFields() && state.bonusGrantEpochSec < sleepStartEpochSec) {
+                    state = state.clearBonusFields()
+                    revokedStalePreSleepBonus = true
+                }
+                val curAppBonus = appBonus
+                if (curAppBonus != null &&
+                    curAppBonus.hasAnyPersistedBonusFields() &&
+                    curAppBonus.bonusGrantEpochSec < sleepStartEpochSec
+                ) {
+                    appBonus = curAppBonus.clearBonusFields()
+                    revokedStalePreSleepBonus = true
+                }
+            }
+        }
+
         // 1. 最高优先级：临时加时/单次访问令牌
         //    - 新版按前台实际使用秒数（bonusRemainingSec）净额扣减，退回主界面/息屏完全冻结不掉秒；
         //    - 加时耗尽瞬间（nextBonusRem == 0）立即触发强制休息冷却或对应限制，绝不无缝白送下一轮常规单次时长！
         val separateAppBonusRem = appBonus?.effectiveBonusRemainingSec(nowEpochSec) ?: 0
         val selfBonusRem = state.effectiveBonusRemainingSec(nowEpochSec)
         val hasManagedBonus = separateAppBonusRem > 0 || selfBonusRem > 0
-        val legacyParamBonusRem = if (!hasManagedBonus && appBonus == null && state.bonusGrantEpochSec == 0L && appBonusGraceUntilEpochSec > nowEpochSec) {
+        val legacyParamBonusRem = if (!revokedStalePreSleepBonus && !hasManagedBonus && appBonus == null && state.bonusGrantEpochSec == 0L && appBonusGraceUntilEpochSec > nowEpochSec) {
             (appBonusGraceUntilEpochSec - nowEpochSec).toInt().coerceAtLeast(0)
         } else {
             0

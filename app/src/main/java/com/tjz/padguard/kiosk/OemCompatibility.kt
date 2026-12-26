@@ -424,6 +424,16 @@ object OemCompatibility {
         )
     }
 
+    /** 判断系统当前是否正处于活跃电话通话或紧急呼叫拨号宽限窗口期（支持锁屏紧急呼叫保护） */
+    fun isInActiveSystemCallOrEmergencyGrace(context: Context, nowElapsedMs: Long): Boolean {
+        val inSystemCall = runCatching {
+            @Suppress("MissingPermission")
+            context.getSystemService(TelecomManager::class.java)?.isInCall == true
+        }.getOrDefault(false)
+        if (inSystemCall) return true
+        return ParentAuthSessionManager.global.isEmergencyDialGraceActive(nowElapsedMs)
+    }
+
     /**
      * 判断当前前台是否为允许通行的系统紧急呼叫/活跃通话界面：
      * - 仅限经过 FLAG_SYSTEM 校验的系统原生拨号/通话组件；
@@ -438,11 +448,7 @@ object OemCompatibility {
         if (pkg !in dialerPkgs) return false
         val isSys = isSystemAppPackage(context, pkg)
         if (!isSys) return false
-        val inSystemCall = runCatching {
-            @Suppress("MissingPermission")
-            context.getSystemService(TelecomManager::class.java)?.isInCall == true
-        }.getOrDefault(false)
-        val inDialGrace = ParentAuthSessionManager.global.isEmergencyDialGraceActive(nowElapsedMs)
+        val inCallOrDialGrace = isInActiveSystemCallOrEmergencyGrace(context, nowElapsedMs)
         val hasLauncher = runCatching {
             context.packageManager.getLaunchIntentForPackage(pkg) != null
         }.getOrDefault(false)
@@ -450,7 +456,7 @@ object OemCompatibility {
             pkg = pkg,
             verifiedSystemDialerPackages = dialerPkgs,
             isSystemApp = isSys,
-            isInCallOrEmergencyDialGrace = inSystemCall || inDialGrace,
+            isInCallOrEmergencyDialGrace = inCallOrDialGrace,
             hasLauncherEntry = hasLauncher
         )
     }

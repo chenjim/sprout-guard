@@ -155,7 +155,7 @@ class GuardAccessibilityService : AccessibilityService() {
             isVerifiedTransientSystemOverlay = isTransientSysOverlay
         )
 
-        if (pkg == packageName) return
+        if (pkg == packageName || isImeOverlay || isTransientSysOverlay) return
 
         val store = PolicyStore.get(this)
         if (!store.isGuardActive || KioskController.isParentExemptNow()) return

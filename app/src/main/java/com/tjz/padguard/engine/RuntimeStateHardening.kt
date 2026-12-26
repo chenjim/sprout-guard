@@ -404,12 +404,17 @@ object TemporaryBonusPolicy {
                 )
             }
             val cappedRem = raw.bonusRemainingSec.coerceIn(0, MAX_STACKED_BONUS_SEC.toInt())
-            return if (cappedRem == raw.bonusRemainingSec) {
+            return if (cappedRem == raw.bonusRemainingSec &&
+                effectiveGraceUntil == raw.bonusGraceUntilEpochSec &&
+                effectiveExcludeUntil == raw.bonusExcludeSharedUntilEpochSec
+            ) {
                 raw
             } else {
                 raw.copy(
                     bonusRemainingSec = cappedRem,
-                    bonusExcludeSharedRemainingSec = raw.bonusExcludeSharedRemainingSec.coerceIn(0, cappedRem)
+                    bonusExcludeSharedRemainingSec = raw.bonusExcludeSharedRemainingSec.coerceIn(0, cappedRem),
+                    bonusGraceUntilEpochSec = effectiveGraceUntil,
+                    bonusExcludeSharedUntilEpochSec = effectiveExcludeUntil
                 )
             }
         }

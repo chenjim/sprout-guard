@@ -266,7 +266,8 @@ class ForegroundPackageTracker {
         isInteractive: Boolean,
         isKeyguardLocked: Boolean
     ): String? {
-        if (!isInteractive) return null
+        // 息屏或亮屏停在锁屏界面未解锁期间严格停表，杜绝锁屏态偷扣息屏前应用的时长与临时加时额度
+        if (!isInteractive || isKeyguardLocked) return null
 
         var bestPkg: String? = null
         var bestTs: Long = 0L
@@ -293,8 +294,7 @@ class ForegroundPackageTracker {
 
         // 4. 桌面点击启动应用的 4 秒短时提示（仅在未锁屏且尚无更新事件覆盖时生效）
         val hPkg = launchHintPkg
-        if (!isKeyguardLocked &&
-            hPkg != null &&
+        if (hPkg != null &&
             launchHintElapsedMs > 0L &&
             (nowElapsedMs - launchHintElapsedMs) in 0L..LAUNCH_HINT_TTL_MS &&
             launchHintElapsedMs > bestTs
@@ -316,19 +316,27 @@ class ForegroundPackageTracker {
         const val LAUNCH_HINT_TTL_MS: Long = 4_000L
         const val WALL_CLOCK_SKEW_TOLERANCE_MS: Long = 5_000L
 
+        val DEFAULT_TRANSIENT_SYSTEM_PACKAGES: Set<String> = setOf(
+            "android",
+            "com.android.systemui"
+        )
+
         /**
-         * 过滤瞬态系统/悬浮窗口，避免误将 Toast、音量条、通知栏、软键盘或本应用边缘手势条当成前台应用切换。
+         * 过滤瞬态系统/悬浮窗口，避免误将 Toast、音量条、通知栏、软键盘（含带桌面图标的第三方输入法软键盘）或本应用边缘手势条当成前台应用切换。
          */
         fun isTransientAccessibilityWindow(
             pkg: String,
             className: String?,
             ownPackage: String,
             activeImePkg: String?,
-            isImeSystemOrNoLauncher: Boolean
+            isImeSystemOrNoLauncher: Boolean,
+            isImeOverlayWindow: Boolean = false,
+            isVerifiedTransientSystemOverlay: Boolean = false
         ): Boolean {
             val cleanPkg = pkg.trim()
             if (cleanPkg.isEmpty()) return true
             if (cleanPkg == "android" || cleanPkg == "com.android.systemui") return true
+            if (isImeOverlayWindow || isVerifiedTransientSystemOverlay) return true
 
             val cls = className?.trim().orEmpty()
             if (cls.contains("Toast", ignoreCase = true)) return true
@@ -340,7 +348,7 @@ class ForegroundPackageTracker {
                 }
             }
 
-            // 忽略软键盘窗口（若为带独立桌面入口的非系统第三方输入法主界面，则仍放行追踪以便管控拦截）
+            // 兼容旧单测分支：忽略无桌面入口或系统内置输入法窗口
             if (!activeImePkg.isNullOrBlank() && cleanPkg == activeImePkg && isImeSystemOrNoLauncher) {
                 return true
             }
