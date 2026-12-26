@@ -513,12 +513,18 @@ function applyDashboardData(d){
     const btnBonus=el('button','mini-btn','+'+bonusMin+'分');
     btnBonus.type='button';
     btnBonus.addEventListener('click',()=>bonusApp(String(a.packageName||''),bonusMin,targetCid));
+    const btnSetRem=el('button','mini-btn','设时长');
+    btnSetRem.type='button';
+    btnSetRem.style.background='#E8F0FE';
+    btnSetRem.style.color='#1A73E8';
+    btnSetRem.addEventListener('click',()=>setBonusRemainApp(String(a.packageName||''),String(a.label||a.packageName||''),Number(a.remainMin),targetCid));
     const btnFocus=el('button','mini-btn','专注');
     btnFocus.type='button';
     btnFocus.style.background='#EFEFF4';
     btnFocus.style.color='var(--ink)';
     btnFocus.addEventListener('click',()=>focusApp(String(a.packageName||'')));
     right.appendChild(btnBonus);
+    right.appendChild(btnSetRem);
     right.appendChild(btnFocus);
     row.appendChild(left);
     row.appendChild(right);
@@ -554,6 +560,20 @@ function bonusApp(pkg,min,targetChildId){
     return;
   }
   sendRpc({action:'grant_bonus',packageName:pkg,minutes:min,excludeShared:document.getElementById('chkExcludeShared').checked,targetChildId:targetChildId||''});
+}
+function setBonusRemainApp(pkg,label,currentRemainMin,targetChildId){
+  if(lastStatusSnapshot&&lastStatusSnapshot.multiChildActive&&!targetChildId&&Array.isArray(lastStatusSnapshot.children)&&lastStatusSnapshot.children.length>1){
+    showToast('平板当前未刷脸认领，请先在上方点击选择目标孩子');
+    return;
+  }
+  const defVal=(Number.isFinite(currentRemainMin)&&currentRemainMin>0)?String(Math.min(180,Math.round(currentRemainMin))):'10';
+  const raw=window.prompt('将「'+label+'」剩余时长设为多少分钟？（输入 0 立即清零收回，范围 0~180）',defVal);
+  if(raw===null)return;
+  const trimmed=String(raw).trim();
+  if(!/^\d+$/.test(trimmed)){showToast('请输入 0~180 的整数分钟');return}
+  const m=parseInt(trimmed,10);
+  if(m<0||m>180){showToast('分钟数需在 0~180 之间');return}
+  sendRpc({action:'set_bonus_remaining',packageName:pkg,minutes:m,excludeShared:document.getElementById('chkExcludeShared').checked,targetChildId:targetChildId||''});
 }
 function focusApp(pkg){sendRpc({action:'set_single_focus',packageName:pkg,unlimited:true})}
 function switchScenario(){sendRpc({action:'switch_scenario',scenarioId:document.getElementById('selScenario').value})}

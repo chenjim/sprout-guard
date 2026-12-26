@@ -299,6 +299,28 @@ object TemporaryBonusPolicy {
     const val MAX_SINGLE_BONUS_MINUTES = 180
     const val MAX_STACKED_BONUS_SEC = 180 * 60L
     const val MAX_CROSS_MIDNIGHT_CARRY_SEC = 30 * 60L
+    const val DEFAULT_BONUS_EXPIRY_BUFFER_MIN = 30
+    const val BONUS_EXPIRY_BUFFER_UNLIMITED = 0
+    const val MAX_BONUS_EXPIRY_BUFFER_MIN = 240
+
+    fun computeBonusValidityUntil(
+        nowEpochSec: Long,
+        bonusRemainingSec: Int,
+        nextMidnightEpochSec: Long,
+        expiryBufferMinutes: Int = DEFAULT_BONUS_EXPIRY_BUFFER_MIN
+    ): Long {
+        val midnightTailCap = if (nextMidnightEpochSec > nowEpochSec) {
+            nextMidnightEpochSec + MAX_CROSS_MIDNIGHT_CARRY_SEC
+        } else {
+            nowEpochSec + MAX_STACKED_BONUS_SEC
+        }
+        if (expiryBufferMinutes <= BONUS_EXPIRY_BUFFER_UNLIMITED) {
+            return maxOf(midnightTailCap, nowEpochSec + 60L)
+        }
+        val safeBufSec = expiryBufferMinutes.coerceIn(1, MAX_BONUS_EXPIRY_BUFFER_MIN) * 60L
+        val rawUntil = nowEpochSec + bonusRemainingSec.coerceAtLeast(0).toLong() + safeBufSec
+        return minOf(rawUntil, midnightTailCap).coerceAtLeast(nowEpochSec + 60L)
+    }
 
     fun normalizeBonusAcrossDay(
         stateDateKey: String,
@@ -413,7 +435,8 @@ object TemporaryBonusPolicy {
         today: LocalDate,
         nextMidnightEpochSec: Long,
         excludeFromShared: Boolean,
-        deviceFrozen: Boolean
+        deviceFrozen: Boolean,
+        expiryBufferMinutes: Int = DEFAULT_BONUS_EXPIRY_BUFFER_MIN
     ): Map<String, AppRuntimeState> {
         if (deviceFrozen || packageName.isBlank()) return states
         val safeMinutes = minutes.coerceIn(1, MAX_SINGLE_BONUS_MINUTES)
@@ -439,12 +462,12 @@ object TemporaryBonusPolicy {
             carriedExclude
         }
 
-        val midnightTailCap = if (nextMidnightEpochSec > nowEpochSec) {
-            nextMidnightEpochSec + MAX_CROSS_MIDNIGHT_CARRY_SEC
-        } else {
-            nowEpochSec + MAX_STACKED_BONUS_SEC
-        }
-        val validityUntil = maxOf(midnightTailCap, nowEpochSec + 60L)
+        val validityUntil = computeBonusValidityUntil(
+            nowEpochSec = nowEpochSec,
+            bonusRemainingSec = newBonusRem,
+            nextMidnightEpochSec = nextMidnightEpochSec,
+            expiryBufferMinutes = expiryBufferMinutes
+        )
         val nextGrantSeq = maxOf(nowEpochSec, rawApp.bonusGrantEpochSec + 1L)
 
         all[packageName] = normalizedApp.copy(
@@ -452,6 +475,98 @@ object TemporaryBonusPolicy {
             currentSessionUsedSec = 0,
             bonusRemainingSec = newBonusRem,
             bonusGrantedTotalSec = newBonusTotal,
+            bonusExcludeSharedRemainingSec = newExcludeRem,
+            bonusGrantEpochSec = nextGrantSeq,
+            bonusGraceUntilEpochSec = validityUntil,
+            bonusExcludeSharedUntilEpochSec = if (newExcludeRem > 0) validityUntil else 0L,
+            warnedInCurrentSession = false
+        )
+
+        if (stateKey.isNotBlank() && stateKey != packageName) {
+            val rawCat = all[stateKey]
+            if (rawCat != null) {
+                val catBase = if (rawCat.dateKey != todayKey) {
+                    rawCat.copy(
+                        dateKey = todayKey,
+                        todayUsedSec = 0,
+                        currentSessionUsedSec = 0,
+                        cooldownUntilEpochSec = 0L,
+                        bonusRemainingSec = 0,
+                        bonusGrantedTotalSec = 0,
+                        bonusExcludeSharedRemainingSec = 0,
+                        bonusGraceUntilEpochSec = 0L,
+                        bonusExcludeSharedUntilEpochSec = 0L,
+                        warnedInCurrentSession = false
+                    )
+                } else {
+                    rawCat.copy(
+                        currentSessionUsedSec = 0,
+                        warnedInCurrentSession = false
+                    )
+                }
+                all[stateKey] = catBase
+            }
+        }
+        return all
+    }
+
+    /**
+     * 一键将指定应用的临时剩余时长精确覆写为目标分钟数：
+     * - minutes <= 0：立即清零该应用的临时加时额度（整机停用状态下亦允许清零）；
+     * - minutes > 0：将剩余时长直接设为 minutes（1..180 分），并按全局缓冲规则刷新有效期天际线。
+     */
+    fun applyExactBonusRemaining(
+        states: Map<String, AppRuntimeState>,
+        packageName: String,
+        stateKey: String,
+        minutes: Int,
+        nowEpochSec: Long,
+        today: LocalDate,
+        nextMidnightEpochSec: Long,
+        excludeFromShared: Boolean = false,
+        deviceFrozen: Boolean = false,
+        expiryBufferMinutes: Int = DEFAULT_BONUS_EXPIRY_BUFFER_MIN
+    ): Map<String, AppRuntimeState> {
+        if (packageName.isBlank()) return states
+        val todayKey = today.toString()
+        val all = LinkedHashMap<String, AppRuntimeState>(states)
+
+        if (minutes <= 0) {
+            val rawApp = all[packageName] ?: return all
+            all[packageName] = rawApp.copy(
+                bonusRemainingSec = 0,
+                bonusGrantedTotalSec = 0,
+                bonusExcludeSharedRemainingSec = 0,
+                bonusGraceUntilEpochSec = 0L,
+                bonusExcludeSharedUntilEpochSec = 0L,
+                warnedInCurrentSession = false
+            )
+            return all
+        }
+
+        if (deviceFrozen) return states
+        val safeMinutes = minutes.coerceIn(1, MAX_SINGLE_BONUS_MINUTES)
+        val exactSec = safeMinutes * 60
+        val rawApp = all[packageName] ?: AppRuntimeState(packageName, todayKey)
+        val normalizedApp = normalizeBonusStateAcrossDay(
+            raw = rawApp,
+            today = today,
+            nowEpochSec = nowEpochSec
+        )
+        val validityUntil = computeBonusValidityUntil(
+            nowEpochSec = nowEpochSec,
+            bonusRemainingSec = exactSec,
+            nextMidnightEpochSec = nextMidnightEpochSec,
+            expiryBufferMinutes = expiryBufferMinutes
+        )
+        val nextGrantSeq = maxOf(nowEpochSec, rawApp.bonusGrantEpochSec + 1L)
+        val newExcludeRem = if (excludeFromShared) exactSec else 0
+
+        all[packageName] = normalizedApp.copy(
+            cooldownUntilEpochSec = 0L,
+            currentSessionUsedSec = 0,
+            bonusRemainingSec = exactSec,
+            bonusGrantedTotalSec = exactSec,
             bonusExcludeSharedRemainingSec = newExcludeRem,
             bonusGrantEpochSec = nextGrantSeq,
             bonusGraceUntilEpochSec = validityUntil,

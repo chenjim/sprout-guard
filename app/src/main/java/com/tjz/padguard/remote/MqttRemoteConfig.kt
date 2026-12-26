@@ -48,6 +48,7 @@ data class PairedRemoteGrant(
             "set_homework_mode",
             "set_device_freeze",
             "grant_bonus",
+            "set_bonus_remaining",
             "get_status"
         )
 
