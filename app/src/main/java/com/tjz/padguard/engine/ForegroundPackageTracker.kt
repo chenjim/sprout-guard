@@ -89,13 +89,13 @@ data class ObservedUsageEvent(
 )
 
 /**
- * 纯 JVM 多源前台包名融合追踪器（P0 解决 HyperOS/MIUI UsageEvents 延迟漏事件与锁屏通知直开盲区）：
+ * 纯 JVM 多源前台包名融合追踪器（P0 解决 HyperOS/MIUI UsageEvents 延迟漏事件、输入法抢焦与锁屏偷跑计时）：
  * 1. UsageStatsManager 事件源：游标仅推进至实际观测到的最新事件时间戳（保留 2 秒重叠），绝不盲目推进到 nowMs；
- *    当前台未知时自动扩大至 60 秒 / 300 秒回溯找回前台应用，并防御系统挂钟回拨；
- * 2. GuardAccessibilityService 实时窗口源：严格过滤 Toast、SystemUI、android 系统框、输入法软键盘及本应用悬浮手势条，
- *    在 UsageEvents 延迟或锁屏推送直开瞬间秒级捕获真实前台应用；
- * 3. 本应用受控桌面显式生命周期源：KidsLauncherActivity.onResume 明确标记回到本应用，防止踢回后重复误触发拦截；
- *    onAppCardClicked 提供 4 秒短生命周期启动提示，弥合启动初期事件空白。
+ *    过滤无独立桌面入口的系统瞬态覆盖层（如 MIUI 安全键盘、音量/截屏浮层），防止抢占宿主应用前台计时；
+ * 2. GuardAccessibilityService 实时窗口源：严格过滤 Toast、SystemUI、输入法软键盘窗口层（含带桌面入口的第三方输入法软键盘）、
+ *    系统瞬态组件及本应用边缘手势条，收起键盘后焦点 100% 留在底层宿主应用；
+ * 3. 锁屏未解锁严格停表：isKeyguardLocked == true 期间一律返回 null，消除亮屏停在锁屏壁纸时偷扣锁屏前应用额度；
+ * 4. 本应用受控桌面显式生命周期源：KidsLauncherActivity.onResume 明确标记回到本应用，onAppCardClicked 提供 4 秒启动桥接。
  */
 class ForegroundPackageTracker {
 

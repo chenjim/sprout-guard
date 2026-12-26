@@ -1052,7 +1052,7 @@ class PolicyStore private constructor(appContext: Context) {
         prefs.edit().putString(KEY_QUOTA_POOLS_JSON, arr.toString()).apply()
     }
 
-    /** 计算指定总时长池内所有分类在今天的累计已用秒数 */
+    /** 计算指定总时长池内所有分类在今天的累计已用秒数（含共享分类下的 CUSTOM_STANDALONE 独立规则应用） */
     fun computeQuotaPoolUsedSec(
         pool: QuotaPoolConfig,
         states: Map<String, AppRuntimeState>,

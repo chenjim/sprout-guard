@@ -98,19 +98,25 @@ object RuntimeStateMerger {
             )
         }
 
-        // 兜底合并：保留更大的已用时长、最新活跃时间戳与冷却；对前台扣减的 bonusRemainingSec 取较小值防止旧快照复活已用额度
+        // 兜底合并：保留更大的已用时长、最新活跃时间戳与冷却；对前台扣减或入睡清零的 bonusRemainingSec 取较小值防止旧快照复活已用额度
+        val prevHadBonus = prev != null && prev.hasAnyPersistedBonusFields()
+        val nextClearedAllBonus = !next.hasAnyPersistedBonusFields()
         val mergedGrantSeq = maxOf(latest.bonusGrantEpochSec, next.bonusGrantEpochSec)
-        val mergedBonusRem = if (mergedGrantSeq > 0L) {
+        val mergedBonusRem = if (prevHadBonus && nextClearedAllBonus) {
+            0
+        } else if (mergedGrantSeq > 0L) {
             minOf(latest.bonusRemainingSec, next.bonusRemainingSec)
         } else {
             maxOf(latest.bonusRemainingSec, next.bonusRemainingSec)
         }
-        val mergedExcludeRem = if (mergedGrantSeq > 0L) {
+        val mergedExcludeRem = if (prevHadBonus && nextClearedAllBonus) {
+            0
+        } else if (mergedGrantSeq > 0L) {
             minOf(latest.bonusExcludeSharedRemainingSec, next.bonusExcludeSharedRemainingSec).coerceAtMost(mergedBonusRem)
         } else {
             maxOf(latest.bonusExcludeSharedRemainingSec, next.bonusExcludeSharedRemainingSec)
         }
-        val bonusExhaustedInNext = mergedGrantSeq > 0L && mergedBonusRem <= 0
+        val bonusExhaustedInNext = (mergedGrantSeq > 0L && mergedBonusRem <= 0) || (prevHadBonus && nextClearedAllBonus)
         return next.copy(
             todayUsedSec = maxOf(latest.todayUsedSec, next.todayUsedSec),
             currentSessionUsedSec = if (next.cooldownUntilEpochSec > 0L) {

@@ -76,8 +76,10 @@ class UsageMonitorService : Service() {
     private var trackedSessionCatName: String = "未分类"
     private var trackedSessionChildId: String = ""
     private var trackedSessionChildName: String = ""
+    private var trackedSessionDateKey: String = ""
     private var trackedSessionStartEpochSec: Long = 0L
     private var trackedSessionDurationSec: Int = 0
+    private var trackedSessionPersistedSec: Int = 0
     private var lastBlockedLogKey: String = ""
     private var lastBlockedLogEpochSec: Long = 0L
 

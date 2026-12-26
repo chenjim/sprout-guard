@@ -17,6 +17,7 @@ import android.provider.Settings
 import android.telecom.TelecomManager
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -27,7 +28,7 @@ import com.tjz.padguard.security.ParentAuthSessionManager
  * 全品牌 Android 厂商兼容适配层（VULN-04 / VULN-05 加固版）：
  * - 彻底移除所有包名子串模糊匹配（如 inputmethod / permissioncontroller / contacts / dialer）；
  * - 所有系统核心组件与原生拨号器均强制校验 ApplicationInfo.FLAG_SYSTEM 或 FLAG_UPDATED_SYSTEM_APP；
- * - 输入法仅提取当前唯一启用的 Settings.Secure.DEFAULT_INPUT_METHOD，且非系统输入法的独立桌面 Activity 仍受管控拦截。
+ * - 精确识别已启用输入法的软键盘层与系统瞬态覆盖层，同时对非系统第三方输入法的独立桌面 Activity 保持管控拦截。
  */
 object OemCompatibility {
 
@@ -35,6 +36,9 @@ object OemCompatibility {
 
     @Volatile
     private var cachedVerifiedEssentialSystemPkgs: Set<String>? = null
+
+    @Volatile
+    private var cachedVerifiedTransientSystemOverlayPkgs: Set<String>? = null
 
     @Volatile
     private var cachedVerifiedSystemDialerPkgs: Set<String>? = null

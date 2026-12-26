@@ -3,10 +3,17 @@ package com.tjz.padguard.kiosk
 /**
  * 纯 JVM 系统核心组件、输入法与紧急通话包名白名单策略：
  * - 彻底废除任何包名子串匹配（如 contains("inputmethod") / contains("permissioncontroller") / contains("contacts")）；
- * - 除唯一启用的默认输入法外，所有静态候选与权限控制器组件必须具备系统签名标志（FLAG_SYSTEM / FLAG_UPDATED_SYSTEM_APP）；
- * - 第三方非系统默认输入法若具备独立桌面入口（CATEGORY_LAUNCHER）并被切到前台，仍按未开放应用拦截其独立主界面。
+ * - 除系统已启用的输入法外，所有静态候选与权限控制器组件必须具备系统签名标志（FLAG_SYSTEM / FLAG_UPDATED_SYSTEM_APP）；
+ * - 严格区分输入法「软键盘窗口层（TYPE_INPUT_METHOD）」与「独立桌面主界面（TYPE_APPLICATION + CATEGORY_LAUNCHER）」：
+ *   软键盘层 100% 透明放行不抢占宿主应用前台计时，而第三方输入法的独立主界面仍按常规应用受控拦截。
  */
 object EssentialPackagePolicy {
+
+    /** 对应 android.view.accessibility.AccessibilityWindowInfo.TYPE_* 标准窗口层级常量 */
+    const val A11Y_WINDOW_TYPE_APPLICATION = 1
+    const val A11Y_WINDOW_TYPE_INPUT_METHOD = 2
+    const val A11Y_WINDOW_TYPE_SYSTEM = 3
+    const val A11Y_WINDOW_TYPE_ACCESSIBILITY_OVERLAY = 4
 
     val STATIC_ESSENTIAL_SYSTEM_CANDIDATES: Set<String> = setOf(
         "android",
