@@ -628,21 +628,21 @@ object SessionStateMachine {
                 )
             }
 
-            if (schedule.blocked) {
-                return AppEvaluation(
-                    updatedState = state,
-                    isAllowedNow = false,
-                    blockReason = BlockReason.ScheduleBlocked,
-                    effectiveRemainingSec = 0,
-                    justTriggeredFuse = true,
-                    updatedAppBonusState = clearedAppBonus
-                )
-            }
             if (sleepActiveNow) {
                 return AppEvaluation(
                     updatedState = state,
                     isAllowedNow = false,
                     blockReason = BlockReason.SleepTime(sleepSchedule.formatDisplay()),
+                    effectiveRemainingSec = 0,
+                    justTriggeredFuse = true,
+                    updatedAppBonusState = clearedAppBonus
+                )
+            }
+            if (schedule.blocked) {
+                return AppEvaluation(
+                    updatedState = state,
+                    isAllowedNow = false,
+                    blockReason = BlockReason.ScheduleBlocked,
                     effectiveRemainingSec = 0,
                     justTriggeredFuse = true,
                     updatedAppBonusState = clearedAppBonus
@@ -697,7 +697,19 @@ object SessionStateMachine {
             )
         }
 
-        // 1.5 时段禁止规则（例如游戏周一至周五不许玩，临时加时仍可破例）
+        // 1.5 全平板睡眠时段检查优先于单应用日程禁止（入睡后全平板统一提示睡眠休息，可由入睡后新批口令或临时关闭本次睡眠绕过）
+        if (sleepActiveNow) {
+            return AppEvaluation(
+                updatedState = state,
+                isAllowedNow = false,
+                blockReason = BlockReason.SleepTime(sleepSchedule.formatDisplay()),
+                effectiveRemainingSec = 0,
+                justTriggeredFuse = isForegroundTick,
+                updatedAppBonusState = appBonus
+            )
+        }
+
+        // 2. 时段禁止规则（例如游戏周一至周五不许玩、审批制应用默认锁死，临时加时仍可破例）
         if (schedule.blocked) {
             return AppEvaluation(
                 updatedState = state,
@@ -707,18 +719,6 @@ object SessionStateMachine {
                 shouldWarnHeadsUp = false,
                 justTriggeredFuse = isForegroundTick,
                 isUnlimitedAndFree = false,
-                updatedAppBonusState = appBonus
-            )
-        }
-
-        // 2. 全平板睡眠时段检查（可由家长临时关闭本次睡眠或单次口令绕过）
-        if (sleepActiveNow) {
-            return AppEvaluation(
-                updatedState = state,
-                isAllowedNow = false,
-                blockReason = BlockReason.SleepTime(sleepSchedule.formatDisplay()),
-                effectiveRemainingSec = 0,
-                justTriggeredFuse = isForegroundTick,
                 updatedAppBonusState = appBonus
             )
         }
