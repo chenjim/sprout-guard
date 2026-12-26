@@ -297,6 +297,41 @@ object OemCompatibility {
     }
 
     /**
+     * 获取无独立桌面入口、经过 FLAG_SYSTEM 强校验的系统瞬态覆盖层包名集合
+     *（如 miui.systemui.plugin、com.miui.securityinputmethod、com.miui.screenshot、权限框等），
+     * 供 ForegroundPackageTracker 在 UsageEvents 与无障碍窗口采样中透明跳过，杜绝打断宿主应用计时。
+     */
+    fun getVerifiedTransientSystemOverlayPackages(context: Context): Set<String> {
+        cachedVerifiedTransientSystemOverlayPkgs?.let { return it }
+        val essentials = getVerifiedEssentialSystemPackages(context)
+        val pm = context.packageManager
+        val overlays = linkedSetOf("android", "com.android.systemui")
+        for (pkg in essentials) {
+            if (pkg == "android" || pkg == "com.android.systemui") continue
+            val hasLauncher = runCatching { pm.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
+            val isSys = isSystemAppPackage(context, pkg)
+            if (EssentialPackagePolicy.isVerifiedTransientSystemOverlayPackage(
+                    pkg = pkg,
+                    ownPackage = context.packageName,
+                    verifiedEssentialSystemPackages = essentials,
+                    isSystemApp = isSys,
+                    hasLauncherEntry = hasLauncher
+                )
+            ) {
+                overlays.add(pkg)
+            }
+        }
+        cachedVerifiedTransientSystemOverlayPkgs = overlays
+        return overlays
+    }
+
+    fun isVerifiedTransientSystemOverlay(context: Context, pkg: String): Boolean {
+        val clean = pkg.trim()
+        if (clean.isEmpty()) return false
+        return clean in getVerifiedTransientSystemOverlayPackages(context)
+    }
+
+    /**
      * VULN-04：解析系统原生拨号器与 Telecom 通话组件（强制 MATCH_SYSTEM_ONLY + FLAG_SYSTEM 校验），
      * 确保整机停用态与 LockTask 下 110/120/亲情号能够正常呼出。
      */

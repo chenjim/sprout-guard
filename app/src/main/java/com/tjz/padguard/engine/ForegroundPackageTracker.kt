@@ -135,7 +135,8 @@ class ForegroundPackageTracker {
         nowWallMs: Long,
         nowElapsedMs: Long,
         isInteractive: Boolean,
-        isKeyguardLocked: Boolean
+        isKeyguardLocked: Boolean,
+        transientOverlayPackages: Set<String> = DEFAULT_TRANSIENT_SYSTEM_PACKAGES
     ) {
         if (lastUsageEventWallMs > nowWallMs + WALL_CLOCK_SKEW_TOLERANCE_MS) {
             lastUsageEventWallMs = 0L
@@ -154,7 +155,10 @@ class ForegroundPackageTracker {
             when (ev.kind) {
                 UsageEventKind.ACTIVITY_RESUMED -> {
                     val pkg = ev.packageName?.trim().orEmpty()
-                    if (pkg.isNotEmpty() && ev.eventTimeWallMs >= latestResumedWallMs) {
+                    if (pkg.isEmpty() || pkg in transientOverlayPackages) {
+                        continue
+                    }
+                    if (ev.eventTimeWallMs >= latestResumedWallMs) {
                         latestResumedPkg = pkg
                         latestResumedWallMs = ev.eventTimeWallMs
                     }

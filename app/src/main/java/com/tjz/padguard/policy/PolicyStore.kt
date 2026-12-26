@@ -1060,28 +1060,15 @@ class PolicyStore private constructor(appContext: Context) {
         overrideKey: String? = null,
         overrideState: AppRuntimeState? = null
     ): Int {
-        val catMap = getCategoryMap()
-        val rulesByCat = getAllRules().values.groupBy { it.categoryId }
-        var total = 0
-        for (catId in pool.categoryIds.distinct()) {
-            val cat = catMap[catId] ?: continue
-            if (cat.sharedTimingEnabled) {
-                val k = AppRuntimeState.categoryStateKey(catId)
-                val st = if (k == overrideKey && overrideState != null) overrideState else states[k]
-                if (st != null && st.dateKey == todayKey) {
-                    total += st.todayUsedSec
-                }
-            } else {
-                val catRules = rulesByCat[catId].orEmpty()
-                for (r in catRules) {
-                    val st = if (r.packageName == overrideKey && overrideState != null) overrideState else states[r.packageName]
-                    if (st != null && st.dateKey == todayKey) {
-                        total += st.todayUsedSec
-                    }
-                }
-            }
-        }
-        return total
+        return SessionStateMachine.computeQuotaPoolUsedSec(
+            pool = pool,
+            catMap = getCategoryMap(),
+            allRules = getAllRules().values,
+            states = states,
+            todayKey = todayKey,
+            overrideKey = overrideKey,
+            overrideState = overrideState
+        )
     }
 
     // ---- 动态自定义分类管理 ----

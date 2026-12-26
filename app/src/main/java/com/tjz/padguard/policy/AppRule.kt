@@ -792,6 +792,22 @@ data class AppRuntimeState(
 
     fun hasActiveBonus(nowEpochSec: Long): Boolean = effectiveBonusRemainingSec(nowEpochSec) > 0
 
+    fun hasAnyPersistedBonusFields(): Boolean =
+        bonusRemainingSec > 0 ||
+            bonusGrantedTotalSec > 0 ||
+            bonusExcludeSharedRemainingSec > 0 ||
+            bonusGraceUntilEpochSec > 0L ||
+            bonusExcludeSharedUntilEpochSec > 0L
+
+    fun clearBonusFields(): AppRuntimeState = copy(
+        bonusRemainingSec = 0,
+        bonusGrantedTotalSec = 0,
+        bonusExcludeSharedRemainingSec = 0,
+        bonusGraceUntilEpochSec = 0L,
+        bonusExcludeSharedUntilEpochSec = 0L,
+        warnedInCurrentSession = false
+    )
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("packageName", packageName)
         put("dateKey", dateKey)

@@ -318,10 +318,20 @@ class UsageMonitorService : Service() {
         activeForegroundPkg = fgPkg
         val rules = store.getAllRules()
         val categoryMap = store.getCategoryMap()
+        val companionParentRule = if (fgPkg != null && rules[fgPkg]?.isCompanionDependency == true) {
+            CompanionDependencyPolicy.resolveEffectiveCompanionParent(
+                companionPkg = fgPkg,
+                preferredParentPkg = lastAllowedForegroundPkg,
+                rules = rules
+            )
+        } else {
+            null
+        }
+        val auditTargetPkg = companionParentRule?.packageName ?: fgPkg
 
-        // 即使处于解锁状态也持续记录每日使用时长与启动/退出日志，确保家长报表完整不漏记
-        if (hasUsagePerm || fgPkg != null) {
-            updateAuditSessionTracking(fgPkg, rules, categoryMap, nowEpochSec, deltaSec)
+        // 即使处于解锁状态也持续记录每日使用时长与启动/退出日志（伴生组件统一归账至宿主主应用，与管控账本口径一致）
+        if (hasUsagePerm || auditTargetPkg != null) {
+            updateAuditSessionTracking(auditTargetPkg, rules, categoryMap, nowEpochSec, deltaSec)
         }
 
         // VULN-02：若家长跳转外部系统设置的 3 分钟维护窗口刚刚到期，立即拉回受控桌面重锁
@@ -338,10 +348,12 @@ class UsageMonitorService : Service() {
         }
 
         val inEmergencyRecovery = ParentAuthSessionManager.global.isEmergencyRecoveryWindowActive(nowElapsedMs)
-        val inEmergencyCallNow = fgPkg != null && OemCompatibility.isActiveCallOrEmergencyDialAllowed(this, fgPkg, nowElapsedMs)
+        val inEmergencyCallNow = OemCompatibility.isInActiveSystemCallOrEmergencyGrace(this, nowElapsedMs) ||
+            (fgPkg != null && OemCompatibility.isActiveCallOrEmergencyDialAllowed(this, fgPkg, nowElapsedMs))
 
-        // LockTask 异常掉出自动自愈守护（急救逃生页 90s 前台窗口期与紧急通话中暂停拉回抢焦，绝不卡死急救与 110/120）
+        // LockTask 异常掉出自动自愈守护（锁屏未解锁、急救逃生页 90s 前台窗口期与紧急通话中暂停拉回抢焦，绝不卡死急救与 110/120）
         if (store.isKioskLockedMode &&
+            !isKeyguardLocked &&
             KioskController.isDeviceOwner(this) &&
             !KioskController.isInLockTaskMode(this) &&
             !inEmergencyRecovery &&
@@ -374,16 +386,7 @@ class UsageMonitorService : Service() {
         val singleFocus = store.getSingleAppFocus()
         var pendingBlock: PendingImmediateBlock? = null
 
-        // 1. 先处理当前前台受控应用（包含伴生依赖归账至主应用、以及单应用专注目标即使未事先加入 rules）
-        val companionParentRule = if (fgPkg != null && rules[fgPkg]?.isCompanionDependency == true) {
-            CompanionDependencyPolicy.resolveEffectiveCompanionParent(
-                companionPkg = fgPkg,
-                preferredParentPkg = lastAllowedForegroundPkg,
-                rules = rules
-            )
-        } else {
-            null
-        }
+        // 1. 先处理当前前台受控应用（包含已在上方解析的伴生依赖归账至主应用、以及单应用专注目标即使未事先加入 rules）
         val fgRule = fgPkg?.let { pkg ->
             companionParentRule ?: rules[pkg] ?: if (singleFocus.active && pkg == singleFocus.packageName) {
                 AppRule(packageName = pkg, appLabel = singleFocus.appLabel, allowedInLauncher = true)
@@ -441,14 +444,17 @@ class UsageMonitorService : Service() {
             }
         }
 
-        // 2. 处理非前台应用（更新合并窗口空闲重置与冷却到期解封）
+        // 2. 处理非前台应用（更新合并窗口空闲重置、冷却到期解封与独立临时加时过期/入睡清零）
         for ((pkg, rule) in rules) {
             if (pkg == packageName || pkg == fgPkg) continue
             val stateKey = store.stateKeyFor(rule, categoryMap[rule.categoryId])
-            if (stateKey in tickedStateKeys) continue
+            val alreadyTickedBucket = stateKey in tickedStateKeys
+            val hasSeparatePersistedBonus = stateKey != pkg && states[pkg]?.hasAnyPersistedBonusFields() == true
+            if (alreadyTickedBucket && !hasSeparatePersistedBonus) continue
             tickedStateKeys.add(stateKey)
 
             val prevState = states[stateKey]
+            val prevSeparateBonus = if (stateKey != pkg) states[pkg] else null
             val (_, eval) = store.evaluateApp(
                 rule = rule,
                 category = categoryMap[rule.categoryId],
@@ -459,21 +465,26 @@ class UsageMonitorService : Service() {
                 isForegroundTick = false,
                 deltaSec = 0
             )
-            if (eval.updatedState != prevState) {
+            if (!alreadyTickedBucket && eval.updatedState != prevState) {
                 previousSnapshots.putIfAbsent(stateKey, prevState)
                 states[stateKey] = eval.updatedState
                 changedEntries[stateKey] = eval.updatedState
+                if (prevState?.hasAnyPersistedBonusFields() == true && !eval.updatedState.hasAnyPersistedBonusFields()) {
+                    needPolicyResync = true
+                }
             }
             val nextBgAppBonus = eval.updatedAppBonusState
             if (nextBgAppBonus != null && stateKey != pkg) {
-                val prevAppBonus = states[pkg]
-                if (nextBgAppBonus != prevAppBonus) {
-                    previousSnapshots.putIfAbsent(pkg, prevAppBonus)
+                if (nextBgAppBonus != prevSeparateBonus) {
+                    previousSnapshots.putIfAbsent(pkg, prevSeparateBonus)
                     states[pkg] = nextBgAppBonus
                     changedEntries[pkg] = nextBgAppBonus
+                    if (prevSeparateBonus?.hasAnyPersistedBonusFields() == true && !nextBgAppBonus.hasAnyPersistedBonusFields()) {
+                        needPolicyResync = true
+                    }
                 }
             }
-            if ((prevState?.cooldownUntilEpochSec ?: 0L) > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
+            if (!alreadyTickedBucket && (prevState?.cooldownUntilEpochSec ?: 0L) > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
                 needPolicyResync = true
             }
         }

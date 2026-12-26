@@ -357,7 +357,8 @@ object TemporaryBonusPolicy {
         raw: AppRuntimeState,
         today: LocalDate,
         nowEpochSec: Long,
-        todayStartEpochSec: Long? = null
+        todayStartEpochSec: Long? = null,
+        expiryBufferMinutes: Int = BONUS_EXPIRY_BUFFER_UNLIMITED
     ): AppRuntimeState {
         val todayKey = today.toString()
         val normGraceUntil = normalizeBonusAcrossDay(

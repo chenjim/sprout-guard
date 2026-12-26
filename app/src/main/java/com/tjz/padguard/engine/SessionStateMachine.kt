@@ -74,20 +74,23 @@ object SessionStateMachine {
         deltaSec: Int,
         warningLeadSec: Int,
         rawAppBonusState: AppRuntimeState? = null,
-        todayStartEpochSec: Long? = null
+        todayStartEpochSec: Long? = null,
+        expiryBufferMinutes: Int = TemporaryBonusPolicy.BONUS_EXPIRY_BUFFER_UNLIMITED
     ): AppEvaluation {
         val normalizedState = TemporaryBonusPolicy.normalizeBonusStateAcrossDay(
             raw = rawState,
             today = today,
             nowEpochSec = nowEpochSec,
-            todayStartEpochSec = todayStartEpochSec
+            todayStartEpochSec = todayStartEpochSec,
+            expiryBufferMinutes = expiryBufferMinutes
         )
         val normalizedAppBonus = rawAppBonusState?.let {
             TemporaryBonusPolicy.normalizeBonusStateAcrossDay(
                 raw = it,
                 today = today,
                 nowEpochSec = nowEpochSec,
-                todayStartEpochSec = todayStartEpochSec
+                todayStartEpochSec = todayStartEpochSec,
+                expiryBufferMinutes = expiryBufferMinutes
             )
         }
 

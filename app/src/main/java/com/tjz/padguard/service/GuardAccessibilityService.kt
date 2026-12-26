@@ -102,9 +102,38 @@ class GuardAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
+        val cls = event.className?.toString()
 
-        // P0 多源前台感知：将非瞬态真实窗口实时喂给 UsageMonitorService，彻底消除 HyperOS/MIUI UsageEvents 延迟或漏事件盲区
+        // 读取触发事件的交互窗口层级（TYPE_INPUT_METHOD = 2 软键盘层、TYPE_SYSTEM = 3 系统层、TYPE_APPLICATION = 1 应用层）
+        val eventWindowType: Int? = runCatching {
+            val targetId = event.windowId
+            if (targetId >= 0) {
+                windows?.firstOrNull { it.id == targetId }?.type
+            } else {
+                null
+            }
+        }.getOrNull()
+
         val activeIme = OemCompatibility.resolveActiveDefaultImePackage(this)
+        val enabledImes = OemCompatibility.resolveEnabledImePackages(this)
+        val imeLauncherClasses = if (pkg in enabledImes) {
+            OemCompatibility.resolveLauncherActivityClassNames(this, pkg)
+        } else {
+            emptySet()
+        }
+        val isImeOverlay = EssentialPackagePolicy.isImeOverlayWindow(
+            pkg = pkg,
+            className = cls,
+            windowType = eventWindowType,
+            enabledImePackages = enabledImes,
+            imeLauncherActivityClasses = imeLauncherClasses
+        )
+        val isSystemOrA11yWindowLayer =
+            eventWindowType == AccessibilityWindowInfo.TYPE_SYSTEM ||
+                eventWindowType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+        val isTransientSysOverlay = isSystemOrA11yWindowLayer ||
+            OemCompatibility.isVerifiedTransientSystemOverlay(this, pkg)
+
         val isImeSystemOrNoLauncher = if (!activeIme.isNullOrBlank() && pkg == activeIme) {
             val isSys = OemCompatibility.isSystemAppPackage(this, pkg)
             val hasLauncher = runCatching {

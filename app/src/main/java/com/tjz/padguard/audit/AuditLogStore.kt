@@ -425,7 +425,7 @@ data class DailyUsageReport(
             appLabel = appLabel,
             categoryId = categoryId,
             categoryName = categoryName,
-            totalSec = (cPrev?.totalSec ?: 0) + durationSec,
+            totalSec = (cPrev?.totalSec ?: 0) + deltaSec,
             launchCount = (cPrev?.launchCount ?: 0).coerceAtLeast(1),
             blockCount = cPrev?.blockCount ?: 0
         )
