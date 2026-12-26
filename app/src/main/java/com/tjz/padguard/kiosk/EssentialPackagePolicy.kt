@@ -3,10 +3,17 @@ package com.tjz.padguard.kiosk
 /**
  * 纯 JVM 系统核心组件、输入法与紧急通话包名白名单策略：
  * - 彻底废除任何包名子串匹配（如 contains("inputmethod") / contains("permissioncontroller") / contains("contacts")）；
- * - 除唯一启用的默认输入法外，所有静态候选与权限控制器组件必须具备系统签名标志（FLAG_SYSTEM / FLAG_UPDATED_SYSTEM_APP）；
- * - 第三方非系统默认输入法若具备独立桌面入口（CATEGORY_LAUNCHER）并被切到前台，仍按未开放应用拦截其独立主界面。
+ * - 除系统已启用的输入法外，所有静态候选与权限控制器组件必须具备系统签名标志（FLAG_SYSTEM / FLAG_UPDATED_SYSTEM_APP）；
+ * - 严格区分输入法「软键盘窗口层（TYPE_INPUT_METHOD）」与「独立桌面主界面（TYPE_APPLICATION + CATEGORY_LAUNCHER）」：
+ *   软键盘层 100% 透明放行不抢占宿主应用前台计时，而第三方输入法的独立主界面仍按常规应用受控拦截。
  */
 object EssentialPackagePolicy {
+
+    /** 对应 android.view.accessibility.AccessibilityWindowInfo.TYPE_* 标准窗口层级常量 */
+    const val A11Y_WINDOW_TYPE_APPLICATION = 1
+    const val A11Y_WINDOW_TYPE_INPUT_METHOD = 2
+    const val A11Y_WINDOW_TYPE_SYSTEM = 3
+    const val A11Y_WINDOW_TYPE_ACCESSIBILITY_OVERLAY = 4
 
     val STATIC_ESSENTIAL_SYSTEM_CANDIDATES: Set<String> = setOf(
         "android",
@@ -64,6 +71,83 @@ object EssentialPackagePolicy {
         return pkg
     }
 
+    /** 汇总系统已启用的输入法包集合（InputMethodManager.enabledInputMethodList + DEFAULT_INPUT_METHOD） */
+    fun extractEnabledImePackages(
+        enabledImeComponentsOrPackages: Iterable<String>,
+        defaultImeComponentRaw: String? = null,
+        ownPackage: String = ""
+    ): Set<String> {
+        val result = linkedSetOf<String>()
+        for (item in enabledImeComponentsOrPackages) {
+            val parsed = extractDefaultImePackage(item)
+            if (parsed != null && parsed != ownPackage) {
+                result.add(parsed)
+            }
+        }
+        val defPkg = extractDefaultImePackage(defaultImeComponentRaw)
+        if (defPkg != null && defPkg != ownPackage) {
+            result.add(defPkg)
+        }
+        return result
+    }
+
+    /**
+     * 判定无障碍窗口事件是否属于输入法软键盘/候选框瞬态层（不应抢占宿主应用 fgPkg，也不应触发拦截）：
+     * 1. 若系统明确报告 windowType == TYPE_INPUT_METHOD (2)，100% 属于软键盘层，直接透明穿透；
+     * 2. 若包名不在系统已启用输入法集合中，返回 false；
+     * 3. 若系统明确报告 windowType == TYPE_APPLICATION (1)，属于输入法独立 Activity 主界面，返回 false 交由管控引擎处理；
+     * 4. 若极端帧未取到 windowType（null），当 className 命中该输入法的桌面入口 Launcher Activity（或未知独立 Activity）时返回 false，
+     *    其余 SoftInputWindow / Dialog / FrameLayout 等键盘弹窗均作为软键盘层透明跳过。
+     */
+    fun isImeOverlayWindow(
+        pkg: String,
+        className: String?,
+        windowType: Int?,
+        enabledImePackages: Set<String>,
+        imeLauncherActivityClasses: Set<String> = emptySet()
+    ): Boolean {
+        if (windowType == A11Y_WINDOW_TYPE_INPUT_METHOD) return true
+        val clean = pkg.trim()
+        if (clean.isEmpty() || clean !in enabledImePackages) return false
+        if (windowType == A11Y_WINDOW_TYPE_SYSTEM || windowType == A11Y_WINDOW_TYPE_ACCESSIBILITY_OVERLAY) {
+            return true
+        }
+        if (windowType == A11Y_WINDOW_TYPE_APPLICATION) {
+            return false
+        }
+        val cls = className?.trim().orEmpty()
+        if (cls.isEmpty()) return true
+        if (imeLauncherActivityClasses.isNotEmpty() && cls in imeLauncherActivityClasses) {
+            return false
+        }
+        if (imeLauncherActivityClasses.isEmpty() &&
+            cls.endsWith("Activity") &&
+            !cls.contains("SoftInput", ignoreCase = true) &&
+            !cls.contains("Permission", ignoreCase = true)
+        ) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * 判定包名是否属于无独立桌面入口的已验证 FLAG_SYSTEM 系统瞬态覆盖组件
+     *（如 miui.systemui.plugin、com.miui.securityinputmethod、com.miui.screenshot、系统权限框等），
+     * 此类组件弹出时不应打断底层宿主应用的前台计时。
+     */
+    fun isVerifiedTransientSystemOverlayPackage(
+        pkg: String,
+        ownPackage: String,
+        verifiedEssentialSystemPackages: Set<String>,
+        isSystemApp: Boolean,
+        hasLauncherEntry: Boolean
+    ): Boolean {
+        val clean = pkg.trim()
+        if (clean.isEmpty() || clean == ownPackage) return false
+        if (clean == "android" || clean == "com.android.systemui") return true
+        return isSystemApp && !hasLauncherEntry && clean in verifiedEssentialSystemPackages
+    }
+
     /**
      * 解析经过系统应用标志强校验的核心系统包集合（不包含第三方应用）。
      */
@@ -111,13 +195,14 @@ object EssentialPackagePolicy {
     /**
      * 生成 Device Owner LockTaskMode 允许运行的底层包集合：
      * - 包含本应用、已校验 FLAG_SYSTEM 的核心系统组件、已校验 FLAG_SYSTEM 的系统拨号/通话组件，
-     *   以及当前唯一启用的默认输入法（保障软键盘弹出打字正常）。
+     *   以及系统当前启用的输入法（保障软键盘与密码安全键盘弹出打字正常）。
      */
     fun buildLockTaskBaseAllowlist(
         ownPackage: String,
         verifiedEssentialSystemPackages: Set<String>,
         verifiedSystemDialerPackages: Set<String>,
-        activeDefaultImePackage: String?
+        activeDefaultImePackage: String?,
+        enabledImePackages: Set<String> = emptySet()
     ): Set<String> {
         val allow = linkedSetOf<String>()
         if (ownPackage.isNotBlank()) allow.add(ownPackage)
@@ -125,6 +210,10 @@ object EssentialPackagePolicy {
         allow.addAll(verifiedSystemDialerPackages)
         if (!activeDefaultImePackage.isNullOrBlank()) {
             allow.add(activeDefaultImePackage)
+        }
+        for (imePkg in enabledImePackages) {
+            val clean = imePkg.trim()
+            if (clean.isNotEmpty()) allow.add(clean)
         }
         return allow
     }
