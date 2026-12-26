@@ -994,5 +994,41 @@ class UsageMonitorService : Service() {
         fun syncLanRemoteServer(context: Context) {
             runCatching { start(context, forceRelockLauncher = false) }
         }
+
+        fun currentForegroundPackage(): String? = activeInstance?.activeForegroundPkg
+
+        /**
+         * 模式或策略刚切换时立即触发一次前台重检与踢出（deltaSec = 0，不重复扣时）：
+         * - 清除 1.5s 拦截防抖冷却，确保新模式立刻对当前前台应用生效；
+         * - 广播刷新桌面状态，若前台应用已不再允许则立即同步挂起并拉回桌面/遮罩。
+         */
+        fun triggerImmediateEnforcement(context: Context) {
+            val inst = activeInstance
+            if (inst != null) {
+                inst.mainHandler.post {
+                    inst.lastEnforcedBlockPkg = null
+                    inst.lastEnforcedBlockElapsedMs = 0L
+                    inst.lastPolicySyncEpochSec = 0L
+                    val pm = inst.getSystemService(PowerManager::class.java)
+                    val isInteractive = pm?.isInteractive == true
+                    val nowElapsedMs = SystemClock.elapsedRealtime()
+                    if (isInteractive) {
+                        runCatching {
+                            inst.onOneSecondTick(
+                                deltaSec = 0,
+                                nowElapsedMs = nowElapsedMs,
+                                isInteractive = true
+                            )
+                        }.onFailure { e ->
+                            CrashLogStore.get(inst)
+                                .recordException(inst, "CAUGHT", Thread.currentThread().name, e)
+                        }
+                    }
+                    inst.sendBroadcast(Intent(ACTION_RUNTIME_STATE_TICK).setPackage(inst.packageName))
+                }
+            } else {
+                runCatching { start(context.applicationContext, forceRelockLauncher = false) }
+            }
+        }
     }
 }

@@ -883,6 +883,9 @@ class PolicyStore private constructor(appContext: Context) {
         get() = synchronized(lock) { prefs.getBoolean(KEY_HOMEWORK_STUDY_ONLY, false) }
         set(value) = synchronized(lock) {
             prefs.edit().putBoolean(KEY_HOMEWORK_STUDY_ONLY, value).apply()
+            if (value) {
+                revokeAllTemporaryBonusesLocked()
+            }
         }
 
     /** 整机停用锁：锁住全部应用（含学习），不随时间到期自动解除，仅保留紧急呼叫 */
@@ -894,6 +897,9 @@ class PolicyStore private constructor(appContext: Context) {
                 ed.putLong(KEY_DEVICE_FROZEN_AUTO_RELOCK_EPOCH, 0L)
             }
             ed.apply()
+            if (value) {
+                revokeAllTemporaryBonusesLocked()
+            }
         }
 
     /** 可选「临时外出启用」自动重新整机停用时间戳（0 表示不自动重锁） */
@@ -953,6 +959,7 @@ class PolicyStore private constructor(appContext: Context) {
             unlimitedDuringFocus = unlimitedDuringFocus
         )
         prefs.edit().putString(KEY_SINGLE_APP_FOCUS_JSON, cfg.toJson().toString()).apply()
+        revokeAllTemporaryBonusesLocked(keepPackages = setOf(packageName))
     }
 
     fun clearSingleAppFocus() = synchronized(lock) {
@@ -2126,6 +2133,37 @@ class PolicyStore private constructor(appContext: Context) {
             deviceFrozen = false
         )
         persistStatesByStorageKeyLocked(storageKey, updated)
+    }
+
+    /**
+     * 清零所有存储桶（含多孩子独立账本）中残留的临时加时额度，并递增 stateResetGeneration 防止并发 tick 复活旧快照。
+     */
+    fun revokeAllTemporaryBonuses(keepPackages: Set<String> = emptySet()): Int = synchronized(lock) {
+        revokeAllTemporaryBonusesLocked(keepPackages)
+    }
+
+    private fun revokeAllTemporaryBonusesLocked(keepPackages: Set<String> = emptySet()): Int {
+        val storageKeys = linkedSetOf(KEY_STATES_JSON)
+        val childIds = ChildFaceStore.get(storageContext).enrolledChildIds()
+        for (childId in childIds) {
+            storageKeys.add(MultiChildSessionPolicy.childStateStorageKey(childId))
+        }
+        var totalRevoked = 0
+        for (storageKey in storageKeys) {
+            val current = getStatesByStorageKeyLocked(storageKey)
+            val (updated, revoked) = com.tjz.padguard.engine.TemporaryBonusPolicy.revokeAllActiveBonuses(
+                states = current,
+                keepPackages = keepPackages
+            )
+            if (revoked > 0) {
+                persistStatesByStorageKeyLocked(storageKey, updated)
+                totalRevoked += revoked
+            }
+        }
+        if (totalRevoked > 0) {
+            stateResetGeneration += 1L
+        }
+        return totalRevoked
     }
 
     fun resetChildTodayStates(childId: String) = synchronized(lock) {
