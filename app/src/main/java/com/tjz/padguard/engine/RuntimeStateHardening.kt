@@ -486,4 +486,41 @@ object TemporaryBonusPolicy {
         }
         return all
     }
+
+    /**
+     * 切入严格专注/停用模式时清零残留的临时加时额度（「清旧留新」）：
+     * - 清零 bonusRemainingSec / bonusGrantedTotalSec / bonusExcludeSharedRemainingSec /
+     *   bonusGraceUntilEpochSec / bonusExcludeSharedUntilEpochSec 与 warnedInCurrentSession；
+     * - 保留 todayUsedSec、currentSessionUsedSec、cooldownUntilEpochSec、bonusGrantEpochSec 不受影响；
+     * - keepPackages 中指定的包名（如单应用专注目标自身）可保留既有加时。
+     */
+    fun revokeAllActiveBonuses(
+        states: Map<String, AppRuntimeState>,
+        keepPackages: Set<String> = emptySet()
+    ): Pair<Map<String, AppRuntimeState>, Int> {
+        if (states.isEmpty()) return states to 0
+        val updated = LinkedHashMap<String, AppRuntimeState>(states.size)
+        var revokedCount = 0
+        for ((key, st) in states) {
+            val hasAnyBonus = st.bonusRemainingSec > 0 ||
+                st.bonusGrantedTotalSec > 0 ||
+                st.bonusExcludeSharedRemainingSec > 0 ||
+                st.bonusGraceUntilEpochSec > 0L ||
+                st.bonusExcludeSharedUntilEpochSec > 0L
+            if (hasAnyBonus && key !in keepPackages) {
+                updated[key] = st.copy(
+                    bonusRemainingSec = 0,
+                    bonusGrantedTotalSec = 0,
+                    bonusExcludeSharedRemainingSec = 0,
+                    bonusGraceUntilEpochSec = 0L,
+                    bonusExcludeSharedUntilEpochSec = 0L,
+                    warnedInCurrentSession = false
+                )
+                revokedCount += 1
+            } else {
+                updated[key] = st
+            }
+        }
+        return updated to revokedCount
+    }
 }
