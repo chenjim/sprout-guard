@@ -262,6 +262,37 @@ data class SleepScheduleConfig(
     }
 
     /**
+     * 计算当前所处睡眠时段的起点时间戳（秒）；若当前不在睡眠时段则返回 null。
+     * 用于「入睡清旧留新」：区分本次入睡前遗留的旧临时加时与本次入睡后家长专门新批的紧急放行。
+     */
+    fun resolveCurrentSleepStartEpochSec(
+        nowEpochSec: Long,
+        minuteOfDay: Int,
+        todayStartEpochSec: Long? = null
+    ): Long? {
+        if (!isInSleepWindow(minuteOfDay)) return null
+        val safeMin = minuteOfDay.coerceIn(0, 1439)
+        val startedToday = startMinuteOfDay <= endMinuteOfDay || safeMin >= startMinuteOfDay
+        if (todayStartEpochSec != null && todayStartEpochSec > 0L) {
+            val expectedNowApprox = todayStartEpochSec + safeMin * 60L
+            if (kotlin.math.abs(nowEpochSec - expectedNowApprox) <= 7_200L) {
+                return if (startedToday) {
+                    todayStartEpochSec + startMinuteOfDay * 60L
+                } else {
+                    todayStartEpochSec - 86_400L + startMinuteOfDay * 60L
+                }
+            }
+        }
+        val elapsedMin = if (startedToday) {
+            (safeMin - startMinuteOfDay).coerceAtLeast(0)
+        } else {
+            (1440 - startMinuteOfDay) + safeMin
+        }
+        val secInMinute = ((nowEpochSec % 60L) + 60L) % 60L
+        return nowEpochSec - elapsedMin * 60L - secInMinute
+    }
+
+    /**
      * 计算当前所处睡眠时段的结束时间戳（秒）；若当前不在睡眠时段则返回下一次睡眠结束时间，
      * 用于“临时关闭本次睡眠限制”在天亮后自动恢复。
      */
@@ -760,6 +791,22 @@ data class AppRuntimeState(
     }
 
     fun hasActiveBonus(nowEpochSec: Long): Boolean = effectiveBonusRemainingSec(nowEpochSec) > 0
+
+    fun hasAnyPersistedBonusFields(): Boolean =
+        bonusRemainingSec > 0 ||
+            bonusGrantedTotalSec > 0 ||
+            bonusExcludeSharedRemainingSec > 0 ||
+            bonusGraceUntilEpochSec > 0L ||
+            bonusExcludeSharedUntilEpochSec > 0L
+
+    fun clearBonusFields(): AppRuntimeState = copy(
+        bonusRemainingSec = 0,
+        bonusGrantedTotalSec = 0,
+        bonusExcludeSharedRemainingSec = 0,
+        bonusGraceUntilEpochSec = 0L,
+        bonusExcludeSharedUntilEpochSec = 0L,
+        warnedInCurrentSession = false
+    )
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("packageName", packageName)

@@ -76,8 +76,10 @@ class UsageMonitorService : Service() {
     private var trackedSessionCatName: String = "未分类"
     private var trackedSessionChildId: String = ""
     private var trackedSessionChildName: String = ""
+    private var trackedSessionDateKey: String = ""
     private var trackedSessionStartEpochSec: Long = 0L
     private var trackedSessionDurationSec: Int = 0
+    private var trackedSessionPersistedSec: Int = 0
     private var lastBlockedLogKey: String = ""
     private var lastBlockedLogEpochSec: Long = 0L
 
@@ -316,10 +318,20 @@ class UsageMonitorService : Service() {
         activeForegroundPkg = fgPkg
         val rules = store.getAllRules()
         val categoryMap = store.getCategoryMap()
+        val companionParentRule = if (fgPkg != null && rules[fgPkg]?.isCompanionDependency == true) {
+            CompanionDependencyPolicy.resolveEffectiveCompanionParent(
+                companionPkg = fgPkg,
+                preferredParentPkg = lastAllowedForegroundPkg,
+                rules = rules
+            )
+        } else {
+            null
+        }
+        val auditTargetPkg = companionParentRule?.packageName ?: fgPkg
 
-        // 即使处于解锁状态也持续记录每日使用时长与启动/退出日志，确保家长报表完整不漏记
-        if (hasUsagePerm || fgPkg != null) {
-            updateAuditSessionTracking(fgPkg, rules, categoryMap, nowEpochSec, deltaSec)
+        // 即使处于解锁状态也持续记录每日使用时长与启动/退出日志（伴生组件统一归账至宿主主应用，与管控账本口径一致）
+        if (hasUsagePerm || auditTargetPkg != null) {
+            updateAuditSessionTracking(auditTargetPkg, rules, categoryMap, nowEpochSec, deltaSec)
         }
 
         // VULN-02：若家长跳转外部系统设置的 3 分钟维护窗口刚刚到期，立即拉回受控桌面重锁
@@ -336,10 +348,12 @@ class UsageMonitorService : Service() {
         }
 
         val inEmergencyRecovery = ParentAuthSessionManager.global.isEmergencyRecoveryWindowActive(nowElapsedMs)
-        val inEmergencyCallNow = fgPkg != null && OemCompatibility.isActiveCallOrEmergencyDialAllowed(this, fgPkg, nowElapsedMs)
+        val inEmergencyCallNow = OemCompatibility.isInActiveSystemCallOrEmergencyGrace(this, nowElapsedMs) ||
+            (fgPkg != null && OemCompatibility.isActiveCallOrEmergencyDialAllowed(this, fgPkg, nowElapsedMs))
 
-        // LockTask 异常掉出自动自愈守护（急救逃生页 90s 前台窗口期与紧急通话中暂停拉回抢焦，绝不卡死急救与 110/120）
+        // LockTask 异常掉出自动自愈守护（锁屏未解锁、急救逃生页 90s 前台窗口期与紧急通话中暂停拉回抢焦，绝不卡死急救与 110/120）
         if (store.isKioskLockedMode &&
+            !isKeyguardLocked &&
             KioskController.isDeviceOwner(this) &&
             !KioskController.isInLockTaskMode(this) &&
             !inEmergencyRecovery &&
@@ -372,16 +386,7 @@ class UsageMonitorService : Service() {
         val singleFocus = store.getSingleAppFocus()
         var pendingBlock: PendingImmediateBlock? = null
 
-        // 1. 先处理当前前台受控应用（包含伴生依赖归账至主应用、以及单应用专注目标即使未事先加入 rules）
-        val companionParentRule = if (fgPkg != null && rules[fgPkg]?.isCompanionDependency == true) {
-            CompanionDependencyPolicy.resolveEffectiveCompanionParent(
-                companionPkg = fgPkg,
-                preferredParentPkg = lastAllowedForegroundPkg,
-                rules = rules
-            )
-        } else {
-            null
-        }
+        // 1. 先处理当前前台受控应用（包含已在上方解析的伴生依赖归账至主应用、以及单应用专注目标即使未事先加入 rules）
         val fgRule = fgPkg?.let { pkg ->
             companionParentRule ?: rules[pkg] ?: if (singleFocus.active && pkg == singleFocus.packageName) {
                 AppRule(packageName = pkg, appLabel = singleFocus.appLabel, allowedInLauncher = true)
@@ -439,14 +444,17 @@ class UsageMonitorService : Service() {
             }
         }
 
-        // 2. 处理非前台应用（更新合并窗口空闲重置与冷却到期解封）
+        // 2. 处理非前台应用（更新合并窗口空闲重置、冷却到期解封与独立临时加时过期/入睡清零）
         for ((pkg, rule) in rules) {
             if (pkg == packageName || pkg == fgPkg) continue
             val stateKey = store.stateKeyFor(rule, categoryMap[rule.categoryId])
-            if (stateKey in tickedStateKeys) continue
+            val alreadyTickedBucket = stateKey in tickedStateKeys
+            val hasSeparatePersistedBonus = stateKey != pkg && states[pkg]?.hasAnyPersistedBonusFields() == true
+            if (alreadyTickedBucket && !hasSeparatePersistedBonus) continue
             tickedStateKeys.add(stateKey)
 
             val prevState = states[stateKey]
+            val prevSeparateBonus = if (stateKey != pkg) states[pkg] else null
             val (_, eval) = store.evaluateApp(
                 rule = rule,
                 category = categoryMap[rule.categoryId],
@@ -457,21 +465,26 @@ class UsageMonitorService : Service() {
                 isForegroundTick = false,
                 deltaSec = 0
             )
-            if (eval.updatedState != prevState) {
+            if (!alreadyTickedBucket && eval.updatedState != prevState) {
                 previousSnapshots.putIfAbsent(stateKey, prevState)
                 states[stateKey] = eval.updatedState
                 changedEntries[stateKey] = eval.updatedState
+                if (prevState?.hasAnyPersistedBonusFields() == true && !eval.updatedState.hasAnyPersistedBonusFields()) {
+                    needPolicyResync = true
+                }
             }
             val nextBgAppBonus = eval.updatedAppBonusState
             if (nextBgAppBonus != null && stateKey != pkg) {
-                val prevAppBonus = states[pkg]
-                if (nextBgAppBonus != prevAppBonus) {
-                    previousSnapshots.putIfAbsent(pkg, prevAppBonus)
+                if (nextBgAppBonus != prevSeparateBonus) {
+                    previousSnapshots.putIfAbsent(pkg, prevSeparateBonus)
                     states[pkg] = nextBgAppBonus
                     changedEntries[pkg] = nextBgAppBonus
+                    if (prevSeparateBonus?.hasAnyPersistedBonusFields() == true && !nextBgAppBonus.hasAnyPersistedBonusFields()) {
+                        needPolicyResync = true
+                    }
                 }
             }
-            if ((prevState?.cooldownUntilEpochSec ?: 0L) > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
+            if (!alreadyTickedBucket && (prevState?.cooldownUntilEpochSec ?: 0L) > 0L && eval.updatedState.cooldownUntilEpochSec == 0L) {
                 needPolicyResync = true
             }
         }
@@ -659,7 +672,8 @@ class UsageMonitorService : Service() {
                         nowWallMs = nowWallMs,
                         nowElapsedMs = nowElapsedMs,
                         isInteractive = isInteractive,
-                        isKeyguardLocked = isKeyguardLocked
+                        isKeyguardLocked = isKeyguardLocked,
+                        transientOverlayPackages = OemCompatibility.getVerifiedTransientSystemOverlayPackages(this)
                     )
                 }
             }
@@ -798,11 +812,32 @@ class UsageMonitorService : Service() {
             return
         }
 
+        val todayDateKey = LocalDate.now().toString()
+        if (trackedSessionPkg != null && trackedSessionDateKey.isNotEmpty() && trackedSessionDateKey != todayDateKey) {
+            // 跨自然日午夜 00:00 自动切分昨日与今日会话分片，保证每日报表与管控日限口径严格对齐
+            flushTrackedSession(nowEpochSec)
+        }
+
         if (fgPkg == trackedSessionPkg && curChildId == trackedSessionChildId) {
             if (deltaSec > 0) {
                 trackedSessionDurationSec += deltaSec
                 if (curChildName.isNotBlank()) {
                     trackedSessionChildName = curChildName
+                }
+                if ((trackedSessionDurationSec - trackedSessionPersistedSec) >= SESSION_CHECKPOINT_INTERVAL_SEC) {
+                    AuditLogStore.get(this).checkpointAppSession(
+                        packageName = trackedSessionPkg.orEmpty(),
+                        appLabel = trackedSessionLabel,
+                        categoryId = trackedSessionCatId,
+                        categoryName = trackedSessionCatName,
+                        startEpochSec = trackedSessionStartEpochSec,
+                        nowEpochSec = nowEpochSec,
+                        durationSec = trackedSessionDurationSec,
+                        previouslyPersistedSec = trackedSessionPersistedSec,
+                        childId = trackedSessionChildId,
+                        childName = trackedSessionChildName
+                    )
+                    trackedSessionPersistedSec = trackedSessionDurationSec
                 }
             }
             return
@@ -821,8 +856,10 @@ class UsageMonitorService : Service() {
         trackedSessionCatName = catName
         trackedSessionChildId = curChildId
         trackedSessionChildName = curChildName
+        trackedSessionDateKey = todayDateKey
         trackedSessionStartEpochSec = nowEpochSec
         trackedSessionDurationSec = deltaSec.coerceAtLeast(1)
+        trackedSessionPersistedSec = 0
 
         AuditLogStore.get(this).recordAppLaunch(
             packageName = pkg,
@@ -838,6 +875,7 @@ class UsageMonitorService : Service() {
     private fun flushTrackedSession(endEpochSec: Long) {
         val pkg = trackedSessionPkg ?: return
         val dur = trackedSessionDurationSec
+        val prevPersisted = trackedSessionPersistedSec
         val start = trackedSessionStartEpochSec
         val label = trackedSessionLabel
         val catId = trackedSessionCatId
@@ -846,7 +884,9 @@ class UsageMonitorService : Service() {
         val childName = trackedSessionChildName
 
         trackedSessionPkg = null
+        trackedSessionDateKey = ""
         trackedSessionDurationSec = 0
+        trackedSessionPersistedSec = 0
         trackedSessionStartEpochSec = 0L
         trackedSessionChildId = ""
         trackedSessionChildName = ""
@@ -861,7 +901,8 @@ class UsageMonitorService : Service() {
                 endEpochSec = maxOf(endEpochSec, start + dur),
                 durationSec = dur,
                 childId = childId,
-                childName = childName
+                childName = childName,
+                previouslyPersistedSec = prevPersisted
             )
         }
     }
@@ -931,6 +972,7 @@ class UsageMonitorService : Service() {
         private const val NOTIFICATION_ID_HEADS_UP = 1002
         private const val UPDATE_CHECK_INTERVAL_SEC = 12 * 3600L
         private const val ENFORCE_RETRY_COOLDOWN_MS = 1_500L
+        private const val SESSION_CHECKPOINT_INTERVAL_SEC = 60
 
         @Volatile
         private var activeInstance: UsageMonitorService? = null
@@ -979,7 +1021,9 @@ class UsageMonitorService : Service() {
             className: String?,
             ownPackage: String,
             activeImePkg: String?,
-            isImeSystemOrNoLauncher: Boolean
+            isImeSystemOrNoLauncher: Boolean,
+            isImeOverlayWindow: Boolean = false,
+            isVerifiedTransientSystemOverlay: Boolean = false
         ) {
             activeInstance?.foregroundTracker?.onAccessibilityWindowChanged(
                 pkg = pkg,
@@ -987,7 +1031,9 @@ class UsageMonitorService : Service() {
                 ownPackage = ownPackage,
                 activeImePkg = activeImePkg,
                 isImeSystemOrNoLauncher = isImeSystemOrNoLauncher,
-                nowElapsedMs = SystemClock.elapsedRealtime()
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                isImeOverlayWindow = isImeOverlayWindow,
+                isVerifiedTransientSystemOverlay = isVerifiedTransientSystemOverlay
             )
         }
 

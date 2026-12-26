@@ -1052,7 +1052,7 @@ class PolicyStore private constructor(appContext: Context) {
         prefs.edit().putString(KEY_QUOTA_POOLS_JSON, arr.toString()).apply()
     }
 
-    /** 计算指定总时长池内所有分类在今天的累计已用秒数 */
+    /** 计算指定总时长池内所有分类在今天的累计已用秒数（含共享分类下的 CUSTOM_STANDALONE 独立规则应用） */
     fun computeQuotaPoolUsedSec(
         pool: QuotaPoolConfig,
         states: Map<String, AppRuntimeState>,
@@ -1060,28 +1060,15 @@ class PolicyStore private constructor(appContext: Context) {
         overrideKey: String? = null,
         overrideState: AppRuntimeState? = null
     ): Int {
-        val catMap = getCategoryMap()
-        val rulesByCat = getAllRules().values.groupBy { it.categoryId }
-        var total = 0
-        for (catId in pool.categoryIds.distinct()) {
-            val cat = catMap[catId] ?: continue
-            if (cat.sharedTimingEnabled) {
-                val k = AppRuntimeState.categoryStateKey(catId)
-                val st = if (k == overrideKey && overrideState != null) overrideState else states[k]
-                if (st != null && st.dateKey == todayKey) {
-                    total += st.todayUsedSec
-                }
-            } else {
-                val catRules = rulesByCat[catId].orEmpty()
-                for (r in catRules) {
-                    val st = if (r.packageName == overrideKey && overrideState != null) overrideState else states[r.packageName]
-                    if (st != null && st.dateKey == todayKey) {
-                        total += st.todayUsedSec
-                    }
-                }
-            }
-        }
-        return total
+        return SessionStateMachine.computeQuotaPoolUsedSec(
+            pool = pool,
+            catMap = getCategoryMap(),
+            allRules = getAllRules().values,
+            states = states,
+            todayKey = todayKey,
+            overrideKey = overrideKey,
+            overrideState = overrideState
+        )
     }
 
     // ---- 动态自定义分类管理 ----
@@ -1667,7 +1654,8 @@ class PolicyStore private constructor(appContext: Context) {
             deltaSec = 0,
             warningLeadSec = warningLeadSec,
             rawAppBonusState = separateAppBonusState,
-            todayStartEpochSec = todayStartEpochSec
+            todayStartEpochSec = todayStartEpochSec,
+            expiryBufferMinutes = bonusExpiryBufferMinutes
         )
         if (!eval.isAllowedNow || (singleFocus.active && singleFocus.packageName.isNotBlank())) {
             return effectiveSchedule to eval
@@ -2069,7 +2057,8 @@ class PolicyStore private constructor(appContext: Context) {
             deltaSec = deltaSec,
             warningLeadSec = warningLeadSec,
             rawAppBonusState = separateAppBonusState,
-            todayStartEpochSec = todayStartEpochSec
+            todayStartEpochSec = todayStartEpochSec,
+            expiryBufferMinutes = bonusExpiryBufferMinutes
         )
 
         if (!eval.isAllowedNow || (singleFocus.active && singleFocus.packageName.isNotBlank())) {
