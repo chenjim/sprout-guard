@@ -98,19 +98,25 @@ object RuntimeStateMerger {
             )
         }
 
-        // 兜底合并：保留更大的已用时长、最新活跃时间戳与冷却；对前台扣减的 bonusRemainingSec 取较小值防止旧快照复活已用额度
+        // 兜底合并：保留更大的已用时长、最新活跃时间戳与冷却；对前台扣减或入睡清零的 bonusRemainingSec 取较小值防止旧快照复活已用额度
+        val prevHadBonus = prev != null && prev.hasAnyPersistedBonusFields()
+        val nextClearedAllBonus = !next.hasAnyPersistedBonusFields()
         val mergedGrantSeq = maxOf(latest.bonusGrantEpochSec, next.bonusGrantEpochSec)
-        val mergedBonusRem = if (mergedGrantSeq > 0L) {
+        val mergedBonusRem = if (prevHadBonus && nextClearedAllBonus) {
+            0
+        } else if (mergedGrantSeq > 0L) {
             minOf(latest.bonusRemainingSec, next.bonusRemainingSec)
         } else {
             maxOf(latest.bonusRemainingSec, next.bonusRemainingSec)
         }
-        val mergedExcludeRem = if (mergedGrantSeq > 0L) {
+        val mergedExcludeRem = if (prevHadBonus && nextClearedAllBonus) {
+            0
+        } else if (mergedGrantSeq > 0L) {
             minOf(latest.bonusExcludeSharedRemainingSec, next.bonusExcludeSharedRemainingSec).coerceAtMost(mergedBonusRem)
         } else {
             maxOf(latest.bonusExcludeSharedRemainingSec, next.bonusExcludeSharedRemainingSec)
         }
-        val bonusExhaustedInNext = mergedGrantSeq > 0L && mergedBonusRem <= 0
+        val bonusExhaustedInNext = (mergedGrantSeq > 0L && mergedBonusRem <= 0) || (prevHadBonus && nextClearedAllBonus)
         return next.copy(
             todayUsedSec = maxOf(latest.todayUsedSec, next.todayUsedSec),
             currentSessionUsedSec = if (next.cooldownUntilEpochSec > 0L) {
@@ -351,7 +357,8 @@ object TemporaryBonusPolicy {
         raw: AppRuntimeState,
         today: LocalDate,
         nowEpochSec: Long,
-        todayStartEpochSec: Long? = null
+        todayStartEpochSec: Long? = null,
+        expiryBufferMinutes: Int = BONUS_EXPIRY_BUFFER_UNLIMITED
     ): AppRuntimeState {
         val todayKey = today.toString()
         val normGraceUntil = normalizeBonusAcrossDay(
@@ -370,7 +377,24 @@ object TemporaryBonusPolicy {
         )
 
         if (raw.dateKey == todayKey) {
-            if (raw.bonusGraceUntilEpochSec in 1L..nowEpochSec) {
+            var effectiveGraceUntil = raw.bonusGraceUntilEpochSec
+            var effectiveExcludeUntil = raw.bonusExcludeSharedUntilEpochSec
+            // 对升级前遗留或缩窄缓冲后的旧超长有效期（如旧版写死次日 00:30）按当前全局缓冲回溯收紧
+            if (expiryBufferMinutes > BONUS_EXPIRY_BUFFER_UNLIMITED &&
+                raw.bonusGrantEpochSec > 0L &&
+                effectiveGraceUntil > 0L
+            ) {
+                val baseGrantedSec = maxOf(raw.bonusGrantedTotalSec, raw.bonusRemainingSec).coerceAtLeast(60)
+                val safeBufSec = expiryBufferMinutes.coerceIn(1, MAX_BONUS_EXPIRY_BUFFER_MIN) * 60L
+                val retroCap = raw.bonusGrantEpochSec + baseGrantedSec.toLong() + safeBufSec
+                if (effectiveGraceUntil > retroCap) {
+                    effectiveGraceUntil = retroCap
+                }
+                if (effectiveExcludeUntil > retroCap) {
+                    effectiveExcludeUntil = retroCap
+                }
+            }
+            if (effectiveGraceUntil in 1L..nowEpochSec) {
                 return raw.copy(
                     bonusRemainingSec = 0,
                     bonusGrantedTotalSec = 0,
@@ -380,12 +404,17 @@ object TemporaryBonusPolicy {
                 )
             }
             val cappedRem = raw.bonusRemainingSec.coerceIn(0, MAX_STACKED_BONUS_SEC.toInt())
-            return if (cappedRem == raw.bonusRemainingSec) {
+            return if (cappedRem == raw.bonusRemainingSec &&
+                effectiveGraceUntil == raw.bonusGraceUntilEpochSec &&
+                effectiveExcludeUntil == raw.bonusExcludeSharedUntilEpochSec
+            ) {
                 raw
             } else {
                 raw.copy(
                     bonusRemainingSec = cappedRem,
-                    bonusExcludeSharedRemainingSec = raw.bonusExcludeSharedRemainingSec.coerceIn(0, cappedRem)
+                    bonusExcludeSharedRemainingSec = raw.bonusExcludeSharedRemainingSec.coerceIn(0, cappedRem),
+                    bonusGraceUntilEpochSec = effectiveGraceUntil,
+                    bonusExcludeSharedUntilEpochSec = effectiveExcludeUntil
                 )
             }
         }

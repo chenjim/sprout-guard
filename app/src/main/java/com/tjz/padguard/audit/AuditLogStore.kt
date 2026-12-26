@@ -337,7 +337,12 @@ data class DailyUsageReport(
         return copy(apps = nextApps, childNames = nextNames, childApps = nextChildApps)
     }
 
-    fun recordSessionEnd(
+    /**
+     * 幂等增量更新活跃或刚结束的应用会话进度：
+     * - 仅将本轮新增秒数（durationSec - previouslyPersistedSec）累加至 apps / childApps 的 totalSec；
+     * - 在 sessions 时间轴中按 (packageName, startEpochSec, childId) 原地更新同一条会话记录，绝不拆碎时间轴段数。
+     */
+    fun upsertSessionProgress(
         packageName: String,
         appLabel: String,
         categoryId: String,
@@ -345,10 +350,39 @@ data class DailyUsageReport(
         startEpochSec: Long,
         endEpochSec: Long,
         durationSec: Int,
+        previouslyPersistedSec: Int = 0,
         childId: String = "",
         childName: String = ""
     ): DailyUsageReport {
         if (durationSec <= 0) return this
+        val safePrevSec = previouslyPersistedSec.coerceIn(0, durationSec)
+        val deltaSec = (durationSec - safePrevSec).coerceAtLeast(0)
+        val cid = childId.trim()
+        val cname = childName.trim()
+
+        val nextSessions = sessions.toMutableList()
+        val existingIdx = nextSessions.indexOfLast { s ->
+            s.packageName == packageName &&
+                s.startEpochSec == startEpochSec &&
+                s.childId == cid
+        }
+        if (deltaSec <= 0 && existingIdx >= 0) {
+            val cur = nextSessions[existingIdx]
+            val resolvedEnd = maxOf(cur.endEpochSec, endEpochSec, startEpochSec + durationSec)
+            if (resolvedEnd == cur.endEpochSec && cur.durationSec == durationSec) {
+                return this
+            }
+            nextSessions[existingIdx] = cur.copy(
+                appLabel = appLabel.ifBlank { cur.appLabel },
+                categoryId = categoryId.ifBlank { cur.categoryId },
+                categoryName = categoryName.ifBlank { cur.categoryName },
+                endEpochSec = resolvedEnd,
+                durationSec = durationSec,
+                childName = cname.ifBlank { cur.childName }
+            )
+            return copy(sessions = nextSessions)
+        }
+
         val nextApps = apps.toMutableMap()
         val prev = nextApps[packageName]
         nextApps[packageName] = AppUsageSummary(
@@ -356,26 +390,26 @@ data class DailyUsageReport(
             appLabel = appLabel,
             categoryId = categoryId,
             categoryName = categoryName,
-            totalSec = (prev?.totalSec ?: 0) + durationSec,
+            totalSec = (prev?.totalSec ?: 0) + deltaSec,
             launchCount = (prev?.launchCount ?: 0).coerceAtLeast(1),
             blockCount = prev?.blockCount ?: 0
         )
-        val cid = childId.trim()
-        val cname = childName.trim()
-        val nextSessions = sessions.toMutableList().apply {
-            add(
-                UsageSessionRecord(
-                    packageName = packageName,
-                    appLabel = appLabel,
-                    categoryId = categoryId,
-                    categoryName = categoryName,
-                    startEpochSec = startEpochSec,
-                    endEpochSec = endEpochSec,
-                    durationSec = durationSec,
-                    childId = cid,
-                    childName = cname
-                )
-            )
+
+        val updatedRecord = UsageSessionRecord(
+            packageName = packageName,
+            appLabel = appLabel,
+            categoryId = categoryId,
+            categoryName = categoryName,
+            startEpochSec = startEpochSec,
+            endEpochSec = maxOf(endEpochSec, startEpochSec + durationSec),
+            durationSec = durationSec,
+            childId = cid,
+            childName = cname
+        )
+        if (existingIdx >= 0) {
+            nextSessions[existingIdx] = updatedRecord
+        } else {
+            nextSessions.add(updatedRecord)
         }
         val trimmedSessions = if (nextSessions.size > 500) nextSessions.takeLast(500) else nextSessions
         if (cid.isEmpty()) {
@@ -391,7 +425,7 @@ data class DailyUsageReport(
             appLabel = appLabel,
             categoryId = categoryId,
             categoryName = categoryName,
-            totalSec = (cPrev?.totalSec ?: 0) + durationSec,
+            totalSec = (cPrev?.totalSec ?: 0) + deltaSec,
             launchCount = (cPrev?.launchCount ?: 0).coerceAtLeast(1),
             blockCount = cPrev?.blockCount ?: 0
         )
@@ -402,6 +436,29 @@ data class DailyUsageReport(
             childApps = nextChildApps
         )
     }
+
+    fun recordSessionEnd(
+        packageName: String,
+        appLabel: String,
+        categoryId: String,
+        categoryName: String,
+        startEpochSec: Long,
+        endEpochSec: Long,
+        durationSec: Int,
+        childId: String = "",
+        childName: String = ""
+    ): DailyUsageReport = upsertSessionProgress(
+        packageName = packageName,
+        appLabel = appLabel,
+        categoryId = categoryId,
+        categoryName = categoryName,
+        startEpochSec = startEpochSec,
+        endEpochSec = endEpochSec,
+        durationSec = durationSec,
+        previouslyPersistedSec = 0,
+        childId = childId,
+        childName = childName
+    )
 
     fun recordBlocked(
         packageName: String,
@@ -621,6 +678,39 @@ class AuditLogStore private constructor(appContext: Context) {
         )
     }
 
+    /**
+     * 长会话运行期间每 60 秒增量落盘检查点（不写 APP_STOP 退出日志，仅原地刷新当日报表明细与当前时段记录），
+     * 防止平板意外断电、重启或静默 OTA 强杀丢失长时段使用报表。
+     */
+    fun checkpointAppSession(
+        packageName: String,
+        appLabel: String,
+        categoryId: String,
+        categoryName: String,
+        startEpochSec: Long,
+        nowEpochSec: Long,
+        durationSec: Int,
+        previouslyPersistedSec: Int,
+        childId: String = "",
+        childName: String = ""
+    ) = synchronized(lock) {
+        if (durationSec <= 0 || durationSec <= previouslyPersistedSec) return@synchronized
+        val dateKey = if (startEpochSec > 0L) dateKeyOf(startEpochSec) else dateKeyOf(nowEpochSec)
+        val report = loadDailyReportLocked(dateKey).upsertSessionProgress(
+            packageName = packageName,
+            appLabel = appLabel,
+            categoryId = categoryId,
+            categoryName = categoryName,
+            startEpochSec = startEpochSec,
+            endEpochSec = maxOf(nowEpochSec, startEpochSec + durationSec),
+            durationSec = durationSec,
+            previouslyPersistedSec = previouslyPersistedSec,
+            childId = childId,
+            childName = childName
+        )
+        saveDailyReportLocked(report)
+    }
+
     fun recordAppSessionEnd(
         packageName: String,
         appLabel: String,
@@ -630,11 +720,12 @@ class AuditLogStore private constructor(appContext: Context) {
         endEpochSec: Long,
         durationSec: Int,
         childId: String = "",
-        childName: String = ""
+        childName: String = "",
+        previouslyPersistedSec: Int = 0
     ) = synchronized(lock) {
         if (durationSec <= 0) return@synchronized
-        val dateKey = dateKeyOf(endEpochSec)
-        val report = loadDailyReportLocked(dateKey).recordSessionEnd(
+        val dateKey = if (startEpochSec > 0L) dateKeyOf(startEpochSec) else dateKeyOf(endEpochSec)
+        val report = loadDailyReportLocked(dateKey).upsertSessionProgress(
             packageName = packageName,
             appLabel = appLabel,
             categoryId = categoryId,
@@ -642,6 +733,7 @@ class AuditLogStore private constructor(appContext: Context) {
             startEpochSec = startEpochSec,
             endEpochSec = endEpochSec,
             durationSec = durationSec,
+            previouslyPersistedSec = previouslyPersistedSec,
             childId = childId,
             childName = childName
         )

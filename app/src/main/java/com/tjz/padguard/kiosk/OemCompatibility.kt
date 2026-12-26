@@ -17,6 +17,7 @@ import android.provider.Settings
 import android.telecom.TelecomManager
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -27,7 +28,7 @@ import com.tjz.padguard.security.ParentAuthSessionManager
  * 全品牌 Android 厂商兼容适配层（VULN-04 / VULN-05 加固版）：
  * - 彻底移除所有包名子串模糊匹配（如 inputmethod / permissioncontroller / contacts / dialer）；
  * - 所有系统核心组件与原生拨号器均强制校验 ApplicationInfo.FLAG_SYSTEM 或 FLAG_UPDATED_SYSTEM_APP；
- * - 输入法仅提取当前唯一启用的 Settings.Secure.DEFAULT_INPUT_METHOD，且非系统输入法的独立桌面 Activity 仍受管控拦截。
+ * - 精确识别已启用输入法的软键盘层与系统瞬态覆盖层，同时对非系统第三方输入法的独立桌面 Activity 保持管控拦截。
  */
 object OemCompatibility {
 
@@ -35,6 +36,9 @@ object OemCompatibility {
 
     @Volatile
     private var cachedVerifiedEssentialSystemPkgs: Set<String>? = null
+
+    @Volatile
+    private var cachedVerifiedTransientSystemOverlayPkgs: Set<String>? = null
 
     @Volatile
     private var cachedVerifiedSystemDialerPkgs: Set<String>? = null
@@ -293,6 +297,41 @@ object OemCompatibility {
     }
 
     /**
+     * 获取无独立桌面入口、经过 FLAG_SYSTEM 强校验的系统瞬态覆盖层包名集合
+     *（如 miui.systemui.plugin、com.miui.securityinputmethod、com.miui.screenshot、权限框等），
+     * 供 ForegroundPackageTracker 在 UsageEvents 与无障碍窗口采样中透明跳过，杜绝打断宿主应用计时。
+     */
+    fun getVerifiedTransientSystemOverlayPackages(context: Context): Set<String> {
+        cachedVerifiedTransientSystemOverlayPkgs?.let { return it }
+        val essentials = getVerifiedEssentialSystemPackages(context)
+        val pm = context.packageManager
+        val overlays = linkedSetOf("android", "com.android.systemui")
+        for (pkg in essentials) {
+            if (pkg == "android" || pkg == "com.android.systemui") continue
+            val hasLauncher = runCatching { pm.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
+            val isSys = isSystemAppPackage(context, pkg)
+            if (EssentialPackagePolicy.isVerifiedTransientSystemOverlayPackage(
+                    pkg = pkg,
+                    ownPackage = context.packageName,
+                    verifiedEssentialSystemPackages = essentials,
+                    isSystemApp = isSys,
+                    hasLauncherEntry = hasLauncher
+                )
+            ) {
+                overlays.add(pkg)
+            }
+        }
+        cachedVerifiedTransientSystemOverlayPkgs = overlays
+        return overlays
+    }
+
+    fun isVerifiedTransientSystemOverlay(context: Context, pkg: String): Boolean {
+        val clean = pkg.trim()
+        if (clean.isEmpty()) return false
+        return clean in getVerifiedTransientSystemOverlayPackages(context)
+    }
+
+    /**
      * VULN-04：解析系统原生拨号器与 Telecom 通话组件（强制 MATCH_SYSTEM_ONLY + FLAG_SYSTEM 校验），
      * 确保整机停用态与 LockTask 下 110/120/亲情号能够正常呼出。
      */
@@ -313,7 +352,7 @@ object OemCompatibility {
         return verified
     }
 
-    /** 仅提取当前唯一启用的默认输入法包名（不再遍历放行本机全部输入法） */
+    /** 提取当前唯一默认输入法包名 */
     fun resolveActiveDefaultImePackage(context: Context): String? {
         val raw = runCatching {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
@@ -324,13 +363,44 @@ object OemCompatibility {
         return compPkg?.takeIf { it.isNotBlank() && it != context.packageName }
     }
 
-    /** 供 KioskController.setLockTaskPackages 使用的基础白名单（含系统核心、系统拨号与唯一当前默认输入法） */
+    /** 提取系统设置中当前已启用的全部输入法包名（含默认输入法与 MIUI 密码安全键盘） */
+    fun resolveEnabledImePackages(context: Context): Set<String> {
+        val enabledList = runCatching {
+            context.getSystemService(InputMethodManager::class.java)
+                ?.enabledInputMethodList
+                ?.mapNotNull { it.packageName }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        val rawDefault = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        }.getOrNull()
+        return EssentialPackagePolicy.extractEnabledImePackages(
+            enabledImeComponentsOrPackages = enabledList,
+            defaultImeComponentRaw = rawDefault,
+            ownPackage = context.packageName
+        )
+    }
+
+    /** 查询指定包名注册的 CATEGORY_LAUNCHER 桌面入口 Activity 类名集合（用于区分输入法软键盘与独立主界面） */
+    fun resolveLauncherActivityClassNames(context: Context, pkg: String): Set<String> {
+        val clean = pkg.trim()
+        if (clean.isEmpty()) return emptySet()
+        return runCatching {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(clean)
+            context.packageManager.queryIntentActivities(intent, 0)
+                .mapNotNull { it.activityInfo?.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    /** 供 KioskController.setLockTaskPackages 使用的基础白名单（含系统核心、系统拨号与已启用输入法） */
     fun getLockTaskBaseAllowlist(context: Context): Set<String> {
         return EssentialPackagePolicy.buildLockTaskBaseAllowlist(
             ownPackage = context.packageName,
             verifiedEssentialSystemPackages = getVerifiedEssentialSystemPackages(context),
             verifiedSystemDialerPackages = resolveSystemDialerAndTelecomPackages(context),
-            activeDefaultImePackage = resolveActiveDefaultImePackage(context)
+            activeDefaultImePackage = resolveActiveDefaultImePackage(context),
+            enabledImePackages = resolveEnabledImePackages(context)
         )
     }
 
@@ -354,6 +424,16 @@ object OemCompatibility {
         )
     }
 
+    /** 判断系统当前是否正处于活跃电话通话或紧急呼叫拨号宽限窗口期（支持锁屏紧急呼叫保护） */
+    fun isInActiveSystemCallOrEmergencyGrace(context: Context, nowElapsedMs: Long): Boolean {
+        val inSystemCall = runCatching {
+            @Suppress("MissingPermission")
+            context.getSystemService(TelecomManager::class.java)?.isInCall == true
+        }.getOrDefault(false)
+        if (inSystemCall) return true
+        return ParentAuthSessionManager.global.isEmergencyDialGraceActive(nowElapsedMs)
+    }
+
     /**
      * 判断当前前台是否为允许通行的系统紧急呼叫/活跃通话界面：
      * - 仅限经过 FLAG_SYSTEM 校验的系统原生拨号/通话组件；
@@ -368,11 +448,7 @@ object OemCompatibility {
         if (pkg !in dialerPkgs) return false
         val isSys = isSystemAppPackage(context, pkg)
         if (!isSys) return false
-        val inSystemCall = runCatching {
-            @Suppress("MissingPermission")
-            context.getSystemService(TelecomManager::class.java)?.isInCall == true
-        }.getOrDefault(false)
-        val inDialGrace = ParentAuthSessionManager.global.isEmergencyDialGraceActive(nowElapsedMs)
+        val inCallOrDialGrace = isInActiveSystemCallOrEmergencyGrace(context, nowElapsedMs)
         val hasLauncher = runCatching {
             context.packageManager.getLaunchIntentForPackage(pkg) != null
         }.getOrDefault(false)
@@ -380,7 +456,7 @@ object OemCompatibility {
             pkg = pkg,
             verifiedSystemDialerPackages = dialerPkgs,
             isSystemApp = isSys,
-            isInCallOrEmergencyDialGrace = inSystemCall || inDialGrace,
+            isInCallOrEmergencyDialGrace = inCallOrDialGrace,
             hasLauncherEntry = hasLauncher
         )
     }
