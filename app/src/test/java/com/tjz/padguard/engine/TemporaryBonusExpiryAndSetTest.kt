@@ -1,7 +1,6 @@
 package com.tjz.padguard.engine
 
 import com.tjz.padguard.policy.AppRuntimeState
-import com.tjz.padguard.policy.BlockReason
 import com.tjz.padguard.policy.ScheduleRule
 import com.tjz.padguard.policy.SleepScheduleConfig
 import org.junit.Assert.assertEquals
@@ -105,25 +104,27 @@ class TemporaryBonusExpiryAndSetTest {
 
         // 15:00 到期瞬间在前台 -> 自动失效并落回常规限额拦截（日限已满）
         val exhaustedRule = ScheduleRule(
-            dailyLimitSec = 30 * 60,
             singleSessionLimitSec = 15 * 60,
-            cooldownSec = 10 * 60
+            cooldownSec = 10 * 60,
+            dailyQuotaSec = 30 * 60
         )
         val at1500 = nowBase + 60 * 60L
         val eval = SessionStateMachine.evaluateSchedule(
-            schedule = exhaustedRule,
             allowedInLauncher = true,
-            sleepSchedule = SleepScheduleConfig(enabled = false),
+            schedule = exhaustedRule,
             rawState = granted.copy(todayUsedSec = 30 * 60),
-            today = today,
+            appBonusGraceUntilEpochSec = granted.bonusGraceUntilEpochSec,
+            sleepSchedule = SleepScheduleConfig(enabled = false),
+            sleepBypassUntilEpochSec = 0L,
             nowEpochSec = at1500,
+            today = today,
             minuteOfDay = 15 * 60,
             isForegroundTick = true,
             deltaSec = 1,
             warningLeadSec = 60
         )
         assertFalse(eval.isAllowedNow)
-        assertEquals(BlockReason.DailyLimitReached, eval.blockReason)
+        assertEquals(BlockReason.DailyQuotaExhausted(30 * 60), eval.blockReason)
     }
 
     @Test
